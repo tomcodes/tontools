@@ -115,3 +115,9 @@ src/
 - velocity thresholds 0.0 / 0.0944882 / 0.1574803
 - `.elmulti` read/write round trip on the example above (byte-identical output)
 - end-to-end slice on a synthetic WAV, refusal of a non-48 kHz file
+
+## Windows builds
+
+No Windows build locally: `.github/workflows/build.yml` runs tests on Ubuntu, then builds the Windows
+installers (`.exe` NSIS, `.msi`) on `windows-latest` via `tauri-apps/tauri-action`. Every push to `main`
+uploads them as the `tonverk-kit-windows` artifact; a `v*` tag also attaches them to a draft GitHub release.
