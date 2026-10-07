@@ -38,9 +38,7 @@ async function pickDirAndSlice() {
           <div v-if="store.wav" class="dim">
             {{ store.wav.sample_rate }} Hz · {{ store.wav.channels }} ch · {{ store.wav.bits_per_sample }}-bit · {{ formatDuration(store.wav.duration_secs) }}
             <div class="mono">{{ store.wav.path }}</div>
-            <div class="msg err" v-if="store.plan && store.wav.duration_secs + 0.5 < store.plan.total_secs">
-              The render is shorter than the plan ({{ formatDuration(store.plan.total_secs) }} expected).
-            </div>
+            <div class="msg" :class="store.renderCheck.level" v-if="store.renderCheck">{{ store.renderCheck.text }}</div>
           </div>
         </div>
 

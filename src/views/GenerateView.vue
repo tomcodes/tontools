@@ -106,7 +106,7 @@ async function pickDirAndGenerate() {
           </div>
           <div class="dim">
             Writes <span class="mono">{{ store.baseName }}.mid</span> and <span class="mono">{{ store.baseName }}_plan.json</span>.
-            Import the MIDI into Live at {{ store.params.bpm }} BPM, put the VST on the track, export the track from the start to the end of the clip at 48 kHz / 24-bit.
+            Import the MIDI into Live at {{ store.params.bpm }} BPM and put the VST on the track. Live sizes the clip to the last note-off, so set the export selection from 1.1.1 to at least {{ formatDuration(store.plan?.total_secs ?? 0) }} (the loop brace or the clip end), then export at 48 kHz / 24-bit.
           </div>
           <div class="actions">
             <button class="primary" :disabled="!store.plan || store.busy" @click="pickDirAndGenerate">Generate MIDI and plan…</button>

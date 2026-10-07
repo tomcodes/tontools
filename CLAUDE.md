@@ -29,6 +29,10 @@ npm run tauri build    # native binary + packages in src-tauri/target/release/bu
    `total = pre_roll + n × slot_len + (note + release)` (final tail margin).
    Slot order: ascending pitch, then ascending velocity. One MIDI marker (meta Marker) per key.
    MIDI: format 0, PPQ 480, tempo = plan BPM. **The Live set must run at the same BPM.**
+   Live ignores the MIDI end-of-track and sizes the clip to the last note-off rounded up to the bar
+   (5760 s with defaults), so a render is normally shorter than `total_secs`. Slice only errors when the
+   render ends before the last note-off, and warns when it ends before the last release. The user should
+   set the export selection to at least `total_secs` to keep the last tail intact.
    Size estimate: stereo 48 kHz 24-bit, GB = 1e9 bytes.
 2. **Slice** — drop the rendered WAV (one track exported from the start to the end of the MIDI clip,
    **48 kHz required**, anything else is refused with a message) + a plan.json + a multi-sample name.

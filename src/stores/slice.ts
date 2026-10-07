@@ -22,6 +22,25 @@ export const useSliceStore = defineStore("slice", () => {
   const total = computed(() => plan.value?.sample_count ?? 0);
   const ready = computed(() => !!plan.value && !!wav.value && !running.value);
 
+  // Render length checks. Live sizes the imported clip to the last note-off rounded up to the
+  // bar, so a render is usually shorter than plan.total_secs without losing any note.
+  const lastSlot = computed(() => plan.value?.slots[plan.value.slots.length - 1] ?? null);
+  const lastNoteOff = computed(() => (lastSlot.value ? lastSlot.value.start + lastSlot.value.note_len : 0));
+  const lastSlotEnd = computed(() => (lastSlot.value ? lastNoteOff.value + lastSlot.value.release : 0));
+  const renderCheck = computed<{ level: "err" | "warn"; text: string } | null>(() => {
+    if (!plan.value || !wav.value) return null;
+    const d = wav.value.duration_secs;
+    if (d < lastNoteOff.value) {
+      const missing = plan.value.slots.filter((s) => s.start + s.note_len > d).length;
+      return { level: "err", text: `The render stops before the last note-off: ${missing} slot(s) are cut or missing.` };
+    }
+    if (d < lastSlotEnd.value) {
+      const short = (lastSlotEnd.value - d).toFixed(1);
+      return { level: "warn", text: `The render stops ${short} s before the end of the last release. Only the last sample's tail is shortened.` };
+    }
+    return null;
+  });
+
   async function ensureListeners() {
     if (listening) return;
     listening = true;
@@ -92,7 +111,7 @@ export const useSliceStore = defineStore("slice", () => {
   }
 
   return {
-    plan, planPath, wav, name, safeName, error, running, results, summary, done, total, ready,
+    plan, planPath, wav, name, safeName, error, running, results, summary, done, total, ready, renderCheck,
     loadPlan, usePlan, loadWav, start, statusOf, play,
   };
 });

@@ -96,6 +96,7 @@ button:disabled { opacity: .45; cursor: default; }
 .msg { padding: 8px 10px; border-radius: 4px; background: var(--bg-3); }
 .msg.ok { color: var(--accent); }
 .msg.err { color: var(--bad); }
+.msg.warn { color: var(--warn); }
 
 .actions { display: flex; gap: 10px; align-items: center; margin-top: 10px; }
 
