@@ -1,0 +1,115 @@
+// Mirrors of the Rust structs in src-tauri/src (serde JSON).
+
+export type VelocityCurve = "linear" | "tight_high";
+
+export interface PlanParams {
+  low_note: number;
+  high_note: number;
+  step: number;
+  layers: number;
+  curve: VelocityCurve;
+  vel_min: number;
+  vel_max: number;
+  note_len: number;
+  release: number;
+  guard: number;
+  pre_roll: number;
+  bpm: number;
+}
+
+export interface Slot {
+  index: number;
+  pitch: number;
+  note_name: string;
+  velocity: number;
+  start: number;
+  note_len: number;
+  release: number;
+}
+
+export interface Plan {
+  params: PlanParams;
+  pitches: number[];
+  velocities: number[];
+  slots: Slot[];
+  sample_count: number;
+  total_secs: number;
+  size_gb: number;
+}
+
+export interface GeneratedFiles {
+  midi_path: string;
+  plan_path: string;
+  plan: Plan;
+}
+
+export interface WavInfo {
+  path: string;
+  sample_rate: number;
+  channels: number;
+  bits_per_sample: number;
+  frames: number;
+  duration_secs: number;
+}
+
+export type SlotStatus = "pending" | "ok" | "silence" | "clipped" | "error";
+
+export interface SlotResult {
+  index: number;
+  pitch: number;
+  velocity: number;
+  status: SlotStatus;
+  file: string | null;
+  frames: number;
+  peak_db: number;
+  message: string | null;
+}
+
+export interface SliceSummary {
+  out_dir: string;
+  elmulti_path: string;
+  ok: number;
+  silence: number;
+  clipped: number;
+  errors: number;
+}
+
+export type SliceDone = ({ kind: "finished" } & SliceSummary) | { kind: "failed"; message: string };
+
+// .elmulti (TOML) — kebab-case keys as in the file.
+export type LoopMode = "Forward" | "Off";
+
+export interface SampleSlot {
+  sample: string;
+  "loop-mode"?: LoopMode;
+  "loop-start"?: number;
+  "loop-end"?: number;
+  "loop-crossfade"?: number;
+  "keep-looping-on-release"?: boolean;
+  "trim-start"?: number;
+  "trim-end"?: number;
+}
+
+export interface VelocityLayer {
+  velocity: number;
+  strategy: string;
+  "sample-slots": SampleSlot[];
+}
+
+export interface KeyZone {
+  pitch: number;
+  "key-center": number;
+  "velocity-layers": VelocityLayer[];
+}
+
+export interface ElMulti {
+  version: number;
+  name: string;
+  "key-zones": KeyZone[];
+}
+
+export interface LoadedElMulti {
+  path: string;
+  dir: string;
+  multi: ElMulti;
+}

@@ -1,0 +1,30 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { GeneratedFiles, Plan, PlanParams, SliceDone, SlotResult, WavInfo } from "./types";
+
+export const api = {
+  defaultParams: () => invoke<PlanParams>("default_params"),
+  computePlan: (params: PlanParams) => invoke<Plan>("compute_plan", { params }),
+  generateFiles: (params: PlanParams, dir: string, baseName: string) =>
+    invoke<GeneratedFiles>("generate_files", { params, dir, baseName }),
+  loadPlan: (path: string) => invoke<Plan>("load_plan", { path }),
+
+  inspectWav: (path: string) => invoke<WavInfo>("inspect_wav", { path }),
+  startSlice: (plan: Plan, wavPath: string, parentDir: string, name: string) =>
+    invoke<void>("start_slice", { plan, wavPath, parentDir, name }),
+  onSliceProgress: (cb: (r: SlotResult) => void): Promise<UnlistenFn> =>
+    listen<SlotResult>("slice-progress", (e) => cb(e.payload)),
+  onSliceDone: (cb: (r: SliceDone) => void): Promise<UnlistenFn> =>
+    listen<SliceDone>("slice-done", (e) => cb(e.payload)),
+
+  playSample: (path: string) => invoke<void>("play_sample", { path }),
+  stopPlayback: () => invoke<void>("stop_playback"),
+};
+
+import type { ElMulti, LoadedElMulti } from "./types";
+
+export const editApi = {
+  loadElmulti: (path: string) => invoke<LoadedElMulti>("load_elmulti", { path }),
+  saveElmulti: (path: string, multi: ElMulti) => invoke<void>("save_elmulti", { path, multi }),
+  sampleInfo: (path: string) => invoke<WavInfo>("sample_info", { path }),
+};
