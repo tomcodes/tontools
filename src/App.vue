@@ -5,11 +5,13 @@ import GenerateView from "./views/GenerateView.vue";
 import SliceView from "./views/SliceView.vue";
 import EditView from "./views/EditView.vue";
 import BackupView from "./views/BackupView.vue";
+import AboutDialog from "./components/AboutDialog.vue";
 import { TOOLS, type ToolId } from "./tools";
 
 type Screen = "home" | ToolId;
 const screen = ref<Screen>("home");
 const current = computed(() => TOOLS.find((t) => t.id === screen.value) ?? null);
+const about = ref(false);
 </script>
 
 <template>
@@ -22,7 +24,9 @@ const current = computed(() => TOOLS.find((t) => t.id === screen.value) ?? null)
         <span class="crumb-sep">/</span>
         <span class="crumb">{{ current.title }}</span>
       </template>
+      <button class="about-btn" @click="about = true">About</button>
     </nav>
+    <AboutDialog v-if="about" @close="about = false" />
     <HomeView v-if="screen === 'home'" @open="screen = $event" />
     <GenerateView v-else-if="screen === 'generate'" />
     <SliceView v-else-if="screen === 'slice'" />

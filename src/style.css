@@ -131,3 +131,20 @@ button:disabled { opacity: .45; cursor: default; }
 .extra-list { max-height: 220px; overflow: auto; background: var(--bg-3); border-radius: 4px; padding: 8px 10px; font-size: 12px; line-height: 1.5; }
 .check { display: flex; align-items: center; gap: 8px; cursor: pointer; }
 .check input { width: auto; }
+
+/* Top bar: About */
+.tabs .about-btn { margin-left: auto; background: transparent; border: none; color: var(--fg-dim); padding: 4px 8px; }
+.tabs .about-btn:hover { color: var(--fg); }
+
+/* Modal dialog */
+.overlay { position: fixed; inset: 0; background: rgba(0, 0, 0, .55); display: flex; align-items: center; justify-content: center; z-index: 50; }
+.dialog { width: 520px; max-width: calc(100vw - 40px); background: var(--bg-2); border: 1px solid var(--line); border-radius: 10px; padding: 20px 22px; gap: 12px; }
+.dialog p { margin: 0; line-height: 1.5; }
+.dialog .small { font-size: 12px; }
+.dialog-head { display: flex; align-items: center; justify-content: space-between; }
+.dialog-head h2 { margin: 0; font-size: 20px; letter-spacing: .04em; }
+.dialog-head button { background: transparent; border: none; color: var(--fg-dim); font-size: 14px; }
+.dialog-head button:hover { color: var(--fg); }
+.about-grid { display: grid; grid-template-columns: 90px 1fr; gap: 6px 12px; font-size: 13px; }
+.link { color: var(--accent); text-decoration: none; }
+.link:hover { text-decoration: underline; }

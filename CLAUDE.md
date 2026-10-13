@@ -24,6 +24,8 @@ The app opens on a **Home** screen listing the available tools as cards, grouped
 roadmap: kept in the registry but hidden from Home (`SHOW_PLANNED = false` in `HomeView.vue` shows them greyed
 out as "Coming soon"). Home is built from `src/tools.ts` (`TOOLS`): to add a feature, add an entry there and a view branch in
 `App.vue`. There are no tool tabs: the top bar shows "Tontools / <group> / <tool>" and the brand goes back to Home.
+An "About" button on the right opens `components/AboutDialog.vue` (version from the Tauri app API, author link,
+disclaimer). External links go through `tauri-plugin-opener` (`opener:default` capability).
 
 ## The three screens
 
@@ -135,7 +137,7 @@ src/
   stores/        generate.ts, slice.ts, edit.ts, backup.ts (Pinia)
   tools.ts       tool registry (Home cards + tabs)
   views/         HomeView, GenerateView, SliceView, EditView, BackupView
-  components/    DropZone, SlotGrid, VelocityBar, SampleEditor
+  components/    DropZone, SlotGrid, VelocityBar, SampleEditor, AboutDialog
 ```
 
 ## Required tests (cargo)
