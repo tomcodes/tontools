@@ -32,11 +32,11 @@ function onKey(e: KeyboardEvent) {
         <h2>Tontools <span class="dim mono" v-if="version">v{{ version }}</span></h2>
         <button @click="emit('close')" aria-label="Close">✕</button>
       </div>
-      <p>Tools for building and maintaining multi-samples on the Elektron Tonverk.</p>
+      <p>A toolbox for the Elektron Tonverk.</p>
       <p>By <a href="#" class="link" @click.prevent="openUrl(INSTAGRAM)">Phonosheet</a></p>
       <p class="dim">
-        Builds multi-sampled instruments from a VST rendered in Ableton Live, edits <span class="mono">.elmulti</span> files
-        and keeps the SD card backed up. Everything runs locally; no data leaves your computer.
+        Utilities for building multi-sampled instruments and looking after the SD card, with more to come.
+        Everything runs locally; no data leaves your computer.
       </p>
       <div class="about-grid">
         <span class="dim">Tools</span><span>{{ available.join(", ") }}</span>

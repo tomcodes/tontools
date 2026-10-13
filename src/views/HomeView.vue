@@ -20,7 +20,7 @@ function open(tool: Tool) {
   <div class="screen home">
     <div class="home-intro">
       <h2>Tontools</h2>
-      <div class="dim">Tools for building and maintaining multi-samples on the Elektron Tonverk.</div>
+      <div class="dim">A toolbox for the Elektron Tonverk.</div>
     </div>
 
     <section v-for="group in groups" :key="group" class="home-group">
