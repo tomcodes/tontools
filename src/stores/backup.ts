@@ -28,12 +28,26 @@ export const useBackupStore = defineStore("backup", () => {
     if (!p || p.total_bytes === 0) return 0;
     return Math.min(100, Math.round((p.done_bytes / p.total_bytes) * 100));
   });
+  /** Wall-clock start of the current run, for the estimate. */
+  let startedAt = 0;
+  /** Seconds left at the current average rate; null until enough has been copied to tell. */
+  const etaSecs = ref<number | null>(null);
+  function updateEta(p: BackupProgress) {
+    const elapsed = (Date.now() - startedAt) / 1000;
+    if (elapsed < 1 || p.done_bytes === 0) {
+      etaSecs.value = null;
+      return;
+    }
+    const rate = p.done_bytes / elapsed;
+    etaSecs.value = Math.max(0, (p.total_bytes - p.done_bytes) / rate);
+  }
 
   async function ensureListeners() {
     if (listening) return;
     listening = true;
     await api.onBackupProgress((p) => {
       progress.value = p;
+      updateEta(p);
     });
     await api.onBackupDone((d) => {
       running.value = false;
@@ -129,6 +143,8 @@ export const useBackupStore = defineStore("backup", () => {
   async function start() {
     if (!source.value || !dest.value) return;
     running.value = true;
+    startedAt = Date.now();
+    etaSecs.value = null;
     progress.value = null;
     summary.value = null;
     error.value = null;
@@ -144,5 +160,5 @@ export const useBackupStore = defineStore("backup", () => {
     api.cancelBackup();
   }
 
-  return { cards, source, dest, scan, scanning, running, progress, summary, error, deleteExtras, ready, hasWork, percent, detect, setSource, setDest, rescan, start, cancel };
+  return { cards, source, dest, scan, scanning, running, progress, summary, error, deleteExtras, ready, hasWork, percent, etaSecs, detect, setSource, setDest, rescan, start, cancel };
 });

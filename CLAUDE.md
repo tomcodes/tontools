@@ -70,6 +70,15 @@ disclaimer). External links go through `tauri-plugin-opener` (`opener:default` c
    stops between files. The last source and backup folders are kept in `<app config dir>/backup.json`; the source
    is restored only if it still validates (card mounted).
 
+5. **Storage Report** — WinDirStat-style treemap of a folder (by default the card's `User` folder, any folder
+   accepted). `scan_storage` (sync, `storage.rs`) walks the folder with `walkdir`, skipping the same OS junk as
+   the backup, and returns `StorageReport { root, tree, total_bytes, file_count, dir_count, by_category, largest }`.
+   `tree` is a `StorageNode { name, rel, size, is_dir, category, children }` with children sorted by descending
+   size. Categories (`FileCategory`): `sample` (wav/aif/aiff/flac), `multi_sample` (.elmulti), `project` (anything
+   under a top-level `Projects/`), `midi`, `other`. `largest` = top 50 files. The squarified layout lives in
+   `components/Treemap.vue` (files coloured by category, folders nested up to 4 levels, click a folder to zoom,
+   breadcrumb to go back up); the store keeps the zoom path and the hovered node.
+
 ## Conventions
 
 - Note names: 60 = C4, sharps written `#` (`C#4`), used as-is in file names.
@@ -129,15 +138,16 @@ src-tauri/src/
   elmulti.rs     Elektron format
   audio.rs       sample playback (rodio)
   backup.rs      SD card detection + mirror backup
+  storage.rs     storage report (size tree, categories, largest files)
   loop_finder.rs stub
   notes.rs       note names
 src/
   api.ts         invoke/listen wrappers
   types.ts       TS mirrors
-  stores/        generate.ts, slice.ts, edit.ts, backup.ts (Pinia)
+  stores/        generate.ts, slice.ts, edit.ts, backup.ts, storage.ts (Pinia)
   tools.ts       tool registry (Home cards + tabs)
-  views/         HomeView, GenerateView, SliceView, EditView, BackupView
-  components/    DropZone, SlotGrid, VelocityBar, SampleEditor, AboutDialog
+  views/         HomeView, GenerateView, SliceView, EditView, BackupView, StorageView
+  components/    DropZone, SlotGrid, VelocityBar, SampleEditor, AboutDialog, Treemap
 ```
 
 ## Required tests (cargo)
@@ -147,6 +157,7 @@ src/
 - `.elmulti` read/write round trip on the example above (byte-identical output)
 - end-to-end slice on a synthetic WAV, refusal of a non-48 kHz file
 - backup: mirror then skip unchanged, extras kept unless `delete_extras`, cancel between files, refuse nested folders, only a card's `User` folder as source
+- storage: categories by extension / `Projects/`, size tree with descending children, totals and largest files, junk skipped
 
 ## Windows builds
 

@@ -9,6 +9,7 @@ pub mod notes;
 pub mod plan;
 pub mod presets;
 pub mod slice;
+pub mod storage;
 pub mod wav;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -42,6 +43,7 @@ pub fn run() {
             commands::cancel_backup,
             commands::load_backup_settings,
             commands::save_backup_settings,
+            commands::scan_storage,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

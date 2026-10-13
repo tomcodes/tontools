@@ -12,6 +12,7 @@ import type {
   SdCard,
   SliceDone,
   SlotResult,
+  StorageReport,
   WavInfo,
 } from "./types";
 
@@ -51,6 +52,8 @@ export const api = {
     listen<BackupProgress>("backup-progress", (e) => cb(e.payload)),
   onBackupDone: (cb: (d: BackupDone) => void): Promise<UnlistenFn> =>
     listen<BackupDone>("backup-done", (e) => cb(e.payload)),
+
+  scanStorage: (root: string) => invoke<StorageReport>("scan_storage", { root }),
 };
 
 import type { ElMulti, LoadedElMulti } from "./types";

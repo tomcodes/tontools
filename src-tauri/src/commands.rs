@@ -222,3 +222,12 @@ pub fn save_backup_settings(app: AppHandle, settings: BackupSettings) -> Result<
 pub fn cancel_backup(control: State<'_, BackupControl>) {
     control.cancel.store(true, Ordering::SeqCst);
 }
+
+use crate::storage::{self, StorageReport};
+
+/// Size tree of a folder for the Storage Report treemap. Synchronous: a full User folder
+/// (~10k files) takes a few seconds at most.
+#[tauri::command]
+pub fn scan_storage(root: PathBuf) -> Result<StorageReport, String> {
+    storage::scan(&root)
+}

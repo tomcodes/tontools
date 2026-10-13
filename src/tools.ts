@@ -145,9 +145,9 @@ export const TOOLS: Tool[] = [
   {
     id: "sd_report",
     title: "Storage Report",
-    description: "A WinDirStat-style treemap of the User SD card: size per folder and multi-sample at a glance, plus unused samples and duplicates.",
+    description: "A WinDirStat-style treemap of the User SD card: size per folder and multi-sample at a glance, totals per file type, largest files.",
     group: "Utilities",
-    status: "planned",
+    status: "available",
   },
   {
     id: "project_inspector",

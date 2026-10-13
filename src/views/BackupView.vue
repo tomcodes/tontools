@@ -2,7 +2,7 @@
 import { onMounted } from "vue";
 import { ask, open } from "@tauri-apps/plugin-dialog";
 import { useBackupStore } from "../stores/backup";
-import { formatBytes } from "../format";
+import { formatBytes, formatDuration } from "../format";
 
 const store = useBackupStore();
 onMounted(store.detect);
@@ -12,18 +12,24 @@ async function pickSource() {
   if (typeof dir === "string") store.setSource(dir);
 }
 
-/** Last confirmation before a run that deletes files from the backup. */
+/** Confirmation before every run, with what is about to happen; deletions get a stronger warning. */
 async function startWithConfirmation() {
-  const extras = store.scan?.extra ?? [];
-  if (store.deleteExtras && extras.length) {
+  const scan = store.scan;
+  if (!scan) return;
+  const extras = store.deleteExtras ? scan.extra : [];
+  const lines = [`Copy ${scan.to_copy.length} file(s) (${formatBytes(scan.to_copy_bytes)}) to:\n${store.dest}`];
+  if (extras.length) {
     const preview = extras.slice(0, 5).map((f) => f.rel).join("\n");
     const more = extras.length > 5 ? `\n… and ${extras.length - 5} more` : "";
-    const ok = await ask(
-      `Do you really want to delete ${extras.length} file(s) from the backup?\n\n${preview}${more}\n\nThey are no longer on the card. This cannot be undone.`,
-      { title: "Delete from backup", kind: "warning", okLabel: `Delete ${extras.length} file(s) and back up`, cancelLabel: "Cancel" },
-    );
-    if (!ok) return;
+    lines.push(`Delete ${extras.length} file(s) from the backup:\n${preview}${more}\n\nThey are no longer on the card. This cannot be undone.`);
   }
+  const ok = await ask(lines.join("\n\n"), {
+    title: "Back up User folder",
+    kind: extras.length ? "warning" : "info",
+    okLabel: extras.length ? `Delete ${extras.length} file(s) and back up` : "Back up",
+    cancelLabel: "Cancel",
+  });
+  if (!ok) return;
   await store.start();
 }
 
@@ -60,7 +66,7 @@ async function pickDest() {
             <button @click="store.detect()">Refresh</button>
             <button @click="pickSource">Locate User folder…</button>
           </div>
-          <div class="dim mono" v-if="store.source">{{ store.source }}</div>
+          <div class="dim mono ellipsis" v-if="store.source" :title="store.source">{{ store.source }}</div>
         </div>
 
         <div class="panel col">
@@ -71,7 +77,7 @@ async function pickDest() {
           <div class="actions">
             <button @click="pickDest">Choose folder…</button>
           </div>
-          <div class="dim mono" v-if="store.dest">{{ store.dest }}</div>
+          <div class="dim mono ellipsis" v-if="store.dest" :title="store.dest">{{ store.dest }}</div>
         </div>
       </div>
 
@@ -126,10 +132,11 @@ async function pickDest() {
           <template v-if="store.running && store.progress">
             <div class="progress"><div class="bar" :style="{ width: store.percent + '%' }"></div></div>
             <div class="dim mono">
-              {{ store.progress.done_files }} / {{ store.progress.total_files }} files · {{ formatBytes(store.progress.done_bytes) }} /
-              {{ formatBytes(store.progress.total_bytes) }}
+              {{ store.percent }}% · {{ store.progress.done_files }} / {{ store.progress.total_files }} files ·
+              {{ formatBytes(store.progress.done_bytes) }} / {{ formatBytes(store.progress.total_bytes) }}
+              <template v-if="store.etaSecs !== null"> · about {{ formatDuration(store.etaSecs) }} left</template>
             </div>
-            <div class="dim mono" style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{ store.progress.current }}</div>
+            <div class="dim mono ellipsis" :title="store.progress.current">{{ store.progress.current }}</div>
           </template>
 
           <div class="msg" :class="store.summary.cancelled || store.summary.errors.length ? 'warn' : 'ok'" v-if="store.summary">

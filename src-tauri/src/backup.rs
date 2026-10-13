@@ -6,6 +6,7 @@
 //! `MTIME_TOLERANCE` (exFAT stores modification times with a 2 s granularity).
 
 use std::fs;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -19,7 +20,7 @@ pub const MTIME_TOLERANCE: Duration = Duration::from_secs(2);
 /// Names skipped on both sides (OS metadata junk).
 const JUNK: &[&str] = &[".DS_Store", "Thumbs.db", "desktop.ini", ".Spotlight-V100", ".Trashes", ".fseventsd"];
 
-fn is_junk(name: &str) -> bool {
+pub fn is_junk(name: &str) -> bool {
     JUNK.contains(&name) || name.starts_with("._")
 }
 
@@ -172,10 +173,14 @@ pub fn scan(source: &Path, dest: &Path) -> Result<BackupScan, String> {
     Ok(out)
 }
 
+/// Bytes copied between two progress reports inside one file.
+const PROGRESS_CHUNK: u64 = 4 * 1024 * 1024;
+
 /// Copies one file and gives the copy the source's modification time, so the next scan sees it
 /// as unchanged. Copies to a temporary name first so an interrupted copy never leaves a
-/// truncated file under the final name.
-fn copy_one(src: &Path, dst: &Path) -> Result<(), String> {
+/// truncated file under the final name. `on_bytes` is called with the number of bytes written
+/// so far, about every [`PROGRESS_CHUNK`] bytes, so large files show progress too.
+fn copy_one(src: &Path, dst: &Path, on_bytes: &mut dyn FnMut(u64)) -> Result<(), String> {
     if let Some(parent) = dst.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
     }
@@ -184,11 +189,28 @@ fn copy_one(src: &Path, dst: &Path) -> Result<(), String> {
         None => "tontools-part".to_string(),
     });
     let result = (|| -> Result<(), String> {
-        fs::copy(src, &tmp).map_err(|e| format!("cannot copy {}: {e}", src.display()))?;
-        if let Some(t) = fs::metadata(src).ok().and_then(|m| mtime(&m)) {
-            let f = fs::File::options().write(true).open(&tmp).map_err(|e| e.to_string())?;
-            let _ = f.set_modified(t);
+        let copy_err = |e: std::io::Error| format!("cannot copy {}: {e}", src.display());
+        let mut reader = fs::File::open(src).map_err(copy_err)?;
+        let mut writer = fs::File::create(&tmp).map_err(copy_err)?;
+        let mut buf = vec![0u8; 1024 * 1024];
+        let mut written = 0u64;
+        let mut last_report = 0u64;
+        loop {
+            let n = reader.read(&mut buf).map_err(copy_err)?;
+            if n == 0 {
+                break;
+            }
+            writer.write_all(&buf[..n]).map_err(copy_err)?;
+            written += n as u64;
+            if written - last_report >= PROGRESS_CHUNK {
+                last_report = written;
+                on_bytes(written);
+            }
         }
+        if let Some(t) = fs::metadata(src).ok().and_then(|m| mtime(&m)) {
+            let _ = writer.set_modified(t);
+        }
+        drop(writer);
         fs::rename(&tmp, dst).map_err(|e| format!("cannot finalize {}: {e}", dst.display()))
     })();
     if result.is_err() {
@@ -255,7 +277,16 @@ pub fn run(
             total_bytes,
             current: entry.rel.clone(),
         });
-        match copy_one(&source.join(&entry.rel), &dest.join(&entry.rel)) {
+        let mut on_bytes = |in_file: u64| {
+            on_progress(&BackupProgress {
+                done_files: i as u64,
+                total_files,
+                done_bytes: done_bytes + in_file.min(entry.size),
+                total_bytes,
+                current: entry.rel.clone(),
+            })
+        };
+        match copy_one(&source.join(&entry.rel), &dest.join(&entry.rel), &mut on_bytes) {
             Ok(()) => {
                 summary.copied_files += 1;
                 summary.copied_bytes += entry.size;

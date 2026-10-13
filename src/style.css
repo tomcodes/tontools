@@ -81,6 +81,9 @@ button:disabled { opacity: .45; cursor: default; }
 
 .row { display: flex; gap: 20px; align-items: flex-start; }
 .col { display: flex; flex-direction: column; gap: 10px; }
+/* Flex children must be allowed to shrink below their content, otherwise one long path widens the column. */
+.row > .col, .col > .panel { min-width: 0; }
+.ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .panel {
   background: var(--bg-2);

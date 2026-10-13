@@ -5,6 +5,7 @@ import GenerateView from "./views/GenerateView.vue";
 import SliceView from "./views/SliceView.vue";
 import EditView from "./views/EditView.vue";
 import BackupView from "./views/BackupView.vue";
+import StorageView from "./views/StorageView.vue";
 import AboutDialog from "./components/AboutDialog.vue";
 import { TOOLS, type ToolId } from "./tools";
 
@@ -32,5 +33,6 @@ const about = ref(false);
     <SliceView v-else-if="screen === 'slice'" />
     <EditView v-else-if="screen === 'edit'" />
     <BackupView v-else-if="screen === 'sd_backup'" />
+    <StorageView v-else-if="screen === 'sd_report'" />
   </div>
 </template>

@@ -169,3 +169,39 @@ export interface BackupSettings {
   source: string | null;
   dest: string | null;
 }
+
+// ---- Storage report (src-tauri/src/storage.rs) ----
+
+export type FileCategory = "sample" | "multi_sample" | "project" | "midi" | "other";
+
+export interface StorageNode {
+  name: string;
+  /** Relative to the scanned root; empty for the root. */
+  rel: string;
+  size: number;
+  is_dir: boolean;
+  category: FileCategory | null;
+  children: StorageNode[];
+}
+
+export interface CategoryTotal {
+  category: FileCategory;
+  bytes: number;
+  files: number;
+}
+
+export interface LargestFile {
+  rel: string;
+  size: number;
+  category: FileCategory;
+}
+
+export interface StorageReport {
+  root: string;
+  tree: StorageNode;
+  total_bytes: number;
+  file_count: number;
+  dir_count: number;
+  by_category: CategoryTotal[];
+  largest: LargestFile[];
+}
