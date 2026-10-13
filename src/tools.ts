@@ -1,7 +1,26 @@
 // Registry of the tools offered by Tontools. The Home screen and the tab bar are built from it:
 // adding a feature = adding an entry here (and a view in App.vue once it is available).
 
-export type ToolId = "generate" | "slice" | "edit" | "sd_backup";
+export type ToolId =
+  | "generate"
+  | "slice"
+  | "edit"
+  | "normalize"
+  | "thin_out"
+  | "kit_from_folder"
+  | "round_robin"
+  | "merge"
+  | "root_detect"
+  | "chop"
+  | "browser"
+  | "sfz_convert"
+  | "sample_prep"
+  | "sd_backup"
+  | "sd_restore"
+  | "sd_report"
+  | "project_manager"
+  | "project_inspector"
+  | "rename_fix";
 
 export type ToolStatus = "available" | "planned";
 
@@ -39,9 +58,114 @@ export const TOOLS: Tool[] = [
     status: "available",
   },
   {
+    id: "normalize",
+    title: "Normalize",
+    description: "Measure peak and loudness per sample slot and level a whole multi-sample so velocity layers stay consistent.",
+    group: "Multi-sample kit",
+    status: "planned",
+  },
+  {
+    id: "thin_out",
+    title: "Thin Out",
+    description: "Shrink an existing multi-sample without re-rendering: drop every other key zone or merge velocity layers.",
+    group: "Multi-sample kit",
+    status: "planned",
+  },
+  {
+    id: "kit_from_folder",
+    title: "Kit from Folder",
+    description: "Turn a folder of one-shots into a multi-sample, one key zone per file, in alphabetical or chromatic order.",
+    group: "Multi-sample kit",
+    status: "planned",
+  },
+  {
+    id: "round_robin",
+    title: "Round Robin",
+    description: "Render several takes per note and map them as alternating sample slots inside each velocity layer.",
+    group: "Multi-sample kit",
+    status: "planned",
+  },
+  {
+    id: "merge",
+    title: "Merge",
+    description: "Combine two multi-samples into one: stack them as extra velocity layers or interleave their key zones.",
+    group: "Multi-sample kit",
+    status: "planned",
+  },
+  {
+    id: "root_detect",
+    title: "Root Note Detect",
+    description: "Detect the pitch of each sample and set its key zone and key center automatically, for samples not rendered from a plan.",
+    group: "Multi-sample kit",
+    status: "planned",
+  },
+  {
+    id: "chop",
+    title: "Chop",
+    description: "Split a loop or a long recording into equal or transient-based slices and map them across the keyboard.",
+    group: "Multi-sample kit",
+    status: "planned",
+  },
+  {
+    id: "browser",
+    title: "Browser",
+    description: "Browse multi-samples on disk or on the SD card and play them from an on-screen keyboard with velocity.",
+    group: "Multi-sample kit",
+    status: "planned",
+  },
+  {
+    id: "sfz_convert",
+    title: "SFZ Import / Export",
+    description: "Convert between .elmulti and SFZ or DecentSampler so instruments can move to and from other samplers.",
+    group: "Multi-sample kit",
+    status: "planned",
+  },
+  {
+    id: "sample_prep",
+    title: "Sample Prep",
+    description: "Batch-convert samples for the Tonverk: resample to 48 kHz, 24-bit, mono or stereo, trim leading silence.",
+    group: "Tonverk utilities",
+    status: "planned",
+  },
+  {
     id: "sd_backup",
     title: "SD Card Backup",
     description: "Back up the Tonverk's User SD card to a dated folder on disk, copying only what changed.",
+    group: "Tonverk utilities",
+    status: "planned",
+  },
+  {
+    id: "sd_restore",
+    title: "SD Card Restore",
+    description: "Put a previous backup back onto the User SD card, whole or one folder at a time, with a dry run first.",
+    group: "Tonverk utilities",
+    status: "planned",
+  },
+  {
+    id: "sd_report",
+    title: "Storage Report",
+    description: "A WinDirStat-style treemap of the User SD card: size per folder and multi-sample at a glance, plus unused samples and duplicates.",
+    group: "Tonverk utilities",
+    status: "planned",
+  },
+  {
+    id: "project_inspector",
+    title: "Project Inspector",
+    description: "Read a Tonverk project file (RocksDB .sst) and list every sample, multi-sample and preset path it references.",
+    group: "Tonverk utilities",
+    status: "planned",
+  },
+  {
+    id: "rename_fix",
+    title: "Rename & Relink",
+    description: "Rename a multi-sample folder and .elmulti, then update the presets and projects that point to the old path.",
+    group: "Tonverk utilities",
+    status: "planned",
+  },
+  {
+    id: "project_manager",
+    title: "Project Manager",
+    description: "List the projects on the SD card, rename, duplicate or archive them, and see which multi-samples each one uses.",
     group: "Tonverk utilities",
     status: "planned",
   },

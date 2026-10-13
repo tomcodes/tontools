@@ -30,7 +30,7 @@ struct PresetFile {
 }
 
 /// Detail ladder, from a quick sanity check to a full chromatic multi-sample.
-/// "Medium" is `PlanParams::default()`. Only key step, layer count and note length vary;
+/// Only key step, layer count, note length and release vary;
 /// range, curve and velocity bounds stay at their defaults so the levels compare directly.
 pub fn builtin_presets() -> Vec<Preset> {
     let d = PlanParams::default();
@@ -41,10 +41,10 @@ pub fn builtin_presets() -> Vec<Preset> {
     };
     vec![
         mk("XLite (step 12, 2 layers, 4 s)", 12, 2, 4.0, 1.0),
-        mk("Lite (step 6, 4 layers, 6 s)", 6, 4, 6.0, 1.5),
-        mk("Regular (step 3, 8 layers, 8 s)", 3, 8, 8.0, 1.5),
-        mk("Medium (step 3, 16 layers, 10 s)", 3, 16, 10.0, 1.5),
-        mk("High (step 2, 16 layers, 10 s)", 2, 16, 10.0, 1.5),
+        mk("Lite (step 6, 3 layers, 6 s)", 6, 3, 6.0, 1.5),
+        mk("Regular (step 3, 4 layers, 8 s)", 3, 4, 8.0, 1.5),
+        mk("Medium (step 3, 8 layers, 10 s)", 3, 8, 10.0, 1.5),
+        mk("High (step 2, 12 layers, 10 s)", 2, 12, 10.0, 1.5),
         mk("XHigh (step 1, 16 layers, 12 s)", 1, 16, 12.0, 2.0),
     ]
 }
@@ -155,7 +155,6 @@ mod tests {
             .map(|p| crate::plan::build_plan(&p.params).unwrap_or_else(|e| panic!("{}: {e}", p.name)))
             .collect();
         assert!(plans.windows(2).all(|w| w[0].sample_count < w[1].sample_count));
-        assert_eq!(builtin_presets()[3].params, PlanParams::default(), "Medium is the default plan");
         for (p, plan) in builtin_presets().iter().zip(&plans) {
             eprintln!("{:40} {:5} slots {:6.1} min {:5.2} GB", p.name, plan.sample_count, plan.total_secs / 60.0, plan.size_gb);
         }

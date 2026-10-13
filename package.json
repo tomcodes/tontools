@@ -22,5 +22,6 @@
     "typescript": "^5.8",
     "vite": "^7",
     "vue-tsc": "^3"
-  }
+  },
+  "packageManager": "pnpm@10.28.2"
 }

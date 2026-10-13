@@ -40,7 +40,7 @@ entry there and a view branch in `App.vue`. The brand in the tab bar goes back t
    render ends before the last note-off, and warns when it ends before the last release. The user should
    set the export selection to at least `total_secs` to keep the last tail intact.
    Size estimate: stereo 48 kHz 24-bit, GB = 1e9 bytes.
-   Presets: six built-in detail levels XLite → XHigh (compiled in `presets.rs`, read-only; Medium = defaults) + user presets in `<app config dir>/presets.json`
+   Presets: six built-in detail levels XLite → XHigh (compiled in `presets.rs`, read-only) + user presets in `<app config dir>/presets.json`
    (`{ presets: [{ name, params }] }`). The last params used are saved to `last_params.json` in the same
    folder (debounced) and restored at startup. Saving under a built-in name is refused.
 2. **Slice** — drop the rendered WAV (one track exported from the start to the end of the MIDI clip,
