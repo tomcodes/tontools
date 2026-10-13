@@ -70,7 +70,12 @@ button:disabled { opacity: .45; cursor: default; }
   color: var(--fg-dim);
 }
 .tabs button.active { color: var(--fg); border-bottom-color: var(--accent); }
-.tabs .brand { margin-right: auto; align-self: center; font-weight: 600; letter-spacing: .04em; color: var(--fg); }
+.tabs { align-items: center; padding-bottom: 8px; }
+.tabs .brand { font-weight: 600; letter-spacing: .04em; color: var(--fg); padding: 4px 6px; cursor: pointer; }
+.tabs .brand:hover { color: var(--accent); }
+.tabs .crumb-sep { color: var(--fg-dim); margin: 0 6px; }
+.tabs .crumb { color: var(--fg); }
+.tabs .crumb.dim { color: var(--fg-dim); }
 
 .screen { flex: 1; overflow: auto; padding: 20px 24px; }
 
@@ -119,3 +124,10 @@ button:disabled { opacity: .45; cursor: default; }
 .tool-title { font-weight: 600; font-size: 15px; }
 .tool-badge { font-size: 11px; color: var(--warn); border: 1px solid var(--warn); border-radius: 999px; padding: 1px 8px; }
 .tool-desc { color: var(--fg-dim); font-size: 13px; line-height: 1.4; }
+
+/* Progress */
+.progress { height: 8px; border-radius: 4px; background: var(--bg-3); overflow: hidden; }
+.progress .bar { height: 100%; background: var(--accent); transition: width .15s linear; }
+.extra-list { max-height: 220px; overflow: auto; background: var(--bg-3); border-radius: 4px; padding: 8px 10px; font-size: 12px; line-height: 1.5; }
+.check { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.check input { width: auto; }

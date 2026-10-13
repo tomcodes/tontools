@@ -120,3 +120,52 @@ export interface LoadedElMulti {
   dir: string;
   multi: ElMulti;
 }
+
+// SD card backup (src-tauri/src/backup.rs)
+export interface SdCard {
+  root: string;
+  user_dir: string;
+  label: string;
+}
+
+export interface FileEntry {
+  rel: string;
+  size: number;
+}
+
+export interface BackupScan {
+  to_copy: FileEntry[];
+  unchanged_files: number;
+  unchanged_bytes: number;
+  to_copy_bytes: number;
+  /** Files only in the backup; deleted only when the user confirms it. */
+  extra: FileEntry[];
+  extra_bytes: number;
+}
+
+export interface BackupProgress {
+  done_files: number;
+  total_files: number;
+  done_bytes: number;
+  total_bytes: number;
+  current: string;
+}
+
+export interface BackupSummary {
+  source: string;
+  dest: string;
+  copied_files: number;
+  copied_bytes: number;
+  unchanged_files: number;
+  extra_files: number;
+  deleted_files: number;
+  cancelled: boolean;
+  errors: string[];
+}
+
+export type BackupDone = ({ kind: "finished" } & BackupSummary) | { kind: "failed"; message: string };
+
+export interface BackupSettings {
+  source: string | null;
+  dest: string | null;
+}

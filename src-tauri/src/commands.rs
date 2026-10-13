@@ -139,3 +139,86 @@ pub fn save_last_params(app: AppHandle, params: PlanParams) -> Result<(), String
 pub fn load_last_params(app: AppHandle) -> Result<Option<PlanParams>, String> {
     Ok(presets::load_last_params(&config_dir(&app)?))
 }
+
+use std::sync::atomic::Ordering;
+
+use crate::backup::{self, BackupControl, BackupProgress, BackupScan, BackupSettings, BackupSummary, SdCard};
+
+/// Emitted while copying (payload: `BackupProgress`).
+pub const EVT_BACKUP_PROGRESS: &str = "backup-progress";
+/// Emitted once at the end (payload: `BackupDone`).
+pub const EVT_BACKUP_DONE: &str = "backup-done";
+
+#[derive(Clone, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BackupDone {
+    Finished(BackupSummary),
+    Failed { message: String },
+}
+
+#[tauri::command]
+pub fn detect_sd_cards() -> Vec<SdCard> {
+    backup::detect_sd_cards()
+}
+
+/// Checks that `path` is the `User` folder of a Tonverk SD card.
+#[tauri::command]
+pub fn validate_user_dir(path: PathBuf) -> Result<(), String> {
+    backup::require_user_dir(&path)
+}
+
+#[tauri::command]
+pub fn scan_backup(source: PathBuf, dest: PathBuf) -> Result<BackupScan, String> {
+    backup::scan(&source, &dest)
+}
+
+#[tauri::command]
+pub fn start_backup(
+    app: AppHandle,
+    control: State<'_, BackupControl>,
+    source: PathBuf,
+    dest: PathBuf,
+    delete_extras: bool,
+) -> Result<(), String> {
+    if control.running.swap(true, Ordering::SeqCst) {
+        return Err("a backup is already running".into());
+    }
+    control.cancel.store(false, Ordering::SeqCst);
+    let control = control.inner().clone();
+    let worker = control.clone();
+    std::thread::Builder::new()
+        .name("backup".into())
+        .spawn(move || {
+            let result = backup::scan(&source, &dest).and_then(|scan| {
+                backup::run(&source, &dest, &scan, delete_extras, &worker.cancel, |p: &BackupProgress| {
+                    let _ = app.emit(EVT_BACKUP_PROGRESS, p);
+                })
+            });
+            worker.running.store(false, Ordering::SeqCst);
+            let payload = match result {
+                Ok(s) => BackupDone::Finished(s),
+                Err(message) => BackupDone::Failed { message },
+            };
+            let _ = app.emit(EVT_BACKUP_DONE, payload);
+        })
+        .map_err(|e| {
+            control.running.store(false, Ordering::SeqCst);
+            format!("cannot spawn backup thread: {e}")
+        })?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn load_backup_settings(app: AppHandle) -> Result<BackupSettings, String> {
+    Ok(backup::load_settings(&config_dir(&app)?))
+}
+
+#[tauri::command]
+pub fn save_backup_settings(app: AppHandle, settings: BackupSettings) -> Result<(), String> {
+    backup::save_settings(&config_dir(&app)?, &settings)
+}
+
+#[tauri::command]
+pub fn cancel_backup(control: State<'_, BackupControl>) {
+    control.cancel.store(true, Ordering::SeqCst);
+}

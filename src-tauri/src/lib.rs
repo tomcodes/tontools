@@ -1,4 +1,5 @@
 pub mod audio;
+pub mod backup;
 pub mod commands;
 pub mod elmulti;
 pub mod generate;
@@ -15,6 +16,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(audio::Player::spawn())
+        .manage(backup::BackupControl::default())
         .invoke_handler(tauri::generate_handler![
             commands::default_params,
             commands::compute_plan,
@@ -32,6 +34,13 @@ pub fn run() {
             commands::delete_preset,
             commands::save_last_params,
             commands::load_last_params,
+            commands::detect_sd_cards,
+            commands::validate_user_dir,
+            commands::scan_backup,
+            commands::start_backup,
+            commands::cancel_backup,
+            commands::load_backup_settings,
+            commands::save_backup_settings,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

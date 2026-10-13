@@ -3,7 +3,13 @@ import { TOOLS, TOOL_GROUPS, type Tool, type ToolId } from "../tools";
 
 const emit = defineEmits<{ open: [id: ToolId] }>();
 
-const byGroup = (group: string): Tool[] => TOOLS.filter((t) => t.group === group);
+// Planned tools stay in the registry (it is the roadmap) but are hidden from the dashboard for now.
+// Flip to true to show them again as greyed-out "Coming soon" cards.
+const SHOW_PLANNED = false;
+
+const byGroup = (group: string): Tool[] =>
+  TOOLS.filter((t) => t.group === group && (SHOW_PLANNED || t.status === "available"));
+const groups = TOOL_GROUPS.filter((g) => byGroup(g).length > 0);
 
 function open(tool: Tool) {
   if (tool.status === "available") emit("open", tool.id);
@@ -17,7 +23,7 @@ function open(tool: Tool) {
       <div class="dim">Tools for building and maintaining multi-samples on the Elektron Tonverk.</div>
     </div>
 
-    <section v-for="group in TOOL_GROUPS" :key="group" class="home-group">
+    <section v-for="group in groups" :key="group" class="home-group">
       <h3>{{ group }}</h3>
       <div class="tool-grid">
         <button

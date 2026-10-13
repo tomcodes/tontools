@@ -1,25 +1,32 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import HomeView from "./views/HomeView.vue";
 import GenerateView from "./views/GenerateView.vue";
 import SliceView from "./views/SliceView.vue";
 import EditView from "./views/EditView.vue";
-import { availableTools, type ToolId } from "./tools";
+import BackupView from "./views/BackupView.vue";
+import { TOOLS, type ToolId } from "./tools";
 
 type Screen = "home" | ToolId;
 const screen = ref<Screen>("home");
-const tabs = availableTools();
+const current = computed(() => TOOLS.find((t) => t.id === screen.value) ?? null);
 </script>
 
 <template>
   <div class="layout">
     <nav class="tabs">
-      <button class="brand" :class="{ active: screen === 'home' }" @click="screen = 'home'">Tontools</button>
-      <button v-for="t in tabs" :key="t.id" :class="{ active: screen === t.id }" @click="screen = t.id">{{ t.title }}</button>
+      <button class="brand" @click="screen = 'home'">Tontools</button>
+      <template v-if="current">
+        <span class="crumb-sep">/</span>
+        <span class="crumb dim">{{ current.group }}</span>
+        <span class="crumb-sep">/</span>
+        <span class="crumb">{{ current.title }}</span>
+      </template>
     </nav>
     <HomeView v-if="screen === 'home'" @open="screen = $event" />
     <GenerateView v-else-if="screen === 'generate'" />
     <SliceView v-else-if="screen === 'slice'" />
     <EditView v-else-if="screen === 'edit'" />
+    <BackupView v-else-if="screen === 'sd_backup'" />
   </div>
 </template>

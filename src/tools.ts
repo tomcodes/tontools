@@ -20,7 +20,8 @@ export type ToolId =
   | "sd_report"
   | "project_manager"
   | "project_inspector"
-  | "rename_fix";
+  | "rename_fix"
+  | "asd_cleaner";
 
 export type ToolStatus = "available" | "planned";
 
@@ -33,7 +34,7 @@ export interface Tool {
   status: ToolStatus;
 }
 
-export const TOOL_GROUPS = ["Multi-sample kit", "Tonverk utilities"] as const;
+export const TOOL_GROUPS = ["Multi-sample kit", "Utilities"] as const;
 
 export const TOOLS: Tool[] = [
   {
@@ -124,51 +125,57 @@ export const TOOLS: Tool[] = [
     id: "sample_prep",
     title: "Sample Prep",
     description: "Batch-convert samples for the Tonverk: resample to 48 kHz, 24-bit, mono or stereo, trim leading silence.",
-    group: "Tonverk utilities",
+    group: "Utilities",
     status: "planned",
   },
   {
     id: "sd_backup",
     title: "SD Card Backup",
-    description: "Back up the Tonverk's User SD card to a dated folder on disk, copying only what changed.",
-    group: "Tonverk utilities",
-    status: "planned",
+    description: "Mirror the User folder of the SD card, and only that folder, into one folder on disk, copying only what changed.",
+    group: "Utilities",
+    status: "available",
   },
   {
     id: "sd_restore",
     title: "SD Card Restore",
     description: "Put a previous backup back onto the User SD card, whole or one folder at a time, with a dry run first.",
-    group: "Tonverk utilities",
+    group: "Utilities",
     status: "planned",
   },
   {
     id: "sd_report",
     title: "Storage Report",
     description: "A WinDirStat-style treemap of the User SD card: size per folder and multi-sample at a glance, plus unused samples and duplicates.",
-    group: "Tonverk utilities",
+    group: "Utilities",
     status: "planned",
   },
   {
     id: "project_inspector",
     title: "Project Inspector",
     description: "Read a Tonverk project file (RocksDB .sst) and list every sample, multi-sample and preset path it references.",
-    group: "Tonverk utilities",
+    group: "Utilities",
     status: "planned",
   },
   {
     id: "rename_fix",
     title: "Rename & Relink",
     description: "Rename a multi-sample folder and .elmulti, then update the presets and projects that point to the old path.",
-    group: "Tonverk utilities",
+    group: "Utilities",
+    status: "planned",
+  },
+  {
+    id: "asd_cleaner",
+    title: "Clean .asd Files",
+    description: "Find and delete the .asd analysis files Ableton Live leaves next to samples on the SD card or in a folder.",
+    group: "Utilities",
     status: "planned",
   },
   {
     id: "project_manager",
     title: "Project Manager",
     description: "List the projects on the SD card, rename, duplicate or archive them, and see which multi-samples each one uses.",
-    group: "Tonverk utilities",
+    group: "Utilities",
     status: "planned",
   },
 ];
 
-export const availableTools = (): Tool[] => TOOLS.filter((t) => t.status === "available");

@@ -1,6 +1,19 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { GeneratedFiles, Plan, PlanParams, Preset, SliceDone, SlotResult, WavInfo } from "./types";
+import type {
+  BackupDone,
+  BackupProgress,
+  BackupScan,
+  BackupSettings,
+  GeneratedFiles,
+  Plan,
+  PlanParams,
+  Preset,
+  SdCard,
+  SliceDone,
+  SlotResult,
+  WavInfo,
+} from "./types";
 
 export const api = {
   defaultParams: () => invoke<PlanParams>("default_params"),
@@ -25,6 +38,19 @@ export const api = {
 
   playSample: (path: string) => invoke<void>("play_sample", { path }),
   stopPlayback: () => invoke<void>("stop_playback"),
+
+  detectSdCards: () => invoke<SdCard[]>("detect_sd_cards"),
+  validateUserDir: (path: string) => invoke<void>("validate_user_dir", { path }),
+  scanBackup: (source: string, dest: string) => invoke<BackupScan>("scan_backup", { source, dest }),
+  startBackup: (source: string, dest: string, deleteExtras: boolean) =>
+    invoke<void>("start_backup", { source, dest, deleteExtras }),
+  cancelBackup: () => invoke<void>("cancel_backup"),
+  loadBackupSettings: () => invoke<BackupSettings>("load_backup_settings"),
+  saveBackupSettings: (settings: BackupSettings) => invoke<void>("save_backup_settings", { settings }),
+  onBackupProgress: (cb: (p: BackupProgress) => void): Promise<UnlistenFn> =>
+    listen<BackupProgress>("backup-progress", (e) => cb(e.payload)),
+  onBackupDone: (cb: (d: BackupDone) => void): Promise<UnlistenFn> =>
+    listen<BackupDone>("backup-done", (e) => cb(e.payload)),
 };
 
 import type { ElMulti, LoadedElMulti } from "./types";

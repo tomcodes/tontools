@@ -20,9 +20,10 @@ pnpm tauri build    # native binary + packages in src-tauri/target/release/bundl
 
 ## Home and the tool registry
 
-The app opens on a **Home** screen listing every tool as a card, grouped, with `planned` ones greyed out
-("Coming soon"). Both Home and the tab bar are built from `src/tools.ts` (`TOOLS`): to add a feature, add an
-entry there and a view branch in `App.vue`. The brand in the tab bar goes back to Home.
+The app opens on a **Home** screen listing the available tools as cards, grouped. `planned` entries are the
+roadmap: kept in the registry but hidden from Home (`SHOW_PLANNED = false` in `HomeView.vue` shows them greyed
+out as "Coming soon"). Home is built from `src/tools.ts` (`TOOLS`): to add a feature, add an entry there and a view branch in
+`App.vue`. There are no tool tabs: the top bar shows "Tontools / <group> / <tool>" and the brand goes back to Home.
 
 ## The three screens
 
@@ -54,6 +55,18 @@ entry there and a view branch in `App.vue`. The brand in the tab bar goes back t
 3. **Edit** — opens a `.elmulti`, renames it, moves velocity layer thresholds (0-127 bar, one handle per layer,
    applied by default to every key zone with the same layer count), edits loop points per sample slot,
    saves. "Find Loop" button is disabled: stub in `src-tauri/src/loop_finder.rs` (future rustfft).
+
+4. **SD Card Backup** — mirrors a folder of the Tonverk SD card (by default `User/`) into one folder on disk.
+   No history, no timestamped folders: the same destination is reused. A file is copied when its size differs
+   or its mtime differs by more than 2 s (exFAT granularity); unchanged files are skipped. Files missing from
+   the card are listed by the scan (`extra`) and **kept unless the user ticks the confirmation** for that run
+   (`delete_extras`), in which case they are removed after the copy and empty folders pruned. Only the `User`
+   folder of a card (named `User`, next to `Elektron/`) is accepted as source (`require_user_dir`). OS junk (`.DS_Store`, `._*`,
+   `Thumbs.db`…) is skipped. Copies go through a `.tontools-part` temp name then rename, and keep the source
+   mtime. Cards are detected among mounted volumes by `Elektron/` + `User/` at the root (`sysinfo`).
+   `scan_backup` previews, `start_backup` runs in a thread (`backup-progress` / `backup-done`), `cancel_backup`
+   stops between files. The last source and backup folders are kept in `<app config dir>/backup.json`; the source
+   is restored only if it still validates (card mounted).
 
 ## Conventions
 
@@ -113,14 +126,15 @@ src-tauri/src/
   slice.rs       slicing + .elmulti construction
   elmulti.rs     Elektron format
   audio.rs       sample playback (rodio)
+  backup.rs      SD card detection + mirror backup
   loop_finder.rs stub
   notes.rs       note names
 src/
   api.ts         invoke/listen wrappers
   types.ts       TS mirrors
-  stores/        generate.ts, slice.ts, edit.ts (Pinia)
+  stores/        generate.ts, slice.ts, edit.ts, backup.ts (Pinia)
   tools.ts       tool registry (Home cards + tabs)
-  views/         HomeView, GenerateView, SliceView, EditView
+  views/         HomeView, GenerateView, SliceView, EditView, BackupView
   components/    DropZone, SlotGrid, VelocityBar, SampleEditor
 ```
 
@@ -130,6 +144,7 @@ src/
 - velocity thresholds 0.0 / 0.0944882 / 0.1574803
 - `.elmulti` read/write round trip on the example above (byte-identical output)
 - end-to-end slice on a synthetic WAV, refusal of a non-48 kHz file
+- backup: mirror then skip unchanged, extras kept unless `delete_extras`, cancel between files, refuse nested folders, only a card's `User` folder as source
 
 ## Windows builds
 

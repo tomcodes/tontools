@@ -1,0 +1,462 @@
+//! SD card backup: mirror a folder of the Tonverk's SD card (by default `User/`) into one
+//! folder on disk. No history: the same destination is reused, only new or modified files are
+//! copied, nothing is ever deleted from the mirror.
+//!
+//! A file is "unchanged" when its size matches and its modification time is within
+//! `MTIME_TOLERANCE` (exFAT stores modification times with a 2 s granularity).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use serde::{Deserialize, Serialize};
+use walkdir::WalkDir;
+
+pub const MTIME_TOLERANCE: Duration = Duration::from_secs(2);
+
+/// Names skipped on both sides (OS metadata junk).
+const JUNK: &[&str] = &[".DS_Store", "Thumbs.db", "desktop.ini", ".Spotlight-V100", ".Trashes", ".fseventsd"];
+
+fn is_junk(name: &str) -> bool {
+    JUNK.contains(&name) || name.starts_with("._")
+}
+
+/// A mounted volume that looks like a Tonverk SD card (has `Elektron/` and `User/` at its root).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SdCard {
+    pub root: PathBuf,
+    /// `root/User`, the folder backed up by default.
+    pub user_dir: PathBuf,
+    pub label: String,
+}
+
+pub fn looks_like_sd_card(root: &Path) -> bool {
+    root.join("Elektron").is_dir() && root.join("User").is_dir()
+}
+
+/// Only the `User` folder of a Tonverk SD card may be backed up: the folder must be named
+/// `User` and sit at the root of a card layout (next to `Elektron/`).
+pub fn require_user_dir(path: &Path) -> Result<(), String> {
+    if !path.is_dir() {
+        return Err(format!("folder not found: {}", path.display()));
+    }
+    let is_user = path.file_name().map(|n| n == "User").unwrap_or(false);
+    let on_card = path.parent().map(looks_like_sd_card).unwrap_or(false);
+    if is_user && on_card {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} is not the User folder of a Tonverk SD card (expected a folder named User next to an Elektron folder)",
+            path.display()
+        ))
+    }
+}
+
+/// Scans the mounted volumes for Tonverk SD cards.
+pub fn detect_sd_cards() -> Vec<SdCard> {
+    let disks = sysinfo::Disks::new_with_refreshed_list();
+    let mut cards: Vec<SdCard> = disks
+        .iter()
+        .map(|d| (d.mount_point().to_path_buf(), d.name().to_string_lossy().to_string()))
+        .filter(|(root, _)| looks_like_sd_card(root))
+        .map(|(root, name)| SdCard {
+            user_dir: root.join("User"),
+            label: if name.is_empty() { root.display().to_string() } else { name },
+            root,
+        })
+        .collect();
+    cards.sort_by(|a, b| a.root.cmp(&b.root));
+    cards.dedup_by(|a, b| a.root == b.root);
+    cards
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FileEntry {
+    /// Path relative to the source root.
+    pub rel: PathBuf,
+    pub size: u64,
+}
+
+/// What a backup run would do, computed before copying anything.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct BackupScan {
+    pub to_copy: Vec<FileEntry>,
+    pub unchanged_files: u64,
+    pub unchanged_bytes: u64,
+    pub to_copy_bytes: u64,
+    /// Files present in the mirror but not on the card. Only deleted when the user asks for it
+    /// (`delete_extras` in [`run`]).
+    pub extra: Vec<FileEntry>,
+    pub extra_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BackupProgress {
+    pub done_files: u64,
+    pub total_files: u64,
+    pub done_bytes: u64,
+    pub total_bytes: u64,
+    pub current: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BackupSummary {
+    pub source: PathBuf,
+    pub dest: PathBuf,
+    pub copied_files: u64,
+    pub copied_bytes: u64,
+    pub unchanged_files: u64,
+    /// Files only in the mirror that were left in place.
+    pub extra_files: u64,
+    /// Files only in the mirror that were deleted on request.
+    pub deleted_files: u64,
+    pub cancelled: bool,
+    pub errors: Vec<String>,
+}
+
+fn mtime(meta: &fs::Metadata) -> Option<SystemTime> {
+    meta.modified().ok()
+}
+
+fn same_mtime(a: Option<SystemTime>, b: Option<SystemTime>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => {
+            let diff = a.duration_since(b).or_else(|e| Ok::<_, ()>(e.duration())).unwrap();
+            diff <= MTIME_TOLERANCE
+        }
+        _ => false,
+    }
+}
+
+fn walk_files(root: &Path) -> impl Iterator<Item = walkdir::DirEntry> {
+    WalkDir::new(root)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|e| !e.file_name().to_str().map(is_junk).unwrap_or(false))
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_file())
+}
+
+pub fn scan(source: &Path, dest: &Path) -> Result<BackupScan, String> {
+    require_user_dir(source)?;
+    let mut out = BackupScan::default();
+    for entry in walk_files(source) {
+        let rel = entry.path().strip_prefix(source).unwrap().to_path_buf();
+        let src_meta = entry.metadata().map_err(|e| format!("{}: {e}", entry.path().display()))?;
+        let size = src_meta.len();
+        let unchanged = match fs::metadata(dest.join(&rel)) {
+            Ok(dst_meta) => dst_meta.len() == size && same_mtime(mtime(&src_meta), mtime(&dst_meta)),
+            Err(_) => false,
+        };
+        if unchanged {
+            out.unchanged_files += 1;
+            out.unchanged_bytes += size;
+        } else {
+            out.to_copy_bytes += size;
+            out.to_copy.push(FileEntry { rel, size });
+        }
+    }
+    if dest.is_dir() {
+        for e in walk_files(dest) {
+            let rel = e.path().strip_prefix(dest).unwrap().to_path_buf();
+            if !source.join(&rel).exists() {
+                let size = e.metadata().map(|m| m.len()).unwrap_or(0);
+                out.extra_bytes += size;
+                out.extra.push(FileEntry { rel, size });
+            }
+        }
+        out.extra.sort_by(|a, b| a.rel.cmp(&b.rel));
+    }
+    Ok(out)
+}
+
+/// Copies one file and gives the copy the source's modification time, so the next scan sees it
+/// as unchanged. Copies to a temporary name first so an interrupted copy never leaves a
+/// truncated file under the final name.
+fn copy_one(src: &Path, dst: &Path) -> Result<(), String> {
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+    }
+    let tmp = dst.with_extension(match dst.extension() {
+        Some(ext) => format!("{}.tontools-part", ext.to_string_lossy()),
+        None => "tontools-part".to_string(),
+    });
+    let result = (|| -> Result<(), String> {
+        fs::copy(src, &tmp).map_err(|e| format!("cannot copy {}: {e}", src.display()))?;
+        if let Some(t) = fs::metadata(src).ok().and_then(|m| mtime(&m)) {
+            let f = fs::File::options().write(true).open(&tmp).map_err(|e| e.to_string())?;
+            let _ = f.set_modified(t);
+        }
+        fs::rename(&tmp, dst).map_err(|e| format!("cannot finalize {}: {e}", dst.display()))
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
+/// Removes directories under `dest` left empty after deletions (deepest first), never `dest` itself.
+fn prune_empty_dirs(dest: &Path) {
+    let mut dirs: Vec<PathBuf> = WalkDir::new(dest)
+        .min_depth(1)
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_dir())
+        .map(|e| e.into_path())
+        .collect();
+    dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
+    for d in dirs {
+        let _ = fs::remove_dir(&d); // fails harmlessly when not empty
+    }
+}
+
+/// Runs the backup. `cancel` is polled between files. Per-file errors are collected, not fatal.
+/// With `delete_extras`, files listed in `scan_result.extra` are removed from the mirror after the
+/// copy (skipped if the run was cancelled).
+pub fn run(
+    source: &Path,
+    dest: &Path,
+    scan_result: &BackupScan,
+    delete_extras: bool,
+    cancel: &AtomicBool,
+    mut on_progress: impl FnMut(&BackupProgress),
+) -> Result<BackupSummary, String> {
+    require_user_dir(source)?;
+    if dest.starts_with(source) || source.starts_with(dest) {
+        return Err("the backup folder must not be inside the source folder, nor the other way around".into());
+    }
+    fs::create_dir_all(dest).map_err(|e| format!("cannot create {}: {e}", dest.display()))?;
+
+    let total_files = scan_result.to_copy.len() as u64;
+    let total_bytes = scan_result.to_copy_bytes;
+    let mut summary = BackupSummary {
+        source: source.to_path_buf(),
+        dest: dest.to_path_buf(),
+        copied_files: 0,
+        copied_bytes: 0,
+        unchanged_files: scan_result.unchanged_files,
+        extra_files: scan_result.extra.len() as u64,
+        deleted_files: 0,
+        cancelled: false,
+        errors: Vec::new(),
+    };
+    let mut done_bytes = 0u64;
+    for (i, entry) in scan_result.to_copy.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            summary.cancelled = true;
+            break;
+        }
+        on_progress(&BackupProgress {
+            done_files: i as u64,
+            total_files,
+            done_bytes,
+            total_bytes,
+            current: entry.rel.clone(),
+        });
+        match copy_one(&source.join(&entry.rel), &dest.join(&entry.rel)) {
+            Ok(()) => {
+                summary.copied_files += 1;
+                summary.copied_bytes += entry.size;
+            }
+            Err(e) => summary.errors.push(e),
+        }
+        done_bytes += entry.size;
+    }
+    if delete_extras && !summary.cancelled {
+        for entry in &scan_result.extra {
+            let path = dest.join(&entry.rel);
+            match fs::remove_file(&path) {
+                Ok(()) => {
+                    summary.deleted_files += 1;
+                    summary.extra_files -= 1;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => summary.extra_files -= 1,
+                Err(e) => summary.errors.push(format!("cannot delete {}: {e}", path.display())),
+            }
+        }
+        prune_empty_dirs(dest);
+    }
+    on_progress(&BackupProgress {
+        done_files: summary.copied_files + summary.errors.len() as u64,
+        total_files,
+        done_bytes,
+        total_bytes,
+        current: PathBuf::new(),
+    });
+    Ok(summary)
+}
+
+/// Last used locations, kept in `<app config dir>/backup.json`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct BackupSettings {
+    pub source: Option<PathBuf>,
+    pub dest: Option<PathBuf>,
+}
+
+pub const SETTINGS_FILE: &str = "backup.json";
+
+pub fn load_settings(dir: &Path) -> BackupSettings {
+    fs::read_to_string(dir.join(SETTINGS_FILE))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_settings(dir: &Path, settings: &BackupSettings) -> Result<(), String> {
+    fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let path = dir.join(SETTINGS_FILE);
+    let text = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
+    fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))
+}
+
+/// Shared cancel flag, managed by Tauri.
+#[derive(Clone, Default)]
+pub struct BackupControl {
+    pub cancel: Arc<AtomicBool>,
+    pub running: Arc<AtomicBool>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("tontools-backup-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// A fake SD card root with the Tonverk layout; returns its `User` folder.
+    fn card(name: &str) -> (PathBuf, PathBuf) {
+        let d = tmp(name);
+        fs::create_dir_all(d.join("Elektron")).unwrap();
+        fs::create_dir_all(d.join("User")).unwrap();
+        let user = d.join("User");
+        (d, user)
+    }
+
+    fn write(path: &Path, content: &str) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+
+    #[test]
+    fn detects_card_layout() {
+        let d = tmp("layout");
+        assert!(!looks_like_sd_card(&d));
+        fs::create_dir_all(d.join("Elektron")).unwrap();
+        fs::create_dir_all(d.join("User")).unwrap();
+        assert!(looks_like_sd_card(&d));
+    }
+
+    #[test]
+    fn only_accepts_the_user_folder_of_a_card() {
+        let (root, user) = card("userdir");
+        assert!(require_user_dir(&user).is_ok());
+        assert!(require_user_dir(&root).is_err(), "card root is refused");
+        fs::create_dir_all(user.join("Projects")).unwrap();
+        assert!(require_user_dir(&user.join("Projects")).is_err(), "subfolder is refused");
+        let lone = tmp("lone").join("User");
+        fs::create_dir_all(&lone).unwrap();
+        assert!(require_user_dir(&lone).is_err(), "a User folder outside a card layout is refused");
+        assert!(scan(&root, &tmp("x")).is_err());
+    }
+
+    #[test]
+    fn mirrors_then_skips_unchanged_and_never_deletes() {
+        let (d, src) = card("mirror");
+        let dst = tmp("mirror-dest");
+        write(&src.join("Projects/one.sst"), "project");
+        write(&src.join("Multi-sampled Instruments/Pad/Pad.elmulti"), "mapping");
+        write(&src.join("Multi-sampled Instruments/Pad/Pad_C4_v127.wav"), "wav-data");
+        write(&src.join(".DS_Store"), "junk");
+        write(&src.join("Projects/._one.sst"), "junk");
+
+        let s = scan(&src, &dst).unwrap();
+        assert_eq!(s.to_copy.len(), 3, "junk files are skipped");
+        assert_eq!(s.unchanged_files, 0);
+
+        let cancel = AtomicBool::new(false);
+        let mut events = 0;
+        let sum = run(&src, &dst, &s, false, &cancel, |_| events += 1).unwrap();
+        assert_eq!(sum.copied_files, 3);
+        assert!(sum.errors.is_empty());
+        assert_eq!(events, 4);
+        assert_eq!(fs::read_to_string(dst.join("Projects/one.sst")).unwrap(), "project");
+        assert!(!dst.join(".DS_Store").exists());
+
+        // Second pass: nothing to do.
+        let s2 = scan(&src, &dst).unwrap();
+        assert!(s2.to_copy.is_empty(), "{:?}", s2.to_copy);
+        assert_eq!(s2.unchanged_files, 3);
+
+        // Modify one file, delete another on the card: one copy, one extra reported, nothing deleted
+        // unless asked.
+        write(&src.join("Projects/one.sst"), "project-v2");
+        fs::remove_file(src.join("Multi-sampled Instruments/Pad/Pad.elmulti")).unwrap();
+        let s3 = scan(&src, &dst).unwrap();
+        assert_eq!(s3.to_copy.len(), 1);
+        assert_eq!(s3.extra.len(), 1);
+        assert_eq!(s3.extra[0].rel, PathBuf::from("Multi-sampled Instruments/Pad/Pad.elmulti"));
+        let sum3 = run(&src, &dst, &s3, false, &cancel, |_| {}).unwrap();
+        assert_eq!(fs::read_to_string(dst.join("Projects/one.sst")).unwrap(), "project-v2");
+        assert!(dst.join("Multi-sampled Instruments/Pad/Pad.elmulti").exists());
+        assert_eq!((sum3.extra_files, sum3.deleted_files), (1, 0));
+
+        // Same again with deletion requested: the extra goes, the folder stays because the WAV is still there.
+        let s4 = scan(&src, &dst).unwrap();
+        let sum4 = run(&src, &dst, &s4, true, &cancel, |_| {}).unwrap();
+        assert_eq!((sum4.extra_files, sum4.deleted_files), (0, 1));
+        assert!(!dst.join("Multi-sampled Instruments/Pad/Pad.elmulti").exists());
+        assert!(dst.join("Multi-sampled Instruments/Pad/Pad_C4_v127.wav").exists());
+
+        // Remove the whole instrument on the card: its folder disappears from the mirror too.
+        fs::remove_dir_all(src.join("Multi-sampled Instruments")).unwrap();
+        let s5 = scan(&src, &dst).unwrap();
+        run(&src, &dst, &s5, true, &cancel, |_| {}).unwrap();
+        assert!(!dst.join("Multi-sampled Instruments").exists());
+        assert!(dst.join("Projects/one.sst").exists());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn cancel_stops_between_files() {
+        let (d, src) = card("cancel");
+        let dst = tmp("cancel-dest");
+        for i in 0..5 {
+            write(&src.join(format!("f{i}.wav")), "x");
+        }
+        let s = scan(&src, &dst).unwrap();
+        let cancel = AtomicBool::new(false);
+        let sum = run(&src, &dst, &s, false, &cancel, |p| {
+            if p.done_files == 2 {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        })
+        .unwrap();
+        assert!(sum.cancelled);
+        assert_eq!(sum.copied_files, 3);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn settings_round_trip_and_default_when_missing() {
+        let d = tmp("settings");
+        assert_eq!(load_settings(&d), BackupSettings::default());
+        let s = BackupSettings { source: Some(PathBuf::from("/media/card/User")), dest: Some(PathBuf::from("/home/me/Tonverk")) };
+        save_settings(&d, &s).unwrap();
+        assert_eq!(load_settings(&d), s);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn refuses_nested_folders() {
+        let (d, src) = card("nested");
+        let s = BackupScan::default();
+        assert!(run(&src, &src.join("backup"), &s, false, &AtomicBool::new(false), |_| {}).is_err());
+        assert!(run(&src, &d, &s, false, &AtomicBool::new(false), |_| {}).is_err());
+    }
+}
