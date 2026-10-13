@@ -59,6 +59,8 @@ export const api = {
   listProjects: (userDir: string) => invoke<string[]>("list_projects", { userDir }),
   inspectProject: (dir: string) => invoke<ProjectInfo>("inspect_project", { dir }),
   duplicateProject: (dir: string, newName: string) => invoke<string>("duplicate_project", { dir, newName }),
+  renameProject: (dir: string, newName: string) => invoke<string>("rename_project", { dir, newName }),
+  activeProject: (userDir: string) => invoke<string | null>("active_project", { userDir }),
 };
 
 import type { ElMulti, LoadedElMulti } from "./types";

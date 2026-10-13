@@ -251,3 +251,16 @@ pub fn inspect_project(dir: PathBuf) -> Result<ProjectInfo, String> {
 pub fn duplicate_project(dir: PathBuf, new_name: String) -> Result<PathBuf, String> {
     project::duplicate(&dir, &new_name)
 }
+
+/// Renames a project folder; refused for the project loaded on the device. Returns the new folder.
+#[tauri::command]
+pub fn rename_project(dir: PathBuf, new_name: String) -> Result<PathBuf, String> {
+    project::rename(&dir, &new_name)
+}
+
+/// Name of the project loaded on the device, from the card's `.system/active_project` database.
+#[tauri::command]
+pub fn active_project(user_dir: PathBuf) -> Option<String> {
+    let root = user_dir.parent()?;
+    project::active_project_name(root)
+}

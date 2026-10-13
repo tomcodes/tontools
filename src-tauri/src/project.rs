@@ -159,11 +159,20 @@ pub fn list_projects(user_dir: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(out)
 }
 
-/// Copies a project folder next to itself under `new_name`. A project is self-contained (its
-/// samples are referenced by paths relative to the card root), so a plain copy is a valid project.
-/// Files go to `<new_name>.tontools-part` first, renamed at the end, so an interrupted copy never
-/// leaves a half project under the final name. Source modification times are kept.
-pub fn duplicate(dir: &Path, new_name: &str) -> Result<PathBuf, String> {
+/// Name of the project currently loaded on the device, read from the card's
+/// `.system/active_project` database (`ActiveDbV2`, key `/project/data/info/data/saved_project_name/some`).
+/// `None` when the card has no such database or it names no saved project.
+pub fn active_project_name(card_root: &Path) -> Option<String> {
+    let db = sst::open(&card_root.join(".system/active_project")).ok()?;
+    db.entries
+        .get(b"/project/data/info/data/saved_project_name/some".as_slice())
+        .map(|v| String::from_utf8_lossy(v).into_owned())
+        .filter(|n| !n.is_empty())
+}
+
+/// Checks a new project name and returns the target folder next to `dir`. The card is exFAT
+/// (case-insensitive), so a name that only differs by case from a sibling is refused on any OS.
+fn target_for(dir: &Path, new_name: &str) -> Result<PathBuf, String> {
     let name = new_name.trim();
     if name.is_empty() {
         return Err("the new project name is empty".into());
@@ -176,13 +185,41 @@ pub fn duplicate(dir: &Path, new_name: &str) -> Result<PathBuf, String> {
     }
     let parent = dir.parent().ok_or("project folder has no parent")?;
     let target = parent.join(name);
-    // The card is exFAT (case-insensitive): refuse a name that only differs by case too, on any OS.
     let taken = std::fs::read_dir(parent)
         .map(|rd| rd.filter_map(Result::ok).any(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(name)))
         .unwrap_or(false);
     if target.exists() || taken {
         return Err(format!("a project named {name} already exists"));
     }
+    Ok(target)
+}
+
+/// True when `dir` is the project the device currently has loaded. The device keeps that
+/// project's name in its working database and would lose track of a renamed folder.
+pub fn is_active(dir: &Path) -> bool {
+    let Some(root) = card_root_of(dir) else { return false };
+    let Some(active) = active_project_name(&root) else { return false };
+    dir.file_name().map(|n| n.to_string_lossy().eq_ignore_ascii_case(&active)).unwrap_or(false)
+}
+
+/// Renames a project folder. Refused for the active project (see [`is_active`]).
+pub fn rename(dir: &Path, new_name: &str) -> Result<PathBuf, String> {
+    let target = target_for(dir, new_name)?;
+    if is_active(dir) {
+        return Err("this project is currently loaded on the Tonverk; load another project on the device before renaming it".into());
+    }
+    std::fs::rename(dir, &target).map_err(|e| format!("cannot rename {}: {e}", dir.display()))?;
+    Ok(target)
+}
+
+/// Copies a project folder next to itself under `new_name`. A project is self-contained (its
+/// samples are referenced by paths relative to the card root), so a plain copy is a valid project.
+/// Files go to `<new_name>.tontools-part` first, renamed at the end, so an interrupted copy never
+/// leaves a half project under the final name. Source modification times are kept.
+pub fn duplicate(dir: &Path, new_name: &str) -> Result<PathBuf, String> {
+    let target = target_for(dir, new_name)?;
+    let name = new_name.trim();
+    let parent = dir.parent().ok_or("project folder has no parent")?;
     let tmp = parent.join(format!("{name}.tontools-part"));
     let _ = std::fs::remove_dir_all(&tmp);
     let result = (|| -> Result<(), String> {
@@ -528,6 +565,46 @@ pub mod tests {
         let refs: Vec<(&str, Option<&[u8]>, u64)> = entries.iter().map(|(k, v, s)| (k.as_str(), v.as_deref(), *s)).collect();
         write_sst(&proj.join("000009.sst"), &refs, 4);
         root
+    }
+
+    fn set_active_project(root: &Path, name: &str) {
+        let d = root.join(".system/active_project");
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("CURRENT"), "MANIFEST-000001\n").unwrap();
+        let entries: Vec<(&str, Option<&[u8]>, u64)> = vec![
+            ("/project/tag", Some(b"ActiveDbV2"), 1),
+            ("/project/data/info/data/saved_project_name/some", Some(name.as_bytes()), 1),
+        ];
+        write_sst(&d.join("000002.sst"), &entries, 4);
+    }
+
+    #[test]
+    fn reads_the_active_project_name_from_the_system_database() {
+        let root = synthetic_card("active");
+        assert_eq!(active_project_name(&root), None, "no .system database");
+        set_active_project(&root, "DEMO");
+        assert_eq!(active_project_name(&root).as_deref(), Some("DEMO"));
+        assert!(is_active(&root.join("User/Projects/DEMO")));
+        assert!(is_active(&root.join("User/Projects/demo")), "case-insensitive like exFAT");
+    }
+
+    #[test]
+    fn renames_a_project_but_never_the_active_one() {
+        let root = synthetic_card("rename");
+        let src = root.join("User/Projects/DEMO");
+        set_active_project(&root, "OTHER");
+        assert!(rename(&src, "demo").is_err(), "same name, other case, refused");
+        assert!(rename(&src, "").is_err());
+        let moved = rename(&src, " NEW NAME ").unwrap();
+        assert_eq!(moved, root.join("User/Projects/NEW NAME"));
+        assert!(!src.exists());
+        assert_eq!(inspect(&moved).unwrap().name, "NEW NAME");
+
+        set_active_project(&root, "new name");
+        let err = rename(&moved, "AGAIN").unwrap_err();
+        assert!(err.contains("currently loaded"), "{err}");
+        assert!(moved.exists());
+        assert!(duplicate(&moved, "COPY").is_ok(), "duplicating the active project is fine");
     }
 
     #[test]

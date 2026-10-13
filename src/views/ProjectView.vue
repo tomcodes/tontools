@@ -44,17 +44,19 @@ function instances(m: ProjectMapping): number {
   return store.info?.mappings.filter((x) => x.name === m.name).length ?? 1;
 }
 
-const copyName = ref("");
-const copying = ref(false);
-/** Why the name cannot be used, or null. Mirrors the Rust checks so the button tells before trying. */
-const copyNameProblem = computed<string | null>(() => {
-  const name = copyName.value.trim();
+/** Why a new name cannot be used, or null. Mirrors the Rust checks so the button tells before trying. */
+function nameProblem(raw: string): string | null {
+  const name = raw.trim();
   if (!name) return null;
   if (/[\\/]/.test(name)) return "The name cannot contain / or \\.";
   const taken = store.projects.some((p) => baseName(p).toLowerCase() === name.toLowerCase());
-  if (taken) return name.toLowerCase() === baseName(store.selected ?? "").toLowerCase() ? "That is the name of this project." : "A project with this name already exists.";
+  if (taken) return name.toLowerCase() === baseName(store.selected ?? "").toLowerCase() ? "That is the current name of this project." : "A project with this name already exists.";
   return null;
-});
+}
+
+const copyName = ref("");
+const copying = ref(false);
+const copyNameProblem = computed(() => nameProblem(copyName.value));
 async function duplicate() {
   if (!copyName.value.trim() || copyNameProblem.value || copying.value) return;
   copying.value = true;
@@ -63,6 +65,20 @@ async function duplicate() {
     if (!store.error) copyName.value = "";
   } finally {
     copying.value = false;
+  }
+}
+
+const newName = ref("");
+const renaming = ref(false);
+const newNameProblem = computed(() => nameProblem(newName.value));
+async function rename() {
+  if (!newName.value.trim() || newNameProblem.value || renaming.value || store.selectedIsActive) return;
+  renaming.value = true;
+  try {
+    await store.rename(newName.value);
+    if (!store.error) newName.value = "";
+  } finally {
+    renaming.value = false;
   }
 }
 
@@ -106,7 +122,7 @@ function toggle(id: number) {
               @click="store.open(p)"
               style="text-align: left"
             >
-              {{ baseName(p) }}
+              {{ baseName(p) }} <span class="dim" v-if="store.isActive(p)" title="Currently loaded on the Tonverk">· active</span>
             </button>
           </div>
           <div v-else-if="store.userDir" class="dim">No project found in this User folder.</div>
@@ -115,6 +131,24 @@ function toggle(id: number) {
             <button @click="pickProject">Open project folder…</button>
           </div>
           <div class="dim">Inspection is read only.</div>
+        </div>
+
+        <div class="panel col" v-if="store.info">
+          <h3>Rename</h3>
+          <div class="dim" v-if="store.selectedIsActive">
+            This project is loaded on the Tonverk, which remembers it by name: load another project on the device
+            before renaming this one.
+          </div>
+          <template v-else>
+            <div class="dim">Renames the project folder. Do this with the card out of the Tonverk.</div>
+            <input v-model="newName" placeholder="New project name" @keydown.enter="rename" :disabled="renaming" />
+            <div class="msg warn" v-if="newNameProblem">{{ newNameProblem }}</div>
+            <div class="actions">
+              <button class="primary" :disabled="!newName.trim() || !!newNameProblem || renaming" @click="rename">
+                {{ renaming ? "Renaming…" : "Rename project" }}
+              </button>
+            </div>
+          </template>
         </div>
 
         <div class="panel col" v-if="store.info">

@@ -95,7 +95,11 @@ disclaimer). External links go through `tauri-plugin-opener` (`opener:default` c
    last save. A multi-sample loaded on several tracks is stored once per track; the view marks repeated names `×n`. Kits, presets and
    sequencer data are not decoded. Commands: `list_projects(user_dir)`, `inspect_project(dir)`,
    `duplicate_project(dir, new_name)` (plain copy of the folder next to itself through a `.tontools-part` temp
-   folder, mtimes kept, existing name refused; samples are shared, not copied). Verified on
+   folder, mtimes kept; samples are shared, not copied), `rename_project(dir, new_name)` (folder rename),
+   `active_project(user_dir)`. Names are checked case-insensitively against sibling folders (exFAT). The card's
+   `.system/active_project` is another RocksDB database (`ActiveDbV2`): its
+   `/project/data/info/data/saved_project_name/some` is the project loaded on the device, which remembers it by
+   name, so **renaming the active project is refused**; duplicating it is fine. Verified on
    firmware writing `ProjectV15`; another tag only warns.
 
 ## Conventions
@@ -179,7 +183,7 @@ src/
 - end-to-end slice on a synthetic WAV, refusal of a non-48 kHz file
 - backup: mirror then skip unchanged, extras kept unless `delete_extras`, cancel between files, refuse nested folders, only a card's `User` folder as source
 - storage: categories by extension / `Projects/`, size tree with descending children, totals and largest files, junk skipped
-- project: synthetic SST written by the test helper `project::tests::write_sst`; samples and mappings decoded, deleted key dropped, missing file flagged, warning on unflushed log, refusal of non-project folders, duplicate next to the original
+- project: synthetic SST written by the test helper `project::tests::write_sst`; samples and mappings decoded, deleted key dropped, missing file flagged, warning on unflushed log, refusal of non-project folders, duplicate next to the original, rename refused for the active project read from a synthetic `.system/active_project`
 
 ## Windows builds
 
