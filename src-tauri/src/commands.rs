@@ -305,3 +305,167 @@ pub fn start_card_check(app: AppHandle, user_dir: PathBuf) -> Result<(), String>
 pub fn delete_junk(user_dir: PathBuf, paths: Vec<String>) -> Result<(u32, Vec<String>), String> {
     health::delete_junk(&user_dir, &paths)
 }
+
+use crate::sampler::{self, RenderInfo, RenderProgress, Rendered, SlotCache};
+use crate::templates::{self, NoteEvent, TemplateInfo};
+
+/// Managed state of the Multi-sample Preview: decoded slots per multi-sample and every render
+/// made in the session, so switching between multi-samples on the same sequence is instant.
+#[derive(Default)]
+pub struct PreviewState {
+    inner: std::sync::Mutex<PreviewInner>,
+}
+
+/// What identifies a render: the multi-sample, the sequence and the settings that shape it.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct RenderKey {
+    path: PathBuf,
+    template: String,
+    /// BPM and release in thousandths, so f64 settings can key a map.
+    bpm_milli: u64,
+    release_milli: u64,
+}
+
+#[derive(Default)]
+struct PreviewInner {
+    slots: std::collections::HashMap<PathBuf, SlotCache>,
+    renders: std::collections::HashMap<RenderKey, std::sync::Arc<Rendered>>,
+    last: Option<std::sync::Arc<Rendered>>,
+}
+
+#[derive(Clone, serde::Serialize)]
+pub struct ElmultiEntry {
+    pub name: String,
+    pub path: PathBuf,
+    pub key_zones: u32,
+}
+
+/// Every `.elmulti` under a folder (typically the card's `User/Multi-sampled Instruments`).
+#[tauri::command]
+pub fn list_elmultis(dir: PathBuf) -> Result<Vec<ElmultiEntry>, String> {
+    let mut out = Vec::new();
+    for entry in walkdir::WalkDir::new(&dir).follow_links(false).into_iter().filter_map(Result::ok) {
+        if entry.file_type().is_file() && entry.path().extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("elmulti")).unwrap_or(false) {
+            let name = entry.path().file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let key_zones = elmulti::read(entry.path()).map(|m| m.key_zones.len() as u32).unwrap_or(0);
+            out.push(ElmultiEntry { name, path: entry.path().to_path_buf(), key_zones });
+        }
+    }
+    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    Ok(out)
+}
+
+#[tauri::command]
+pub fn list_preview_templates() -> Vec<TemplateInfo> {
+    templates::list()
+}
+
+#[derive(Clone, serde::Serialize)]
+pub struct PreviewResult {
+    pub info: RenderInfo,
+    pub events: Vec<NoteEvent>,
+    pub low: u8,
+    pub high: u8,
+    /// True when the render came from the session cache (no rendering happened).
+    pub cached: bool,
+}
+
+#[derive(Clone, serde::Serialize)]
+pub struct PreviewSequence {
+    pub events: Vec<NoteEvent>,
+    pub low: u8,
+    pub high: u8,
+}
+
+/// Pitch range of a multi-sample (`low`, `high` MIDI) from its key zones.
+fn pitch_range(multi: &ElMulti) -> Result<(u8, u8), String> {
+    let low = multi.key_zones.iter().map(|z| z.pitch).min().ok_or("this multi-sample has no key zone")?;
+    let high = multi.key_zones.iter().map(|z| z.pitch).max().unwrap_or(low);
+    Ok((low, high))
+}
+
+/// The sequence `template` would play, for the multi-sample at `path` or, without one, a
+/// generic 36–84 range. Lets the view show the notes before rendering.
+#[tauri::command]
+pub fn preview_sequence(template: String, path: Option<PathBuf>) -> Result<PreviewSequence, String> {
+    let (low, high) = match path {
+        Some(p) => pitch_range(&elmulti::read(&p)?)?,
+        None => (36, 84),
+    };
+    let events = templates::build(&template, low, high)?;
+    Ok(PreviewSequence { events, low, high })
+}
+
+/// Emitted while a preview renders (payload: `RenderProgress`).
+pub const EVT_PREVIEW_PROGRESS: &str = "preview-progress";
+/// Emitted once at the end (payload: `PreviewDone`).
+pub const EVT_PREVIEW_DONE: &str = "preview-done";
+
+#[derive(Clone, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PreviewDone {
+    Finished(PreviewResult),
+    Failed { message: String },
+}
+
+/// Renders `template` through the multi-sample at `path` in a thread, reporting
+/// `preview-progress` then `preview-done`, and starts playing the result.
+/// `continue_playback`: when something is playing, the new render starts at the same position,
+/// so switching multi-samples mid-sequence compares them on the same notes.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn start_preview(app: AppHandle, path: PathBuf, template: String, bpm: f64, release_secs: f64, looped: bool, continue_playback: bool) -> Result<(), String> {
+    let multi = elmulti::read(&path)?;
+    let dir = path.parent().ok_or("the .elmulti has no parent folder")?.to_path_buf();
+    let (low, high) = pitch_range(&multi)?;
+    let events = templates::build(&template, low, high)?;
+    let key = RenderKey { path: path.clone(), template: template.clone(), bpm_milli: (bpm * 1000.0).round() as u64, release_milli: (release_secs * 1000.0).round() as u64 };
+    std::thread::Builder::new()
+        .name("preview".into())
+        .spawn(move || {
+            let state = app.state::<PreviewState>();
+            let player = app.state::<Player>();
+            let resume_at = if continue_playback { player.position() } else { None };
+            let mut inner = state.inner.lock().unwrap();
+            let rendered = match inner.renders.get(&key) {
+                Some(r) => Ok(r.clone()),
+                None => {
+                    let cache = inner.slots.entry(path.clone()).or_default();
+                    sampler::render_with_progress(&multi, &dir, &events, bpm, release_secs, cache, |p: &RenderProgress| {
+                        let _ = app.emit(EVT_PREVIEW_PROGRESS, p);
+                    })
+                    .map(std::sync::Arc::new)
+                }
+            };
+            let done = match rendered {
+                Ok(rendered) => {
+                    player.play_buffer(rendered.info.channels, rendered.info.sample_rate, rendered.samples.clone(), looped, resume_at.unwrap_or(0.0));
+                    let result = PreviewResult { info: rendered.info.clone(), events, low, high, cached: inner.renders.contains_key(&key) };
+                    inner.renders.insert(key, rendered.clone());
+                    inner.last = Some(rendered);
+                    PreviewDone::Finished(result)
+                }
+                Err(message) => PreviewDone::Failed { message },
+            };
+            let _ = app.emit(EVT_PREVIEW_DONE, done);
+        })
+        .map(|_| ())
+        .map_err(|e| format!("cannot spawn preview thread: {e}"))
+}
+
+/// Plays the last render again.
+#[tauri::command]
+pub fn replay_preview(state: State<'_, PreviewState>, player: State<'_, Player>, looped: bool) -> Result<(), String> {
+    let inner = state.inner.lock().unwrap();
+    let r = inner.last.as_ref().ok_or("nothing rendered yet")?;
+    player.play_buffer(r.info.channels, r.info.sample_rate, r.samples.clone(), looped, 0.0);
+    Ok(())
+}
+
+/// Writes the last render as a 24-bit WAV.
+#[tauri::command]
+pub fn export_preview(state: State<'_, PreviewState>, path: PathBuf) -> Result<(), String> {
+    let inner = state.inner.lock().unwrap();
+    let r = inner.last.as_ref().ok_or("nothing rendered yet")?;
+    wav::write_24bit(&path, r.info.sample_rate, r.info.channels, &r.samples)
+}

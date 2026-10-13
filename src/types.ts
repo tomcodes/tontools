@@ -330,3 +330,63 @@ export interface HealthReport {
   errors: number;
   warnings: number;
 }
+
+// ---- Multi-sample preview (src-tauri/src/sampler.rs, templates.rs) ----
+
+export interface NoteEvent {
+  beat: number;
+  note: number;
+  velocity: number;
+  beats: number;
+}
+
+export interface TemplateInfo {
+  id: string;
+  title: string;
+  description: string;
+}
+
+export interface ElmultiEntry {
+  name: string;
+  path: string;
+  key_zones: number;
+}
+
+export interface SlotUse {
+  sample: string;
+  zone_pitch: number;
+  layer_velocity: number;
+  notes: number;
+  error: string | null;
+}
+
+export interface RenderInfo {
+  duration_secs: number;
+  sample_rate: number;
+  channels: number;
+  slots: SlotUse[];
+  unmapped_notes: number;
+  limited: boolean;
+}
+
+export interface PreviewSequence {
+  events: NoteEvent[];
+  low: number;
+  high: number;
+}
+
+export interface RenderProgress {
+  phase: string;
+  done: number;
+  total: number;
+}
+
+export type PreviewDone = ({ kind: "finished" } & PreviewResult) | { kind: "failed"; message: string };
+
+export interface PreviewResult {
+  info: RenderInfo;
+  events: NoteEvent[];
+  low: number;
+  high: number;
+  cached: boolean;
+}

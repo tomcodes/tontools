@@ -10,9 +10,11 @@ pub mod notes;
 pub mod plan;
 pub mod presets;
 pub mod project;
+pub mod sampler;
 pub mod slice;
 pub mod sst;
 pub mod storage;
+pub mod templates;
 pub mod wav;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -22,6 +24,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(audio::Player::spawn())
         .manage(backup::BackupControl::default())
+        .manage(commands::PreviewState::default())
         .invoke_handler(tauri::generate_handler![
             commands::default_params,
             commands::compute_plan,
@@ -54,6 +57,12 @@ pub fn run() {
             commands::active_project,
             commands::start_card_check,
             commands::delete_junk,
+            commands::list_elmultis,
+            commands::list_preview_templates,
+            commands::preview_sequence,
+            commands::start_preview,
+            commands::replay_preview,
+            commands::export_preview,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

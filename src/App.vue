@@ -8,6 +8,7 @@ import BackupView from "./views/BackupView.vue";
 import StorageView from "./views/StorageView.vue";
 import ProjectView from "./views/ProjectView.vue";
 import HealthView from "./views/HealthView.vue";
+import PreviewView from "./views/PreviewView.vue";
 import AboutDialog from "./components/AboutDialog.vue";
 import { TOOLS, type ToolId } from "./tools";
 
@@ -38,5 +39,6 @@ const about = ref(false);
     <StorageView v-else-if="screen === 'sd_report'" />
     <ProjectView v-else-if="screen === 'project_inspector'" />
     <HealthView v-else-if="screen === 'card_health'" />
+    <PreviewView v-else-if="screen === 'multi_preview'" />
   </div>
 </template>

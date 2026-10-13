@@ -5,6 +5,7 @@ export type ToolId =
   | "generate"
   | "slice"
   | "edit"
+  | "multi_preview"
   | "normalize"
   | "thin_out"
   | "kit_from_folder"
@@ -55,6 +56,13 @@ export const TOOLS: Tool[] = [
     id: "edit",
     title: "Edit",
     description: "Open an .elmulti: rename it, move velocity layer thresholds, adjust trim per sample slot.",
+    group: "Multi-sample kit",
+    status: "available",
+  },
+  {
+    id: "multi_preview",
+    title: "Preview",
+    description: "Audition a multi-sample from the card with ready-made note sequences: keys, bass, pads, chromatic sweep, velocity ramp. Export the result as WAV.",
     group: "Multi-sample kit",
     status: "available",
   },

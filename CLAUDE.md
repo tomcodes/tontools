@@ -58,6 +58,23 @@ disclaimer). External links go through `tauri-plugin-opener` (`opener:default` c
    applied by default to every key zone with the same layer count), edits loop points per sample slot,
    saves. "Find Loop" button is disabled: stub in `src-tauri/src/loop_finder.rs` (future rustfft).
 
+3b. **Preview** — auditions a multi-sample through ready-made note sequences. `templates.rs` builds a sequence
+   (`keys`, `bass`, `pads`, `chromatic`, `velocity_ramp`; `NoteEvent { beat, note, velocity, beats }`) for the
+   multi-sample's pitch range, folding notes by octaves into it. `sampler.rs` renders it offline to stereo 48 kHz:
+   nearest key zone by pitch (tie → lower), highest velocity layer whose `velocity` ≤ vel/127, first sample slot,
+   cubic resampling by `2^((note − key_center)/12)`, trims, `Forward` loops with crossfade and
+   keep-looping-on-release, linear release, peak scaled to 0.89 when it would clip. Slots are loaded on demand
+   into one `SlotCache` per `.elmulti`, and every render of the session is kept in the managed `PreviewState`,
+   keyed by (path, template, bpm, release), so switching multi-sample or sequence while playing is instant after
+   the first render; `continue_playback` resumes the new buffer at the old one's position (the audio `Player`
+   reports `position()` and starts a buffer at an offset), which is how two sounds get compared on the same notes.
+   The last render serves replay and WAV export. Commands: `list_elmultis(dir)`, `list_preview_templates`, `preview_sequence(template, path?)` (the notes
+   alone, shown as a piano roll coloured by velocity as soon as a sequence is chosen), `start_preview(path, template, bpm,
+   release_secs)` (thread; emits `preview-progress` { phase, done, total } for "Loading samples" then "Rendering
+   notes", then `preview-done`; plays through the audio `Player`'s `play_buffer`), `replay_preview`,
+   `export_preview(path)`. The device's exact mapping rules are undocumented: these are assumptions, stated in
+   the view.
+
 4. **SD Card Backup** — mirrors a folder of the Tonverk SD card (by default `User/`) into one folder on disk.
    No history, no timestamped folders: the same destination is reused. A file is copied when its size differs
    or its mtime differs by more than 2 s (exFAT granularity); unchanged files are skipped. Files missing from
@@ -169,8 +186,10 @@ src-tauri/src/
   generate.rs    writes .mid + plan.json
   wav.rs         WAV read/write (hound), 48 kHz check
   slice.rs       slicing + .elmulti construction
+  sampler.rs     offline multi-sample renderer (preview)
+  templates.rs   preview note sequences
   elmulti.rs     Elektron format
-  audio.rs       sample playback (rodio)
+  audio.rs       sample playback (rodio), stream opened per playback
   backup.rs      SD card detection + mirror backup
   storage.rs     storage report (size tree, categories, largest files)
   sst.rs         read-only RocksDB SST reader (snap)
@@ -181,9 +200,9 @@ src-tauri/src/
 src/
   api.ts         invoke/listen wrappers
   types.ts       TS mirrors
-  stores/        generate.ts, slice.ts, edit.ts, backup.ts, storage.ts, project.ts, health.ts (Pinia)
+  stores/        generate.ts, slice.ts, edit.ts, backup.ts, storage.ts, project.ts, health.ts, preview.ts (Pinia)
   tools.ts       tool registry (Home cards + tabs)
-  views/         HomeView, GenerateView, SliceView, EditView, BackupView, StorageView, ProjectView, HealthView
+  views/         HomeView, GenerateView, SliceView, EditView, BackupView, StorageView, ProjectView, HealthView, PreviewView
   components/    DropZone, SlotGrid, VelocityBar, SampleEditor, AboutDialog, Treemap
 ```
 
@@ -196,6 +215,7 @@ src/
 - backup: mirror then skip unchanged, extras kept unless `delete_extras`, cancel between files, refuse nested folders, only a card's `User` folder as source
 - storage: categories by extension / `Projects/`, size tree with descending children, totals and largest files, junk skipped
 - project: synthetic SST written by the test helper `project::tests::write_sst`; samples and mappings decoded, deleted key dropped, missing file flagged, warning on unflushed log, refusal of non-project folders, duplicate next to the original, rename refused for the active project read from a synthetic `.system/active_project`
+- preview: templates stay inside the range and sorted, zone/layer selection, transposition measured on a sine, missing slot file reported, loop sustains past the sample end, limiter
 - health: synthetic card with every issue kind, unused list order, junk deletion limited to junk under `User/`, odd-chunk WAV header
 
 ## Windows builds

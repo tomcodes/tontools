@@ -5,17 +5,22 @@ import type {
   BackupProgress,
   BackupScan,
   BackupSettings,
+  ElmultiEntry,
   GeneratedFiles,
   HealthDone,
   HealthProgress,
   Plan,
   PlanParams,
   Preset,
+  PreviewDone,
+  PreviewSequence,
+  RenderProgress,
   ProjectInfo,
   SdCard,
   SliceDone,
   SlotResult,
   StorageReport,
+  TemplateInfo,
   WavInfo,
 } from "./types";
 
@@ -70,6 +75,18 @@ export const api = {
   onHealthDone: (cb: (d: HealthDone) => void): Promise<UnlistenFn> =>
     listen<HealthDone>("health-done", (e) => cb(e.payload)),
   deleteJunk: (userDir: string, paths: string[]) => invoke<[number, string[]]>("delete_junk", { userDir, paths }),
+
+  listElmultis: (dir: string) => invoke<ElmultiEntry[]>("list_elmultis", { dir }),
+  listPreviewTemplates: () => invoke<TemplateInfo[]>("list_preview_templates"),
+  previewSequence: (template: string, path: string | null) => invoke<PreviewSequence>("preview_sequence", { template, path }),
+  startPreview: (path: string, template: string, bpm: number, releaseSecs: number, looped: boolean, continuePlayback: boolean) =>
+    invoke<void>("start_preview", { path, template, bpm, releaseSecs, looped, continuePlayback }),
+  onPreviewProgress: (cb: (p: RenderProgress) => void): Promise<UnlistenFn> =>
+    listen<RenderProgress>("preview-progress", (e) => cb(e.payload)),
+  onPreviewDone: (cb: (d: PreviewDone) => void): Promise<UnlistenFn> =>
+    listen<PreviewDone>("preview-done", (e) => cb(e.payload)),
+  replayPreview: (looped: boolean) => invoke<void>("replay_preview", { looped }),
+  exportPreview: (path: string) => invoke<void>("export_preview", { path }),
 };
 
 import type { ElMulti, LoadedElMulti } from "./types";
