@@ -86,13 +86,16 @@ disclaimer). External links go through `tauri-plugin-opener` (`opener:default` c
    and produces a warning. `project.rs` decodes the key tree (paths such as
    `/project/data/samples/<id>/data/data` = sample path relative to the card root, and
    `/project/data/sample_mappings/<m>/…` = the multi-samples embedded in the project with key zones, velocity
-   layers, sample slots, loop and trim fields; the layout is documented at the top of the file) into
+   layers, sample slots, loop and trim fields, and `loaded_from` = source `.elmulti`/`.eldrum` as a device path
+   `/mnt/sdcard/…`, exposed relative to the card root and checked for existence; the layout is documented at the top of the file) into
    `ProjectInfo { dir, name, version_tag, card_root, samples[], mappings[], missing_samples, warnings, created,
    last_saved, project_bytes, user/factory_sample_bytes/count, patterns, sequences, songs }`. When the project
    sits in `<card>/User/Projects/`, each sample is checked for existence on the card and weighed. Dates come from
    the folder, not the database: `IDENTITY` mtime = creation (written once), newest of `CURRENT` and `*.sst` =
    last save. A multi-sample loaded on several tracks is stored once per track; the view marks repeated names `×n`. Kits, presets and
-   sequencer data are not decoded. Commands: `list_projects(user_dir)`, `inspect_project(dir)`. Verified on
+   sequencer data are not decoded. Commands: `list_projects(user_dir)`, `inspect_project(dir)`,
+   `duplicate_project(dir, new_name)` (plain copy of the folder next to itself through a `.tontools-part` temp
+   folder, mtimes kept, existing name refused; samples are shared, not copied). Verified on
    firmware writing `ProjectV15`; another tag only warns.
 
 ## Conventions
@@ -176,7 +179,7 @@ src/
 - end-to-end slice on a synthetic WAV, refusal of a non-48 kHz file
 - backup: mirror then skip unchanged, extras kept unless `delete_extras`, cancel between files, refuse nested folders, only a card's `User` folder as source
 - storage: categories by extension / `Projects/`, size tree with descending children, totals and largest files, junk skipped
-- project: synthetic SST written by the test helper `project::tests::write_sst`; samples and mappings decoded, deleted key dropped, missing file flagged, warning on unflushed log, refusal of non-project folders
+- project: synthetic SST written by the test helper `project::tests::write_sst`; samples and mappings decoded, deleted key dropped, missing file flagged, warning on unflushed log, refusal of non-project folders, duplicate next to the original
 
 ## Windows builds
 

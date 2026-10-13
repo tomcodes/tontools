@@ -48,6 +48,7 @@ pub fn run() {
             commands::scan_storage,
             commands::list_projects,
             commands::inspect_project,
+            commands::duplicate_project,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

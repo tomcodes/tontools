@@ -243,6 +243,9 @@ export interface ProjectKeyZone {
 export interface ProjectMapping {
   id: number;
   name: string;
+  /** Source .elmulti / .eldrum relative to the card root, when recorded. */
+  loaded_from: string | null;
+  source_exists: boolean | null;
   key_zones: ProjectKeyZone[];
   slot_count: number;
   sample_ids: number[];

@@ -245,3 +245,9 @@ pub fn list_projects(user_dir: PathBuf) -> Result<Vec<PathBuf>, String> {
 pub fn inspect_project(dir: PathBuf) -> Result<ProjectInfo, String> {
     project::inspect(&dir)
 }
+
+/// Copies a project folder next to itself under a new name. Returns the new folder.
+#[tauri::command]
+pub fn duplicate_project(dir: PathBuf, new_name: String) -> Result<PathBuf, String> {
+    project::duplicate(&dir, &new_name)
+}

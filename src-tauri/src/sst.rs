@@ -272,3 +272,4 @@ mod tests {
         assert!(open(&d).is_err());
     }
 }
+

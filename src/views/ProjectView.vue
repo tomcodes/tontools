@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { open as pickDir } from "@tauri-apps/plugin-dialog";
 import { useProjectStore } from "../stores/project";
 import { formatBytes, noteName } from "../format";
@@ -42,6 +42,28 @@ const formatDate = (secs: number | null) =>
 /** Number of multi-samples sharing this name: each track load keeps its own copy. */
 function instances(m: ProjectMapping): number {
   return store.info?.mappings.filter((x) => x.name === m.name).length ?? 1;
+}
+
+const copyName = ref("");
+const copying = ref(false);
+/** Why the name cannot be used, or null. Mirrors the Rust checks so the button tells before trying. */
+const copyNameProblem = computed<string | null>(() => {
+  const name = copyName.value.trim();
+  if (!name) return null;
+  if (/[\\/]/.test(name)) return "The name cannot contain / or \\.";
+  const taken = store.projects.some((p) => baseName(p).toLowerCase() === name.toLowerCase());
+  if (taken) return name.toLowerCase() === baseName(store.selected ?? "").toLowerCase() ? "That is the name of this project." : "A project with this name already exists.";
+  return null;
+});
+async function duplicate() {
+  if (!copyName.value.trim() || copyNameProblem.value || copying.value) return;
+  copying.value = true;
+  try {
+    await store.duplicate(copyName.value);
+    if (!store.error) copyName.value = "";
+  } finally {
+    copying.value = false;
+  }
 }
 
 function toggle(id: number) {
@@ -92,7 +114,22 @@ function toggle(id: number) {
           <div class="actions">
             <button @click="pickProject">Open project folder…</button>
           </div>
-          <div class="dim">Projects are read only; nothing is written to the card.</div>
+          <div class="dim">Inspection is read only.</div>
+        </div>
+
+        <div class="panel col" v-if="store.info">
+          <h3>Duplicate</h3>
+          <div class="dim">
+            Copies the whole project folder next to the original. Samples are not copied: both projects share them.
+            Do this with the card out of the Tonverk, and check it shows up in the project list on the machine.
+          </div>
+          <input v-model="copyName" placeholder="New project name" @keydown.enter="duplicate" :disabled="copying" />
+          <div class="msg warn" v-if="copyNameProblem">{{ copyNameProblem }}</div>
+          <div class="actions">
+            <button class="primary" :disabled="!copyName.trim() || !!copyNameProblem || copying" @click="duplicate">
+              {{ copying ? "Copying…" : "Duplicate project" }}
+            </button>
+          </div>
         </div>
       </div>
 
@@ -146,6 +183,7 @@ function toggle(id: number) {
               <thead>
                 <tr>
                   <th>Name</th>
+                  <th>Loaded from</th>
                   <th>Key range</th>
                   <th class="num">Key zones</th>
                   <th class="num">Layers</th>
@@ -157,6 +195,10 @@ function toggle(id: number) {
                 <template v-for="m in store.info.mappings" :key="m.id">
                   <tr class="clickable" @click="toggle(m.id)">
                     <td>{{ m.name || "(unnamed)" }} <span class="dim" v-if="instances(m) > 1" title="Loaded on several tracks, each with its own copy">×{{ instances(m) }}</span></td>
+                    <td class="mono ellipsis" :class="{ bad: m.source_exists === false }" :title="m.loaded_from ?? ''">
+                      <template v-if="m.loaded_from">{{ m.loaded_from }}<template v-if="m.source_exists === false"> (missing)</template></template>
+                      <span class="dim" v-else>—</span>
+                    </td>
                     <td class="mono">{{ keyRange(m) }}</td>
                     <td class="num mono">{{ m.key_zones.length }}</td>
                     <td class="num mono">{{ layersSummary(m) }}</td>
@@ -164,7 +206,7 @@ function toggle(id: number) {
                     <td class="num mono">{{ m.sample_ids.length }}</td>
                   </tr>
                   <tr v-if="store.openMapping === m.id">
-                    <td colspan="6">
+                    <td colspan="7">
                       <div class="zones mono">
                         <div v-for="(z, zi) in m.key_zones" :key="zi" class="zone">
                           <div class="zone-head">
@@ -230,7 +272,7 @@ function toggle(id: number) {
 .table th:nth-child(3):last-child, .table td:nth-child(3):last-child { width: 72px; }
 .table tr.clickable { cursor: pointer; }
 .table tr.clickable:hover td { background: var(--bg-3); }
-.table tr.missing td { color: var(--bad); }
+.table tr.missing td, .table td.bad { color: var(--bad); }
 .zones { display: flex; flex-direction: column; gap: 6px; max-height: 360px; overflow: auto; font-size: 11px; }
 .zone-head { font-weight: 600; margin-bottom: 2px; }
 .layer { display: grid; grid-template-columns: 40px 1fr auto; gap: 0 10px; align-items: baseline; }

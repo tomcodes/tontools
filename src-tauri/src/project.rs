@@ -8,6 +8,8 @@
 //! /project/tag                                               'ProjectV15'
 //! /project/data/samples/<id>/data/data                       path relative to the card root
 //! /project/data/sample_mappings/<m>/data/name                multi-sample name
+//! /project/data/sample_mappings/<m>/data/loaded_from/some    absolute path of the source file on the
+//!                                                            device (`/mnt/sdcard/User/.../X.elmulti`)
 //! /project/data/sample_mappings/<m>/data/key_zones/<z>/data/nominal_pitch        u8
 //! /project/data/sample_mappings/<m>/data/key_zones/<z>/data/pitch_keycenter      f32
 //! .../key_zones/<z>/data/velocity_layers/<l>/data/nominal_velocity               u8
@@ -70,6 +72,11 @@ pub struct ProjectKeyZone {
 pub struct ProjectMapping {
     pub id: u32,
     pub name: String,
+    /// The `.elmulti` (or `.eldrum`) it was loaded from, relative to the card root (the device's
+    /// `/mnt/sdcard/` prefix stripped). `None` when the project does not record it.
+    pub loaded_from: Option<String>,
+    /// Whether that file still exists on the card; `None` when unknown.
+    pub source_exists: Option<bool>,
     pub key_zones: Vec<ProjectKeyZone>,
     pub slot_count: u32,
     /// Distinct sample ids used by its slots.
@@ -150,6 +157,57 @@ pub fn list_projects(user_dir: &Path) -> Result<Vec<PathBuf>, String> {
         .collect();
     out.sort();
     Ok(out)
+}
+
+/// Copies a project folder next to itself under `new_name`. A project is self-contained (its
+/// samples are referenced by paths relative to the card root), so a plain copy is a valid project.
+/// Files go to `<new_name>.tontools-part` first, renamed at the end, so an interrupted copy never
+/// leaves a half project under the final name. Source modification times are kept.
+pub fn duplicate(dir: &Path, new_name: &str) -> Result<PathBuf, String> {
+    let name = new_name.trim();
+    if name.is_empty() {
+        return Err("the new project name is empty".into());
+    }
+    if name.contains(['/', '\\']) || name == "." || name == ".." {
+        return Err("the project name cannot contain / or \\".into());
+    }
+    if !dir.join("CURRENT").is_file() {
+        return Err(format!("{} is not a project folder", dir.display()));
+    }
+    let parent = dir.parent().ok_or("project folder has no parent")?;
+    let target = parent.join(name);
+    // The card is exFAT (case-insensitive): refuse a name that only differs by case too, on any OS.
+    let taken = std::fs::read_dir(parent)
+        .map(|rd| rd.filter_map(Result::ok).any(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(name)))
+        .unwrap_or(false);
+    if target.exists() || taken {
+        return Err(format!("a project named {name} already exists"));
+    }
+    let tmp = parent.join(format!("{name}.tontools-part"));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let result = (|| -> Result<(), String> {
+        std::fs::create_dir_all(&tmp).map_err(|e| format!("cannot create {}: {e}", tmp.display()))?;
+        for entry in std::fs::read_dir(dir).map_err(|e| format!("cannot list {}: {e}", dir.display()))? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let src = entry.path();
+            let meta = entry.metadata().map_err(|e| e.to_string())?;
+            if !meta.is_file() {
+                continue;
+            }
+            let dst = tmp.join(entry.file_name());
+            std::fs::copy(&src, &dst).map_err(|e| format!("cannot copy {}: {e}", src.display()))?;
+            if let Ok(t) = meta.modified() {
+                if let Ok(f) = std::fs::File::options().write(true).open(&dst) {
+                    let _ = f.set_modified(t);
+                }
+            }
+        }
+        std::fs::rename(&tmp, &target).map_err(|e| format!("cannot finalize {}: {e}", target.display()))
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+    result.map(|_| target)
 }
 
 /// A read-only view over the key tree, with typed accessors.
@@ -261,9 +319,19 @@ pub fn inspect(dir: &Path) -> Result<ProjectInfo, String> {
                 velocity_layers,
             });
         }
+        let loaded_from = tree
+            .string(&format!("{mp}/loaded_from/some"))
+            .filter(|p| !p.is_empty())
+            .map(|p| p.strip_prefix("/mnt/sdcard/").map(str::to_owned).unwrap_or(p));
+        let source_exists = match (&card_root, &loaded_from) {
+            (Some(root), Some(rel)) => Some(root.join(rel).is_file()),
+            _ => None,
+        };
         mappings.push(ProjectMapping {
             id: mid,
             name: tree.string(&format!("{mp}/name")).unwrap_or_default(),
+            loaded_from,
+            source_exists,
             key_zones,
             slot_count,
             sample_ids: sample_ids.into_iter().collect(),
@@ -416,6 +484,7 @@ pub mod tests {
         fs::create_dir_all(user.join("Multi-sampled Instruments/Demo")).unwrap();
         fs::write(user.join("Multi-sampled Instruments/Demo/Demo_C4_v127.wav"), "xxxx").unwrap();
         fs::write(user.join("Multi-sampled Instruments/Demo/Demo_D4_v127.wav"), "xx").unwrap();
+        fs::write(user.join("Multi-sampled Instruments/Demo/Demo.elmulti"), "# ELEKTRON").unwrap();
         fs::create_dir_all(root.join("Elektron/Lib")).unwrap();
         fs::write(root.join("Elektron/Lib/kick.wav"), "xxxxxxxx").unwrap();
         fs::write(proj.join("IDENTITY"), "25b1a817").unwrap();
@@ -439,6 +508,7 @@ pub mod tests {
             ("/project/data/samples/0000000013/data/data".into(), Some(b"User/Single Samples/old.wav".to_vec()), 1),
             ("/project/data/samples/0000000013/data/data".into(), None, 2),
             (format!("{m}/name"), Some(b"Demo".to_vec()), 1),
+            (format!("{m}/loaded_from/some"), Some(b"/mnt/sdcard/User/Multi-sampled Instruments/Demo/Demo.elmulti".to_vec()), 1),
             (format!("{z0}/nominal_pitch"), Some(vec![60]), 1),
             (format!("{z0}/pitch_keycenter"), Some(kc.to_vec()), 1),
             (format!("{z0}/velocity_layers/0000000000/data/nominal_velocity"), Some(vec![254]), 1),
@@ -503,6 +573,8 @@ pub mod tests {
         assert_eq!(info.mappings.len(), 1);
         let m = &info.mappings[0];
         assert_eq!(m.name, "Demo");
+        assert_eq!(m.loaded_from.as_deref(), Some("User/Multi-sampled Instruments/Demo/Demo.elmulti"), "device prefix stripped");
+        assert_eq!(m.source_exists, Some(true));
         assert_eq!(m.slot_count, 2);
         assert_eq!(m.sample_ids, [10]);
         assert_eq!(m.key_zones.len(), 2);
@@ -524,6 +596,32 @@ pub mod tests {
         let info = inspect(&proj).unwrap();
         assert_eq!(info.warnings.len(), 1);
         assert!(info.warnings[0].contains("write-ahead log"));
+    }
+
+    #[test]
+    fn duplicates_a_project_next_to_itself() {
+        let root = synthetic_card("dup");
+        let src = root.join("User/Projects/DEMO");
+        fs::write(src.join("LOCK"), "").unwrap();
+        let copy = duplicate(&src, " DEMO COPY ").unwrap();
+        assert_eq!(copy, root.join("User/Projects/DEMO COPY"), "name trimmed");
+        let names = |d: &Path| {
+            let mut v: Vec<String> = fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(names(&copy), names(&src));
+        assert!(!root.join("User/Projects/DEMO COPY.tontools-part").exists());
+        let info = inspect(&copy).unwrap();
+        assert_eq!(info.name, "DEMO COPY");
+        assert_eq!(info.samples.len(), 4, "the copy reads like the original");
+        assert_eq!(list_projects(&root.join("User")).unwrap().len(), 2);
+
+        assert!(duplicate(&src, "DEMO COPY").is_err(), "existing name refused");
+        assert!(duplicate(&src, "demo").is_err(), "same name as the source, other case, refused");
+        assert!(duplicate(&src, "").is_err());
+        assert!(duplicate(&src, "a/b").is_err());
+        assert!(duplicate(&root.join("User"), "X").is_err(), "not a project");
     }
 
     #[test]

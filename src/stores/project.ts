@@ -54,5 +54,18 @@ export const useProjectStore = defineStore("project", () => {
     }
   }
 
-  return { cards, userDir, projects, selected, info, loading, error, openMapping, missing, unusedByMappings, detect, setUserDir, open };
+  /** Copies the open project under `newName`, refreshes the list and opens the copy. */
+  async function duplicate(newName: string) {
+    if (!selected.value) return;
+    error.value = null;
+    try {
+      const copy = await api.duplicateProject(selected.value, newName);
+      if (userDir.value) projects.value = await api.listProjects(userDir.value);
+      await open(copy);
+    } catch (e) {
+      error.value = String(e);
+    }
+  }
+
+  return { cards, userDir, projects, selected, info, loading, error, openMapping, missing, unusedByMappings, detect, setUserDir, open, duplicate };
 });
