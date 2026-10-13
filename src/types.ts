@@ -205,3 +205,67 @@ export interface StorageReport {
   by_category: CategoryTotal[];
   largest: LargestFile[];
 }
+
+// ---- Project inspector (src-tauri/src/project.rs) ----
+
+export interface ProjectSample {
+  id: number;
+  /** Relative to the card root (`User/...` or `Elektron/...`). */
+  path: string;
+  /** null when the project is not on a card layout. */
+  exists: boolean | null;
+  slot_uses: number;
+}
+
+export interface ProjectSampleSlot {
+  sample_id: number | null;
+  loop_mode: string | null;
+  loop_start: number | null;
+  loop_end: number | null;
+  loop_crossfade: number | null;
+  keep_looping_on_release: boolean | null;
+  trim_start: number | null;
+  trim_end: number | null;
+}
+
+export interface ProjectVelocityLayer {
+  nominal_velocity: number;
+  strategy: string | null;
+  sample_slots: ProjectSampleSlot[];
+}
+
+export interface ProjectKeyZone {
+  pitch: number;
+  key_center: number;
+  velocity_layers: ProjectVelocityLayer[];
+}
+
+export interface ProjectMapping {
+  id: number;
+  name: string;
+  key_zones: ProjectKeyZone[];
+  slot_count: number;
+  sample_ids: number[];
+}
+
+export interface ProjectInfo {
+  dir: string;
+  name: string;
+  version_tag: string;
+  card_root: string | null;
+  samples: ProjectSample[];
+  mappings: ProjectMapping[];
+  missing_samples: number;
+  warnings: string[];
+  /** Unix seconds, from the project folder's files. */
+  created: number | null;
+  last_saved: number | null;
+  project_bytes: number;
+  user_sample_bytes: number;
+  user_sample_count: number;
+  factory_sample_bytes: number;
+  factory_sample_count: number;
+  patterns: number;
+  sequences: number;
+  songs: number;
+}

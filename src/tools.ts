@@ -152,9 +152,9 @@ export const TOOLS: Tool[] = [
   {
     id: "project_inspector",
     title: "Project Inspector",
-    description: "Read a Tonverk project file (RocksDB .sst) and list every sample, multi-sample and preset path it references.",
+    description: "Open a Tonverk project from the card and list every sample and multi-sample it references, flagging files missing from the card.",
     group: "Utilities",
-    status: "planned",
+    status: "available",
   },
   {
     id: "rename_fix",

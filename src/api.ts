@@ -9,6 +9,7 @@ import type {
   Plan,
   PlanParams,
   Preset,
+  ProjectInfo,
   SdCard,
   SliceDone,
   SlotResult,
@@ -54,6 +55,9 @@ export const api = {
     listen<BackupDone>("backup-done", (e) => cb(e.payload)),
 
   scanStorage: (root: string) => invoke<StorageReport>("scan_storage", { root }),
+
+  listProjects: (userDir: string) => invoke<string[]>("list_projects", { userDir }),
+  inspectProject: (dir: string) => invoke<ProjectInfo>("inspect_project", { dir }),
 };
 
 import type { ElMulti, LoadedElMulti } from "./types";

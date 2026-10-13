@@ -8,7 +8,9 @@ pub mod midi;
 pub mod notes;
 pub mod plan;
 pub mod presets;
+pub mod project;
 pub mod slice;
+pub mod sst;
 pub mod storage;
 pub mod wav;
 
@@ -44,6 +46,8 @@ pub fn run() {
             commands::load_backup_settings,
             commands::save_backup_settings,
             commands::scan_storage,
+            commands::list_projects,
+            commands::inspect_project,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

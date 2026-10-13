@@ -79,6 +79,22 @@ disclaimer). External links go through `tauri-plugin-opener` (`opener:default` c
    `components/Treemap.vue` (files coloured by category, folders nested up to 4 levels, click a folder to zoom,
    breadcrumb to go back up); the store keeps the zoom path and the hovered node.
 
+6. **Project Inspector** — opens a Tonverk project (`User/Projects/<Name>/`, a RocksDB database) read-only and
+   lists what it references. `src-tauri/src/sst.rs` parses the block-based SST files directly (footer, index with
+   delta-encoded handles, Snappy blocks via the `snap` crate, point and range deletions, newest sequence number
+   wins across files); the RocksDB C++ library is never linked. A non-empty write-ahead log (`*.log`) is not read
+   and produces a warning. `project.rs` decodes the key tree (paths such as
+   `/project/data/samples/<id>/data/data` = sample path relative to the card root, and
+   `/project/data/sample_mappings/<m>/…` = the multi-samples embedded in the project with key zones, velocity
+   layers, sample slots, loop and trim fields; the layout is documented at the top of the file) into
+   `ProjectInfo { dir, name, version_tag, card_root, samples[], mappings[], missing_samples, warnings, created,
+   last_saved, project_bytes, user/factory_sample_bytes/count, patterns, sequences, songs }`. When the project
+   sits in `<card>/User/Projects/`, each sample is checked for existence on the card and weighed. Dates come from
+   the folder, not the database: `IDENTITY` mtime = creation (written once), newest of `CURRENT` and `*.sst` =
+   last save. A multi-sample loaded on several tracks is stored once per track; the view marks repeated names `×n`. Kits, presets and
+   sequencer data are not decoded. Commands: `list_projects(user_dir)`, `inspect_project(dir)`. Verified on
+   firmware writing `ProjectV15`; another tag only warns.
+
 ## Conventions
 
 - Note names: 60 = C4, sharps written `#` (`C#4`), used as-is in file names.
@@ -139,14 +155,16 @@ src-tauri/src/
   audio.rs       sample playback (rodio)
   backup.rs      SD card detection + mirror backup
   storage.rs     storage report (size tree, categories, largest files)
+  sst.rs         read-only RocksDB SST reader (snap)
+  project.rs     Tonverk project decoding (samples, multi-samples)
   loop_finder.rs stub
   notes.rs       note names
 src/
   api.ts         invoke/listen wrappers
   types.ts       TS mirrors
-  stores/        generate.ts, slice.ts, edit.ts, backup.ts, storage.ts (Pinia)
+  stores/        generate.ts, slice.ts, edit.ts, backup.ts, storage.ts, project.ts (Pinia)
   tools.ts       tool registry (Home cards + tabs)
-  views/         HomeView, GenerateView, SliceView, EditView, BackupView, StorageView
+  views/         HomeView, GenerateView, SliceView, EditView, BackupView, StorageView, ProjectView
   components/    DropZone, SlotGrid, VelocityBar, SampleEditor, AboutDialog, Treemap
 ```
 
@@ -158,6 +176,7 @@ src/
 - end-to-end slice on a synthetic WAV, refusal of a non-48 kHz file
 - backup: mirror then skip unchanged, extras kept unless `delete_extras`, cancel between files, refuse nested folders, only a card's `User` folder as source
 - storage: categories by extension / `Projects/`, size tree with descending children, totals and largest files, junk skipped
+- project: synthetic SST written by the test helper `project::tests::write_sst`; samples and mappings decoded, deleted key dropped, missing file flagged, warning on unflushed log, refusal of non-project folders
 
 ## Windows builds
 

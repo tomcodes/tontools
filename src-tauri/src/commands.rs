@@ -231,3 +231,17 @@ use crate::storage::{self, StorageReport};
 pub fn scan_storage(root: PathBuf) -> Result<StorageReport, String> {
     storage::scan(&root)
 }
+
+use crate::project::{self, ProjectInfo};
+
+/// Project folders under `<user_dir>/Projects`.
+#[tauri::command]
+pub fn list_projects(user_dir: PathBuf) -> Result<Vec<PathBuf>, String> {
+    project::list_projects(&user_dir)
+}
+
+/// Samples and multi-samples referenced by a Tonverk project (read-only).
+#[tauri::command]
+pub fn inspect_project(dir: PathBuf) -> Result<ProjectInfo, String> {
+    project::inspect(&dir)
+}

@@ -1,0 +1,274 @@
+//! Read-only reader for RocksDB block-based SST files, enough to open a Tonverk project.
+//!
+//! A project folder is a RocksDB database (`CURRENT`, `MANIFEST-*`, `OPTIONS-*`, `*.sst`, `*.log`).
+//! The Tonverk writes one column family, Snappy-compressed blocks, table format version 5 with
+//! delta-encoded index values. This module parses that format directly (`snap` for the blocks) so
+//! the app never links the RocksDB C++ library. Nothing here writes.
+//!
+//! Supported: footer (legacy 48-byte and 53-byte forms), index block (format_version >= 4), data
+//! blocks, Snappy or uncompressed, point deletions, and the `rocksdb.range_del` meta block when
+//! present. Unsupported: other compressions, the write-ahead log (`*.log`), checksums (ignored).
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+
+const MAGIC: u64 = 0x88e241b785f4cff7;
+/// The footer magic as written in the file (little-endian), for test writers.
+pub const MAGIC_BYTES: [u8; 8] = MAGIC.to_le_bytes();
+const BLOCK_TRAILER: u64 = 5;
+const RANGE_DEL_BLOCK: &[u8] = b"rocksdb.range_del";
+
+const TYPE_DELETION: u8 = 0;
+const TYPE_VALUE: u8 = 1;
+const TYPE_SINGLE_DELETION: u8 = 7;
+const TYPE_RANGE_DELETION: u8 = 15;
+
+/// One live or deleted entry of an SST, with its sequence number for merging across files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    pub key: Vec<u8>,
+    pub seq: u64,
+    /// `None` for a deletion.
+    pub value: Option<Vec<u8>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RangeDel {
+    start: Vec<u8>,
+    end: Vec<u8>,
+    seq: u64,
+}
+
+fn varint(buf: &[u8], pos: &mut usize) -> Result<u64, String> {
+    let mut v = 0u64;
+    let mut shift = 0;
+    loop {
+        let b = *buf.get(*pos).ok_or("truncated varint")?;
+        *pos += 1;
+        v |= u64::from(b & 0x7f) << shift;
+        if b < 0x80 {
+            return Ok(v);
+        }
+        shift += 7;
+        if shift > 63 {
+            return Err("varint too long".into());
+        }
+    }
+}
+
+fn block(file: &[u8], offset: u64, size: u64) -> Result<Vec<u8>, String> {
+    let start = usize::try_from(offset).map_err(|_| "bad block offset")?;
+    let len = usize::try_from(size).map_err(|_| "bad block size")?;
+    let end = start.checked_add(len).ok_or("bad block size")?;
+    if end + 1 > file.len() {
+        return Err("block past end of file".into());
+    }
+    let body = &file[start..end];
+    match file[end] {
+        0 => Ok(body.to_vec()),
+        1 => snap::raw::Decoder::new().decompress_vec(body).map_err(|e| format!("snappy: {e}")),
+        other => Err(format!("unsupported block compression {other}")),
+    }
+}
+
+/// Restart offsets of a block, and the end of its entry area.
+fn restarts(blk: &[u8]) -> Result<(Vec<u32>, usize), String> {
+    if blk.len() < 4 {
+        return Err("block too small".into());
+    }
+    let n = u32::from_le_bytes(blk[blk.len() - 4..].try_into().unwrap()) as usize;
+    let end = blk.len().checked_sub(4 + 4 * n).ok_or("bad restart count")?;
+    let r = (0..n)
+        .map(|i| u32::from_le_bytes(blk[end + 4 * i..end + 4 * i + 4].try_into().unwrap()))
+        .collect();
+    Ok((r, end))
+}
+
+/// Entries of a data (or meta) block: `(key, value)`.
+fn block_entries(blk: &[u8]) -> Result<Vec<(Vec<u8>, Vec<u8>)>, String> {
+    let (_, end) = restarts(blk)?;
+    let mut out = Vec::new();
+    let mut pos = 0;
+    let mut key: Vec<u8> = Vec::new();
+    while pos < end {
+        let shared = varint(blk, &mut pos)? as usize;
+        let non_shared = varint(blk, &mut pos)? as usize;
+        let vlen = varint(blk, &mut pos)? as usize;
+        if shared > key.len() || pos + non_shared + vlen > end {
+            return Err("corrupt block entry".into());
+        }
+        key.truncate(shared);
+        key.extend_from_slice(&blk[pos..pos + non_shared]);
+        pos += non_shared;
+        out.push((key.clone(), blk[pos..pos + vlen].to_vec()));
+        pos += vlen;
+    }
+    Ok(out)
+}
+
+/// Data block handles from an index block with delta-encoded values (format_version >= 4):
+/// entries carry no value length; a restart entry holds `(offset, size)`, the others only `size`,
+/// their offset being the previous block's end plus the 5-byte trailer.
+fn index_handles(blk: &[u8]) -> Result<Vec<(u64, u64)>, String> {
+    let (restart_offsets, end) = restarts(blk)?;
+    let mut out: Vec<(u64, u64)> = Vec::new();
+    let mut pos = 0;
+    let mut key_len = 0usize;
+    while pos < end {
+        let at_restart = restart_offsets.contains(&(pos as u32));
+        let shared = varint(blk, &mut pos)? as usize;
+        let non_shared = varint(blk, &mut pos)? as usize;
+        if shared > key_len {
+            return Err("corrupt index entry".into());
+        }
+        key_len = shared + non_shared;
+        pos += non_shared;
+        let handle = match (at_restart, out.last()) {
+            (false, Some(&(prev_off, prev_size))) => {
+                let size = varint(blk, &mut pos)?;
+                (prev_off + prev_size + BLOCK_TRAILER, size)
+            }
+            _ => {
+                let off = varint(blk, &mut pos)?;
+                let size = varint(blk, &mut pos)?;
+                (off, size)
+            }
+        };
+        out.push(handle);
+    }
+    Ok(out)
+}
+
+/// Reads every entry of one SST file (point entries) plus its range deletions.
+fn read_sst(path: &Path) -> Result<(Vec<Entry>, Vec<RangeDel>), String> {
+    let file = fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    if file.len() < 48 {
+        return Err(format!("{}: not an SST file", path.display()));
+    }
+    let magic = u64::from_le_bytes(file[file.len() - 8..].try_into().unwrap());
+    if magic != MAGIC {
+        return Err(format!("{}: not a RocksDB table (bad magic)", path.display()));
+    }
+    // Legacy footer: 40 bytes of handles + magic. Newer: checksum type byte, 40 bytes of handles,
+    // 4-byte format version, magic.
+    let version = u32::from_le_bytes(file[file.len() - 12..file.len() - 8].try_into().unwrap());
+    let handles: &[u8] = if version == 0 && file.len() >= 48 && file[file.len() - 48..file.len() - 8].iter().rev().take(4).all(|&b| b == 0) {
+        &file[file.len() - 48..file.len() - 8]
+    } else {
+        &file[file.len() - 52..file.len() - 12]
+    };
+    let mut p = 0;
+    let meta_off = varint(handles, &mut p)?;
+    let meta_size = varint(handles, &mut p)?;
+    let idx_off = varint(handles, &mut p)?;
+    let idx_size = varint(handles, &mut p)?;
+
+    let mut entries = Vec::new();
+    for (off, size) in index_handles(&block(&file, idx_off, idx_size)?)? {
+        for (ikey, value) in block_entries(&block(&file, off, size)?)? {
+            if ikey.len() < 8 {
+                return Err("internal key too short".into());
+            }
+            let (user_key, tail) = ikey.split_at(ikey.len() - 8);
+            let packed = u64::from_le_bytes(tail.try_into().unwrap());
+            let (seq, kind) = (packed >> 8, (packed & 0xff) as u8);
+            let value = match kind {
+                TYPE_VALUE => Some(value),
+                TYPE_DELETION | TYPE_SINGLE_DELETION => None,
+                other => return Err(format!("unsupported entry type {other}")),
+            };
+            entries.push(Entry { key: user_key.to_vec(), seq, value });
+        }
+    }
+
+    let mut ranges = Vec::new();
+    for (name, handle) in block_entries(&block(&file, meta_off, meta_size)?)? {
+        if name == RANGE_DEL_BLOCK {
+            let mut p = 0;
+            let off = varint(&handle, &mut p)?;
+            let size = varint(&handle, &mut p)?;
+            for (ikey, end) in block_entries(&block(&file, off, size)?)? {
+                let (start, tail) = ikey.split_at(ikey.len() - 8);
+                let packed = u64::from_le_bytes(tail.try_into().unwrap());
+                if (packed & 0xff) as u8 == TYPE_RANGE_DELETION {
+                    ranges.push(RangeDel { start: start.to_vec(), end, seq: packed >> 8 });
+                }
+            }
+        }
+    }
+    Ok((entries, ranges))
+}
+
+/// Everything a RocksDB folder holds, merged: for each key the entry with the highest sequence
+/// number wins, deletions and range deletions drop keys. Only flushed data is read: a non-empty
+/// write-ahead log is reported in `unflushed_log` so the caller can warn.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Database {
+    pub entries: BTreeMap<Vec<u8>, Vec<u8>>,
+    pub sst_files: usize,
+    pub unflushed_log: bool,
+}
+
+pub fn open(dir: &Path) -> Result<Database, String> {
+    if !dir.join("CURRENT").is_file() {
+        return Err(format!("{} is not a RocksDB folder (no CURRENT file)", dir.display()));
+    }
+    let mut ssts = Vec::new();
+    let mut unflushed_log = false;
+    for entry in fs::read_dir(dir).map_err(|e| format!("cannot list {}: {e}", dir.display()))? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
+        match path.extension().and_then(|e| e.to_str()) {
+            Some("sst") => ssts.push(path),
+            Some("log") => {
+                if entry.metadata().map(|m| m.len() > 0).unwrap_or(false) {
+                    unflushed_log = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    ssts.sort();
+    let mut latest: BTreeMap<Vec<u8>, Entry> = BTreeMap::new();
+    let mut ranges: Vec<RangeDel> = Vec::new();
+    for path in &ssts {
+        let (entries, r) = read_sst(path)?;
+        ranges.extend(r);
+        for e in entries {
+            match latest.get(&e.key) {
+                Some(cur) if cur.seq >= e.seq => {}
+                _ => {
+                    latest.insert(e.key.clone(), e);
+                }
+            }
+        }
+    }
+    let entries = latest
+        .into_values()
+        .filter(|e| !ranges.iter().any(|r| r.seq > e.seq && r.start.as_slice() <= e.key.as_slice() && e.key.as_slice() < r.end.as_slice()))
+        .filter_map(|e| e.value.map(|v| (e.key, v)))
+        .collect();
+    Ok(Database { entries, sst_files: ssts.len(), unflushed_log })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn varint_decodes_multi_byte_values() {
+        let mut p = 0;
+        assert_eq!(varint(&[0xe7, 0xc6, 0x01], &mut p).unwrap(), 25447);
+        assert_eq!(p, 3);
+        assert!(varint(&[0x80], &mut 0).is_err());
+    }
+
+    #[test]
+    fn refuses_a_folder_without_current() {
+        let d = std::env::temp_dir().join(format!("tontools-sst-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        assert!(open(&d).is_err());
+    }
+}

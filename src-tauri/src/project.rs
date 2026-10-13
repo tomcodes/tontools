@@ -1,0 +1,537 @@
+//! Tonverk project inspection: which samples and multi-samples a project references.
+//!
+//! A project lives in `User/Projects/<Name>/` as a RocksDB database (read by [`crate::sst`]).
+//! Keys are paths in a typed object tree, values raw little-endian scalars or strings. The parts
+//! used here, as seen on firmware writing `ProjectV15`:
+//!
+//! ```text
+//! /project/tag                                               'ProjectV15'
+//! /project/data/samples/<id>/data/data                       path relative to the card root
+//! /project/data/sample_mappings/<m>/data/name                multi-sample name
+//! /project/data/sample_mappings/<m>/data/key_zones/<z>/data/nominal_pitch        u8
+//! /project/data/sample_mappings/<m>/data/key_zones/<z>/data/pitch_keycenter      f32
+//! .../key_zones/<z>/data/velocity_layers/<l>/data/nominal_velocity               u8
+//! .../velocity_layers/<l>/data/strategy/data/tag                                 'Forward' …
+//! .../velocity_layers/<l>/data/sample_slots/<s>/data/sample_slot                 u32, id in samples
+//! .../sample_slots/<s>/data/loop_mode/some/data/tag | /none                      'Off' | 'Forward'
+//! .../sample_slots/<s>/data/{loop_start,loop_end,loop_crossfade,trim_start,trim_end}/some | /none   u32
+//! .../sample_slots/<s>/data/keep_looping_on_release/some | /none                 u8
+//! ```
+//!
+//! Kits, presets, tracks and sequencer data are present too but not decoded (numeric ids only).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::sst;
+
+/// A sample the project references, by its index in the project's sample table.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectSample {
+    pub id: u32,
+    /// As stored: relative to the card root (`User/...` or `Elektron/...`).
+    pub path: String,
+    /// Whether the file exists on the card. `None` when the project is not on a card layout.
+    pub exists: Option<bool>,
+    /// Number of sample slots across all multi-samples pointing at this sample.
+    pub slot_uses: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectSampleSlot {
+    pub sample_id: Option<u32>,
+    pub loop_mode: Option<String>,
+    pub loop_start: Option<u32>,
+    pub loop_end: Option<u32>,
+    pub loop_crossfade: Option<u32>,
+    pub keep_looping_on_release: Option<bool>,
+    pub trim_start: Option<u32>,
+    pub trim_end: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectVelocityLayer {
+    pub nominal_velocity: u8,
+    pub strategy: Option<String>,
+    pub sample_slots: Vec<ProjectSampleSlot>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectKeyZone {
+    pub pitch: u8,
+    pub key_center: f32,
+    pub velocity_layers: Vec<ProjectVelocityLayer>,
+}
+
+/// A multi-sample as embedded in the project (a copy of the `.elmulti` it was loaded from).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectMapping {
+    pub id: u32,
+    pub name: String,
+    pub key_zones: Vec<ProjectKeyZone>,
+    pub slot_count: u32,
+    /// Distinct sample ids used by its slots.
+    pub sample_ids: Vec<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectInfo {
+    pub dir: PathBuf,
+    pub name: String,
+    /// `/project/tag`, e.g. `ProjectV15`.
+    pub version_tag: String,
+    /// Card root the sample paths are relative to, when the project sits in `<root>/User/Projects/`.
+    pub card_root: Option<PathBuf>,
+    pub samples: Vec<ProjectSample>,
+    pub mappings: Vec<ProjectMapping>,
+    pub missing_samples: u32,
+    pub warnings: Vec<String>,
+    /// Unix seconds. Creation = mtime of `IDENTITY` (written once when the database is created).
+    pub created: Option<u64>,
+    /// Unix seconds. Last save = newest of `CURRENT` and the `.sst` files (rewritten on every save).
+    pub last_saved: Option<u64>,
+    /// Size of the project folder itself.
+    pub project_bytes: u64,
+    /// Footprint of the referenced samples that exist on the card, split by location.
+    pub user_sample_bytes: u64,
+    pub user_sample_count: u32,
+    pub factory_sample_bytes: u64,
+    pub factory_sample_count: u32,
+    pub patterns: u32,
+    pub sequences: u32,
+    pub songs: u32,
+}
+
+fn mtime_secs(path: &Path) -> Option<u64> {
+    std::fs::metadata(path)
+        .ok()?
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_secs())
+}
+
+/// Dates and size read from the project folder's files.
+fn folder_facts(dir: &Path) -> (Option<u64>, Option<u64>, u64) {
+    let created = mtime_secs(&dir.join("IDENTITY"));
+    let mut last_saved = mtime_secs(&dir.join("CURRENT"));
+    let mut bytes = 0;
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.filter_map(Result::ok) {
+            let Ok(meta) = e.metadata() else { continue };
+            if !meta.is_file() {
+                continue;
+            }
+            bytes += meta.len();
+            if e.path().extension().and_then(|x| x.to_str()) == Some("sst") {
+                if let Some(t) = mtime_secs(&e.path()) {
+                    last_saved = Some(last_saved.map_or(t, |c| c.max(t)));
+                }
+            }
+        }
+    }
+    (created, last_saved, bytes)
+}
+
+/// Lists the project folders of a `User` folder (every directory under `Projects/`).
+pub fn list_projects(user_dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let projects = user_dir.join("Projects");
+    if !projects.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut out: Vec<PathBuf> = std::fs::read_dir(&projects)
+        .map_err(|e| format!("cannot list {}: {e}", projects.display()))?
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.is_dir() && p.join("CURRENT").is_file())
+        .collect();
+    out.sort();
+    Ok(out)
+}
+
+/// A read-only view over the key tree, with typed accessors.
+struct Tree<'a> {
+    entries: &'a BTreeMap<Vec<u8>, Vec<u8>>,
+}
+
+impl<'a> Tree<'a> {
+    fn get(&self, key: &str) -> Option<&'a [u8]> {
+        self.entries.get(key.as_bytes()).map(Vec::as_slice)
+    }
+    fn string(&self, key: &str) -> Option<String> {
+        self.get(key).map(|v| String::from_utf8_lossy(v).into_owned())
+    }
+    fn u8(&self, key: &str) -> Option<u8> {
+        self.get(key).and_then(|v| v.first().copied())
+    }
+    fn u32(&self, key: &str) -> Option<u32> {
+        self.get(key).and_then(|v| v.get(..4)).map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+    }
+    fn f32(&self, key: &str) -> Option<f32> {
+        self.get(key).and_then(|v| v.get(..4)).map(|b| f32::from_le_bytes(b.try_into().unwrap()))
+    }
+    /// Optional field: `<key>/some` holds the value, `<key>/none` exists when absent.
+    fn opt_u32(&self, key: &str) -> Option<u32> {
+        self.u32(&format!("{key}/some"))
+    }
+    /// Sorted child ids of a list node: the distinct `<n>` in `<prefix>/<n>/...`.
+    fn children(&self, prefix: &str) -> Vec<(u32, String)> {
+        let start = format!("{prefix}/");
+        let mut ids = BTreeSet::new();
+        for key in self.entries.range(start.clone().into_bytes()..) {
+            let k = key.0.as_slice();
+            if !k.starts_with(start.as_bytes()) {
+                break;
+            }
+            let rest = &k[start.len()..];
+            let id_end = rest.iter().position(|&b| b == b'/').unwrap_or(rest.len());
+            if let Ok(id) = std::str::from_utf8(&rest[..id_end]).unwrap_or("x").parse::<u32>() {
+                ids.insert((id, String::from_utf8_lossy(&rest[..id_end]).into_owned()));
+            }
+        }
+        ids.into_iter().collect()
+    }
+}
+
+/// Card root when `dir` is `<root>/User/Projects/<Name>` and `<root>` looks like a card.
+fn card_root_of(dir: &Path) -> Option<PathBuf> {
+    let root = dir.parent()?.parent()?.parent()?;
+    let user = dir.parent()?.parent()?;
+    (user.file_name()? == "User" && dir.parent()?.file_name()? == "Projects" && crate::backup::looks_like_sd_card(root))
+        .then(|| root.to_path_buf())
+}
+
+pub fn inspect(dir: &Path) -> Result<ProjectInfo, String> {
+    let db = sst::open(dir)?;
+    let tree = Tree { entries: &db.entries };
+    let version_tag = tree.string("/project/tag").ok_or("not a Tonverk project (no /project/tag)")?;
+    let mut warnings = Vec::new();
+    if db.unflushed_log {
+        warnings.push("The project has unsaved changes in its write-ahead log; they are not read.".to_string());
+    }
+    if version_tag != "ProjectV15" {
+        warnings.push(format!("Project format {version_tag} has not been verified with this tool (expected ProjectV15)."));
+    }
+    let card_root = card_root_of(dir);
+
+    let mut uses: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut mappings = Vec::new();
+    for (mid, m) in tree.children("/project/data/sample_mappings") {
+        let mp = format!("/project/data/sample_mappings/{m}/data");
+        let mut key_zones = Vec::new();
+        let mut slot_count = 0;
+        let mut sample_ids = BTreeSet::new();
+        for (_, z) in tree.children(&format!("{mp}/key_zones")) {
+            let zp = format!("{mp}/key_zones/{z}/data");
+            let mut velocity_layers = Vec::new();
+            for (_, l) in tree.children(&format!("{zp}/velocity_layers")) {
+                let lp = format!("{zp}/velocity_layers/{l}/data");
+                let mut sample_slots = Vec::new();
+                for (_, s) in tree.children(&format!("{lp}/sample_slots")) {
+                    let sp = format!("{lp}/sample_slots/{s}/data");
+                    let sample_id = tree.u32(&format!("{sp}/sample_slot"));
+                    if let Some(id) = sample_id {
+                        sample_ids.insert(id);
+                        *uses.entry(id).or_default() += 1;
+                    }
+                    slot_count += 1;
+                    sample_slots.push(ProjectSampleSlot {
+                        sample_id,
+                        loop_mode: tree.string(&format!("{sp}/loop_mode/some/data/tag")),
+                        loop_start: tree.opt_u32(&format!("{sp}/loop_start")),
+                        loop_end: tree.opt_u32(&format!("{sp}/loop_end")),
+                        loop_crossfade: tree.opt_u32(&format!("{sp}/loop_crossfade")),
+                        keep_looping_on_release: tree.u8(&format!("{sp}/keep_looping_on_release/some")).map(|b| b != 0),
+                        trim_start: tree.opt_u32(&format!("{sp}/trim_start")),
+                        trim_end: tree.opt_u32(&format!("{sp}/trim_end")),
+                    });
+                }
+                velocity_layers.push(ProjectVelocityLayer {
+                    nominal_velocity: tree.u8(&format!("{lp}/nominal_velocity")).unwrap_or(0),
+                    strategy: tree.string(&format!("{lp}/strategy/data/tag")),
+                    sample_slots,
+                });
+            }
+            key_zones.push(ProjectKeyZone {
+                pitch: tree.u8(&format!("{zp}/nominal_pitch")).unwrap_or(0),
+                key_center: tree.f32(&format!("{zp}/pitch_keycenter")).unwrap_or(0.0),
+                velocity_layers,
+            });
+        }
+        mappings.push(ProjectMapping {
+            id: mid,
+            name: tree.string(&format!("{mp}/name")).unwrap_or_default(),
+            key_zones,
+            slot_count,
+            sample_ids: sample_ids.into_iter().collect(),
+        });
+    }
+
+    let mut samples = Vec::new();
+    let mut missing_samples = 0;
+    let (mut user_sample_bytes, mut user_sample_count, mut factory_sample_bytes, mut factory_sample_count) = (0, 0, 0, 0);
+    for (id, s) in tree.children("/project/data/samples") {
+        let Some(path) = tree.string(&format!("/project/data/samples/{s}/data/data")) else { continue };
+        let meta = card_root.as_ref().and_then(|root| std::fs::metadata(root.join(&path)).ok()).filter(|m| m.is_file());
+        let exists = card_root.as_ref().map(|_| meta.is_some());
+        if exists == Some(false) {
+            missing_samples += 1;
+        }
+        let size = meta.map(|m| m.len()).unwrap_or(0);
+        if path.starts_with("User/") {
+            user_sample_count += 1;
+            user_sample_bytes += size;
+        } else {
+            factory_sample_count += 1;
+            factory_sample_bytes += size;
+        }
+        samples.push(ProjectSample { id, path, exists, slot_uses: uses.get(&id).copied().unwrap_or(0) });
+    }
+    let (created, last_saved, project_bytes) = folder_facts(dir);
+    let count = |list: &str| tree.children(&format!("/project/data/{list}")).len() as u32;
+
+    Ok(ProjectInfo {
+        created,
+        last_saved,
+        project_bytes,
+        user_sample_bytes,
+        user_sample_count,
+        factory_sample_bytes,
+        factory_sample_count,
+        patterns: count("patterns"),
+        sequences: count("sequences"),
+        songs: count("songs"),
+        dir: dir.to_path_buf(),
+        name: dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        version_tag,
+        card_root,
+        samples,
+        mappings,
+        missing_samples,
+        warnings,
+    })
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use std::fs;
+
+    /// Minimal block-based SST writer for tests: uncompressed blocks, one data block per
+    /// `block_size` entries, format_version 5 footer, delta-encoded index values.
+    pub fn write_sst(path: &Path, entries: &[(&str, Option<&[u8]>, u64)], block_size: usize) {
+        fn put_varint(out: &mut Vec<u8>, mut v: u64) {
+            while v >= 0x80 {
+                out.push((v & 0x7f) as u8 | 0x80);
+                v >>= 7;
+            }
+            out.push(v as u8);
+        }
+        fn finish_block(mut body: Vec<u8>, restarts: &[u32]) -> Vec<u8> {
+            for r in restarts {
+                body.extend_from_slice(&r.to_le_bytes());
+            }
+            body.extend_from_slice(&(restarts.len() as u32).to_le_bytes());
+            body
+        }
+        let mut sorted: Vec<_> = entries.to_vec();
+        sorted.sort_by(|a, b| a.0.cmp(b.0).then(b.2.cmp(&a.2)));
+        let mut file = Vec::new();
+        let mut handles: Vec<(u64, u64, Vec<u8>)> = Vec::new(); // (offset, size, last key)
+        for chunk in sorted.chunks(block_size.max(1)) {
+            let mut body = Vec::new();
+            let mut last_key = Vec::new();
+            for (key, value, seq) in chunk {
+                let mut ikey = key.as_bytes().to_vec();
+                let kind: u64 = if value.is_some() { 1 } else { 0 };
+                ikey.extend_from_slice(&((seq << 8) | kind).to_le_bytes());
+                let v = value.unwrap_or(&[]);
+                put_varint(&mut body, 0);
+                put_varint(&mut body, ikey.len() as u64);
+                put_varint(&mut body, v.len() as u64);
+                body.extend_from_slice(&ikey);
+                body.extend_from_slice(v);
+                last_key = ikey;
+            }
+            let restarts: Vec<u32> = vec![0];
+            let blk = finish_block(body, &restarts);
+            let off = file.len() as u64;
+            file.extend_from_slice(&blk);
+            file.push(0); // no compression
+            file.extend_from_slice(&[0; 4]); // checksum, ignored
+            handles.push((off, blk.len() as u64, last_key));
+        }
+        // Index: every entry at a restart point, full (offset, size) handles.
+        let mut body = Vec::new();
+        let mut restarts = Vec::new();
+        for (off, size, key) in &handles {
+            restarts.push(body.len() as u32);
+            put_varint(&mut body, 0);
+            put_varint(&mut body, key.len() as u64);
+            body.extend_from_slice(key);
+            put_varint(&mut body, *off);
+            put_varint(&mut body, *size);
+        }
+        let idx = finish_block(body, &restarts);
+        let idx_off = file.len() as u64;
+        file.extend_from_slice(&idx);
+        file.extend_from_slice(&[0; 5]);
+        let meta = finish_block(Vec::new(), &[0]);
+        let meta_off = file.len() as u64;
+        file.extend_from_slice(&meta);
+        file.extend_from_slice(&[0; 5]);
+        let mut footer = vec![4u8]; // checksum type
+        let mut h = Vec::new();
+        put_varint(&mut h, meta_off);
+        put_varint(&mut h, meta.len() as u64);
+        put_varint(&mut h, idx_off);
+        put_varint(&mut h, idx.len() as u64);
+        h.resize(40, 0);
+        footer.extend_from_slice(&h);
+        footer.extend_from_slice(&5u32.to_le_bytes());
+        footer.extend_from_slice(&sst::MAGIC_BYTES);
+        file.extend_from_slice(&footer);
+        fs::write(path, file).unwrap();
+    }
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("tontools-project-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// A card with one project holding one 2-zone multi-sample and three samples, one missing.
+    fn synthetic_card(name: &str) -> PathBuf {
+        let root = tmp(name);
+        fs::create_dir_all(root.join("Elektron")).unwrap();
+        let user = root.join("User");
+        let proj = user.join("Projects/DEMO");
+        fs::create_dir_all(&proj).unwrap();
+        fs::write(proj.join("CURRENT"), "MANIFEST-000005\n").unwrap();
+        fs::write(proj.join("000008.log"), "").unwrap();
+        fs::create_dir_all(user.join("Multi-sampled Instruments/Demo")).unwrap();
+        fs::write(user.join("Multi-sampled Instruments/Demo/Demo_C4_v127.wav"), "xxxx").unwrap();
+        fs::write(user.join("Multi-sampled Instruments/Demo/Demo_D4_v127.wav"), "xx").unwrap();
+        fs::create_dir_all(root.join("Elektron/Lib")).unwrap();
+        fs::write(root.join("Elektron/Lib/kick.wav"), "xxxxxxxx").unwrap();
+        fs::write(proj.join("IDENTITY"), "25b1a817").unwrap();
+
+        let m = "/project/data/sample_mappings/0000000000/data";
+        let z0 = format!("{m}/key_zones/0000000000/data");
+        let z1 = format!("{m}/key_zones/0000000001/data");
+        let s0 = format!("{z0}/velocity_layers/0000000000/data/sample_slots/0000000000/data");
+        let s1 = format!("{z1}/velocity_layers/0000000000/data/sample_slots/0000000000/data");
+        let kc: [u8; 4] = 60.0f32.to_le_bytes();
+        let entries: Vec<(String, Option<Vec<u8>>, u64)> = vec![
+            ("/project/tag".into(), Some(b"ProjectV15".to_vec()), 1),
+            ("/project/data/samples/0000000010/data/data".into(), Some(b"User/Multi-sampled Instruments/Demo/Demo_C4_v127.wav".to_vec()), 1),
+            ("/project/data/samples/0000000011/data/data".into(), Some(b"User/Multi-sampled Instruments/Demo/Demo_D4_v127.wav".to_vec()), 1),
+            ("/project/data/samples/0000000012/data/data".into(), Some(b"User/Single Samples/gone.wav".to_vec()), 1),
+            ("/project/data/samples/0000000014/data/data".into(), Some(b"Elektron/Lib/kick.wav".to_vec()), 1),
+            ("/project/data/patterns/00000/tag".into(), Some(b"PatternV1".to_vec()), 1),
+            ("/project/data/patterns/00001/tag".into(), Some(b"PatternV1".to_vec()), 1),
+            ("/project/data/sequences/00000/tag".into(), Some(b"SequenceV1".to_vec()), 1),
+            // A sample deleted later (higher seq wins): must not show up.
+            ("/project/data/samples/0000000013/data/data".into(), Some(b"User/Single Samples/old.wav".to_vec()), 1),
+            ("/project/data/samples/0000000013/data/data".into(), None, 2),
+            (format!("{m}/name"), Some(b"Demo".to_vec()), 1),
+            (format!("{z0}/nominal_pitch"), Some(vec![60]), 1),
+            (format!("{z0}/pitch_keycenter"), Some(kc.to_vec()), 1),
+            (format!("{z0}/velocity_layers/0000000000/data/nominal_velocity"), Some(vec![254]), 1),
+            (format!("{z0}/velocity_layers/0000000000/data/strategy/data/tag"), Some(b"Forward".to_vec()), 1),
+            (format!("{s0}/sample_slot"), Some(10u32.to_le_bytes().to_vec()), 1),
+            (format!("{s0}/loop_mode/some/data/tag"), Some(b"Forward".to_vec()), 1),
+            (format!("{s0}/loop_start/some"), Some(1000u32.to_le_bytes().to_vec()), 1),
+            (format!("{s0}/loop_end/some"), Some(2000u32.to_le_bytes().to_vec()), 1),
+            (format!("{s0}/keep_looping_on_release/some"), Some(vec![1]), 1),
+            (format!("{s0}/trim_start/none"), Some(vec![]), 1),
+            (format!("{z1}/nominal_pitch"), Some(vec![62]), 1),
+            (format!("{z1}/pitch_keycenter"), Some(62.0f32.to_le_bytes().to_vec()), 1),
+            (format!("{z1}/velocity_layers/0000000000/data/nominal_velocity"), Some(vec![254]), 1),
+            (format!("{s1}/sample_slot"), Some(10u32.to_le_bytes().to_vec()), 1),
+            (format!("{s1}/loop_mode/none"), Some(vec![]), 1),
+        ];
+        let refs: Vec<(&str, Option<&[u8]>, u64)> = entries.iter().map(|(k, v, s)| (k.as_str(), v.as_deref(), *s)).collect();
+        write_sst(&proj.join("000009.sst"), &refs, 4);
+        root
+    }
+
+    #[test]
+    fn lists_projects_of_a_user_folder() {
+        let root = synthetic_card("list");
+        let user = root.join("User");
+        fs::create_dir_all(user.join("Projects/NOT A DB")).unwrap();
+        let list = list_projects(&user).unwrap();
+        assert_eq!(list, vec![user.join("Projects/DEMO")]);
+        assert!(list_projects(&root.join("Elektron")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn inspects_samples_and_mappings_of_a_synthetic_project() {
+        let root = synthetic_card("inspect");
+        let info = inspect(&root.join("User/Projects/DEMO")).unwrap();
+        assert_eq!(info.name, "DEMO");
+        assert_eq!(info.version_tag, "ProjectV15");
+        assert_eq!(info.card_root, Some(root.clone()));
+        assert!(info.warnings.is_empty());
+
+        let paths: Vec<&str> = info.samples.iter().map(|s| s.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            [
+                "User/Multi-sampled Instruments/Demo/Demo_C4_v127.wav",
+                "User/Multi-sampled Instruments/Demo/Demo_D4_v127.wav",
+                "User/Single Samples/gone.wav",
+                "Elektron/Lib/kick.wav",
+            ],
+            "deleted entry dropped, ids ascending"
+        );
+        assert_eq!(info.samples.iter().map(|s| s.exists).collect::<Vec<_>>(), [Some(true), Some(true), Some(false), Some(true)]);
+        assert_eq!(info.samples.iter().map(|s| s.slot_uses).collect::<Vec<_>>(), [2, 0, 0, 0]);
+        assert_eq!(info.missing_samples, 1);
+        assert_eq!((info.user_sample_count, info.user_sample_bytes), (3, 6), "missing file counts, weighs 0");
+        assert_eq!((info.factory_sample_count, info.factory_sample_bytes), (1, 8));
+        assert_eq!((info.patterns, info.sequences, info.songs), (2, 1, 0));
+        assert!(info.created.is_some() && info.last_saved.is_some());
+        assert!(info.last_saved >= info.created);
+        assert!(info.project_bytes > 0);
+
+        assert_eq!(info.mappings.len(), 1);
+        let m = &info.mappings[0];
+        assert_eq!(m.name, "Demo");
+        assert_eq!(m.slot_count, 2);
+        assert_eq!(m.sample_ids, [10]);
+        assert_eq!(m.key_zones.len(), 2);
+        assert_eq!((m.key_zones[0].pitch, m.key_zones[0].key_center), (60, 60.0));
+        let slot = &m.key_zones[0].velocity_layers[0].sample_slots[0];
+        assert_eq!(slot.loop_mode.as_deref(), Some("Forward"));
+        assert_eq!((slot.loop_start, slot.loop_end, slot.loop_crossfade), (Some(1000), Some(2000), None));
+        assert_eq!(slot.keep_looping_on_release, Some(true));
+        assert_eq!(slot.trim_start, None);
+        assert_eq!(m.key_zones[0].velocity_layers[0].strategy.as_deref(), Some("Forward"));
+        assert_eq!(m.key_zones[1].velocity_layers[0].sample_slots[0].loop_mode, None);
+    }
+
+    #[test]
+    fn warns_on_unflushed_log_and_unknown_version() {
+        let root = synthetic_card("warn");
+        let proj = root.join("User/Projects/DEMO");
+        fs::write(proj.join("000008.log"), "pending").unwrap();
+        let info = inspect(&proj).unwrap();
+        assert_eq!(info.warnings.len(), 1);
+        assert!(info.warnings[0].contains("write-ahead log"));
+    }
+
+    #[test]
+    fn refuses_a_folder_that_is_not_a_project() {
+        let d = tmp("notproject");
+        assert!(inspect(&d).is_err());
+        fs::write(d.join("CURRENT"), "x").unwrap();
+        assert!(inspect(&d).is_err(), "RocksDB folder without /project/tag");
+    }
+}
+
