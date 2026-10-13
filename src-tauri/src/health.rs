@@ -1,0 +1,476 @@
+//! Card health check: one read-only pass over a card's `User` folder that cross-checks projects,
+//! `.elmulti` files and audio files, and lists the audio files nothing references.
+//!
+//! References are gathered from two sources: every project's sample table (paths relative to the
+//! card root, see [`crate::project`]) and every `.elmulti` under `User/` (sample names relative to
+//! the file's folder). Paths are compared case-insensitively, the card being exFAT. The only write
+//! this module offers is [`delete_junk`], which removes OS junk and Ableton `.asd` files on request.
+
+use std::collections::{BTreeMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use walkdir::WalkDir;
+
+use crate::{backup, elmulti, project, wav};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IssueKind {
+    /// A project references a sample that is not on the card.
+    MissingProjectSample,
+    /// A project's multi-sample was loaded from a file that is no longer on the card.
+    MissingMappingSource,
+    /// An `.elmulti` points at a sample slot file that does not exist next to it.
+    MissingElmultiSample,
+    UnreadableElmulti,
+    UnreadableProject,
+    /// A project has unsaved changes in its write-ahead log (the device did not flush it).
+    UnflushedProjectLog,
+    UnreadableWav,
+    /// Sample rate other than 48 kHz: information only (Tontools' Slice needs 48 kHz; whole sample
+    /// libraries are 44.1 kHz and play fine on the device).
+    Not48k,
+    /// `.DS_Store`, `._*`, `Thumbs.db`… left by the computer.
+    JunkFile,
+    /// Ableton Live analysis file next to a sample.
+    AsdFile,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Severity {
+    Error,
+    Warning,
+    Info,
+}
+
+impl IssueKind {
+    pub fn severity(self) -> Severity {
+        match self {
+            IssueKind::MissingProjectSample | IssueKind::MissingElmultiSample | IssueKind::UnreadableElmulti | IssueKind::UnreadableProject | IssueKind::UnreadableWav => Severity::Error,
+            IssueKind::MissingMappingSource | IssueKind::UnflushedProjectLog => Severity::Warning,
+            IssueKind::Not48k | IssueKind::JunkFile | IssueKind::AsdFile => Severity::Info,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Issue {
+    pub kind: IssueKind,
+    pub severity: Severity,
+    /// Relative to the card root.
+    pub path: String,
+    pub detail: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UnusedFile {
+    pub rel: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct KindCount {
+    pub kind: IssueKind,
+    pub severity: Severity,
+    pub count: u32,
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HealthReport {
+    pub user_dir: PathBuf,
+    pub projects: u32,
+    pub elmultis: u32,
+    pub audio_files: u32,
+    pub issues: Vec<Issue>,
+    pub by_kind: Vec<KindCount>,
+    /// Audio files under `User/` that no project and no `.elmulti` references, largest first.
+    pub unused: Vec<UnusedFile>,
+    pub unused_bytes: u64,
+    pub errors: u32,
+    pub warnings: u32,
+}
+
+const AUDIO_EXT: &[&str] = &["wav", "aif", "aiff", "flac"];
+
+/// Progress of a running check: which phase, and how far into it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HealthProgress {
+    pub phase: String,
+    pub done: u64,
+    pub total: u64,
+}
+
+/// How many files between two progress reports while reading headers.
+const PROGRESS_EVERY: u64 = 50;
+
+fn rel_key(rel: &Path) -> String {
+    rel.to_string_lossy().replace('\\', "/").to_lowercase()
+}
+
+fn rel_string(rel: &Path) -> String {
+    rel.to_string_lossy().replace('\\', "/")
+}
+
+fn ext_of(path: &Path) -> String {
+    path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default()
+}
+
+pub fn check(user_dir: &Path) -> Result<HealthReport, String> {
+    check_with_progress(user_dir, |_| {})
+}
+
+pub fn check_with_progress(user_dir: &Path, mut on_progress: impl FnMut(&HealthProgress)) -> Result<HealthReport, String> {
+    backup::require_user_dir(user_dir)?;
+    let root = user_dir.parent().ok_or("User folder has no parent")?.to_path_buf();
+    let mut issues: Vec<Issue> = Vec::new();
+    let mut referenced: HashSet<String> = HashSet::new();
+
+    // 1. Projects: referenced samples, missing files, sources, unflushed logs.
+    let projects = project::list_projects(user_dir)?;
+    for (n, dir) in projects.iter().enumerate() {
+        on_progress(&HealthProgress { phase: "Reading projects".into(), done: n as u64, total: projects.len() as u64 });
+        let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let rel_dir = rel_string(dir.strip_prefix(&root).unwrap_or(dir));
+        match project::inspect(dir) {
+            Ok(info) => {
+                for s in &info.samples {
+                    referenced.insert(s.path.to_lowercase());
+                    if s.exists == Some(false) {
+                        issues.push(Issue {
+                            kind: IssueKind::MissingProjectSample,
+                            severity: Severity::Error,
+                            path: s.path.clone(),
+                            detail: format!("referenced by project {name}"),
+                            size: 0,
+                        });
+                    }
+                }
+                for m in &info.mappings {
+                    if let (Some(src), Some(false)) = (&m.loaded_from, m.source_exists) {
+                        issues.push(Issue {
+                            kind: IssueKind::MissingMappingSource,
+                            severity: Severity::Warning,
+                            path: src.clone(),
+                            detail: format!("multi-sample {} in project {name} was loaded from it", m.name),
+                            size: 0,
+                        });
+                    }
+                }
+                if info.warnings.iter().any(|w| w.contains("write-ahead log")) {
+                    issues.push(Issue {
+                        kind: IssueKind::UnflushedProjectLog,
+                        severity: Severity::Warning,
+                        path: rel_dir.clone(),
+                        detail: "the project has unsaved changes the device did not write out; its contents could not be fully read".into(),
+                        size: 0,
+                    });
+                }
+            }
+            Err(e) => issues.push(Issue { kind: IssueKind::UnreadableProject, severity: Severity::Error, path: rel_dir, detail: e, size: 0 }),
+        }
+    }
+
+    // 2. Walk User/: audio files, .elmulti files, junk, .asd.
+    let mut audio: BTreeMap<String, (String, u64)> = BTreeMap::new(); // key → (rel, size)
+    let mut elmultis: Vec<PathBuf> = Vec::new();
+    on_progress(&HealthProgress { phase: "Listing files".into(), done: 0, total: 0 });
+    let files: Vec<walkdir::DirEntry> = WalkDir::new(user_dir)
+        .follow_links(false)
+        .min_depth(1)
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_file())
+        .collect();
+    let total = files.len() as u64;
+    for (n, entry) in files.iter().enumerate() {
+        if n as u64 % PROGRESS_EVERY == 0 {
+            on_progress(&HealthProgress { phase: "Reading file headers".into(), done: n as u64, total });
+        }
+        let path = entry.path();
+        let rel = path.strip_prefix(&root).unwrap_or(path);
+        let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+        let file_name = entry.file_name().to_string_lossy();
+        if backup::is_junk(&file_name) {
+            issues.push(Issue { kind: IssueKind::JunkFile, severity: Severity::Info, path: rel_string(rel), detail: "left by the computer, ignored by the Tonverk".into(), size });
+            continue;
+        }
+        let ext = ext_of(path);
+        if ext == "asd" {
+            issues.push(Issue { kind: IssueKind::AsdFile, severity: Severity::Info, path: rel_string(rel), detail: "Ableton Live analysis file".into(), size });
+        } else if ext == "elmulti" {
+            elmultis.push(path.to_path_buf());
+        } else if AUDIO_EXT.contains(&ext.as_str()) {
+            audio.insert(rel_key(rel), (rel_string(rel), size));
+            if ext == "wav" {
+                match wav::peek_format(path) {
+                    Ok(info) if info.sample_rate != 48_000 => issues.push(Issue {
+                        kind: IssueKind::Not48k,
+                        severity: Severity::Info,
+                        path: rel_string(rel),
+                        detail: format!("{} Hz, {}-bit, {} ch", info.sample_rate, info.bits_per_sample, info.channels),
+                        size,
+                    }),
+                    Ok(_) => {}
+                    Err(e) => issues.push(Issue { kind: IssueKind::UnreadableWav, severity: Severity::Error, path: rel_string(rel), detail: e, size }),
+                }
+            }
+        }
+    }
+
+    // 3. .elmulti files: their sample slots reference files next to them.
+    for (n, path) in elmultis.iter().enumerate() {
+        on_progress(&HealthProgress { phase: "Reading multi-samples".into(), done: n as u64, total: elmultis.len() as u64 });
+        let rel = rel_string(path.strip_prefix(&root).unwrap_or(path));
+        let folder = path.parent().unwrap_or(path);
+        match elmulti::read(path) {
+            Ok(multi) => {
+                let mut seen = HashSet::new();
+                for zone in &multi.key_zones {
+                    for layer in &zone.velocity_layers {
+                        for slot in &layer.sample_slots {
+                            let sample_rel = folder.strip_prefix(&root).unwrap_or(folder).join(&slot.sample);
+                            let key = rel_key(&sample_rel);
+                            referenced.insert(key.clone());
+                            if seen.insert(key.clone()) && !audio.contains_key(&key) && !folder.join(&slot.sample).is_file() {
+                                issues.push(Issue {
+                                    kind: IssueKind::MissingElmultiSample,
+                                    severity: Severity::Error,
+                                    path: rel_string(&sample_rel),
+                                    detail: format!("sample slot of {rel}"),
+                                    size: 0,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            Err(e) => issues.push(Issue { kind: IssueKind::UnreadableElmulti, severity: Severity::Error, path: rel, detail: e, size: 0 }),
+        }
+    }
+
+    // 4. Unused audio: under User/, referenced by nothing.
+    let mut unused: Vec<UnusedFile> = audio
+        .iter()
+        .filter(|(key, _)| !referenced.contains(*key))
+        .map(|(_, (rel, size))| UnusedFile { rel: rel.clone(), size: *size })
+        .collect();
+    unused.sort_by(|a, b| b.size.cmp(&a.size).then_with(|| a.rel.cmp(&b.rel)));
+    let unused_bytes = unused.iter().map(|u| u.size).sum();
+
+    issues.sort_by(|a, b| a.kind.cmp(&b.kind).then_with(|| a.path.cmp(&b.path)));
+    let mut by_kind: BTreeMap<IssueKind, KindCount> = BTreeMap::new();
+    for i in &issues {
+        let e = by_kind.entry(i.kind).or_insert(KindCount { kind: i.kind, severity: i.severity, count: 0, bytes: 0 });
+        e.count += 1;
+        e.bytes += i.size;
+    }
+    Ok(HealthReport {
+        user_dir: user_dir.to_path_buf(),
+        projects: projects.len() as u32,
+        elmultis: elmultis.len() as u32,
+        audio_files: audio.len() as u32,
+        errors: issues.iter().filter(|i| i.severity == Severity::Error).count() as u32,
+        warnings: issues.iter().filter(|i| i.severity == Severity::Warning).count() as u32,
+        issues,
+        by_kind: by_kind.into_values().collect(),
+        unused,
+        unused_bytes,
+    })
+}
+
+/// Deletes the junk and `.asd` files listed in `paths` (relative to the card root), and only
+/// files that still qualify as such, so a stale report can never delete a sample. Returns the
+/// number of files removed; failures are collected as messages.
+pub fn delete_junk(user_dir: &Path, paths: &[String]) -> Result<(u32, Vec<String>), String> {
+    backup::require_user_dir(user_dir)?;
+    let root = user_dir.parent().ok_or("User folder has no parent")?;
+    let user_key = rel_key(user_dir.strip_prefix(root).unwrap_or(user_dir));
+    let mut removed = 0;
+    let mut failures = Vec::new();
+    for p in paths {
+        let rel = Path::new(p);
+        let qualifies = rel.file_name().map(|n| backup::is_junk(&n.to_string_lossy())).unwrap_or(false) || ext_of(rel) == "asd";
+        let inside_user = rel_key(rel).starts_with(&format!("{user_key}/"));
+        if !qualifies || !inside_user || rel.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+            failures.push(format!("{p}: not a junk file under the User folder, skipped"));
+            continue;
+        }
+        match fs::remove_file(root.join(rel)) {
+            Ok(()) => removed += 1,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => failures.push(format!("{p}: {e}")),
+        }
+    }
+    Ok((removed, failures))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::project::tests::write_sst;
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("tontools-health-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn write(path: &Path, bytes: &[u8]) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
+
+    fn wav(path: &Path, rate: u32) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        wav::write_24bit(path, rate, 1, &[0.0; 100]).unwrap();
+    }
+
+    /// A card with: a project referencing one present and one missing sample and a vanished
+    /// source .elmulti; an .elmulti with one present and one missing slot; a 44.1 kHz WAV; an
+    /// unreferenced recording; junk and .asd files; a broken .elmulti; a corrupt WAV.
+    fn card(name: &str) -> PathBuf {
+        let root = tmp(name);
+        fs::create_dir_all(root.join("Elektron")).unwrap();
+        let user = root.join("User");
+        wav(&user.join("Multi-sampled Instruments/Demo/Demo_C4_v127.wav"), 48_000);
+        wav(&user.join("Multi-sampled Instruments/Demo/Demo_D4_v127.wav"), 48_000);
+        write(
+            &user.join("Multi-sampled Instruments/Demo/Demo.elmulti"),
+            b"# ELEKTRON MULTI-SAMPLE MAPPING FORMAT\nversion = 0\nname = 'Demo'\n\n[[key-zones]]\npitch = 60\nkey-center = 60.0\n\n[[key-zones.velocity-layers]]\nvelocity = 0.0\nstrategy = 'Forward'\n\n[[key-zones.velocity-layers.sample-slots]]\nsample = 'Demo_C4_v127.wav'\n\n[[key-zones]]\npitch = 62\nkey-center = 62.0\n\n[[key-zones.velocity-layers]]\nvelocity = 0.0\nstrategy = 'Forward'\n\n[[key-zones.velocity-layers.sample-slots]]\nsample = 'Demo_E4_v127.wav'\n",
+        );
+        write(&user.join("Multi-sampled Instruments/Broken/Broken.elmulti"), b"this is not toml = [");
+        wav(&user.join("Single Samples/kick.wav"), 48_000);
+        wav(&user.join("Single Samples/old_rate.wav"), 44_100);
+        write(&user.join("Single Samples/corrupt.wav"), b"RIFFxxxxWAVEgarbage");
+        wav(&user.join("Recordings/REC0000.wav"), 48_000);
+        write(&user.join("Single Samples/.DS_Store"), b"junk");
+        write(&user.join("Single Samples/._kick.wav"), b"junk");
+        write(&user.join("Single Samples/kick.wav.asd"), b"asd");
+
+        let proj = user.join("Projects/DEMO");
+        fs::create_dir_all(&proj).unwrap();
+        fs::write(proj.join("CURRENT"), "MANIFEST-000005\n").unwrap();
+        let m = "/project/data/sample_mappings/0000000000/data";
+        let entries: Vec<(&str, Option<&[u8]>, u64)> = vec![
+            ("/project/tag", Some(b"ProjectV15"), 1),
+            ("/project/data/samples/0000000010/data/data", Some(b"User/Single Samples/kick.wav"), 1),
+            ("/project/data/samples/0000000011/data/data", Some(b"User/Single Samples/gone.wav"), 1),
+            ("/project/data/samples/0000000012/data/data", Some(b"Elektron/Lib/factory.wav"), 1),
+        ];
+        let mut entries = entries;
+        let name_key = format!("{m}/name");
+        let src_key = format!("{m}/loaded_from/some");
+        entries.push((name_key.as_str(), Some(b"Vanished"), 1));
+        entries.push((src_key.as_str(), Some(b"/mnt/sdcard/User/Multi-sampled Instruments/Vanished/Vanished.elmulti"), 1));
+        write_sst(&proj.join("000009.sst"), &entries, 4);
+        root
+    }
+
+    fn kinds(r: &HealthReport, kind: IssueKind) -> Vec<String> {
+        r.issues.iter().filter(|i| i.kind == kind).map(|i| i.path.clone()).collect()
+    }
+
+    #[test]
+    fn finds_every_kind_of_problem_and_the_unused_audio() {
+        let root = card("check");
+        let r = check(&root.join("User")).unwrap();
+        assert_eq!((r.projects, r.elmultis, r.audio_files), (1, 2, 6));
+        assert_eq!(kinds(&r, IssueKind::MissingProjectSample), ["Elektron/Lib/factory.wav", "User/Single Samples/gone.wav"]);
+        assert_eq!(kinds(&r, IssueKind::MissingMappingSource), ["User/Multi-sampled Instruments/Vanished/Vanished.elmulti"]);
+        assert_eq!(kinds(&r, IssueKind::MissingElmultiSample), ["User/Multi-sampled Instruments/Demo/Demo_E4_v127.wav"]);
+        assert_eq!(kinds(&r, IssueKind::UnreadableElmulti), ["User/Multi-sampled Instruments/Broken/Broken.elmulti"]);
+        assert_eq!(kinds(&r, IssueKind::Not48k), ["User/Single Samples/old_rate.wav"]);
+        assert_eq!(kinds(&r, IssueKind::UnreadableWav), ["User/Single Samples/corrupt.wav"]);
+        assert_eq!(kinds(&r, IssueKind::JunkFile), ["User/Single Samples/.DS_Store", "User/Single Samples/._kick.wav"]);
+        assert_eq!(kinds(&r, IssueKind::AsdFile), ["User/Single Samples/kick.wav.asd"]);
+        assert!(kinds(&r, IssueKind::UnflushedProjectLog).is_empty());
+
+        let unused: Vec<&str> = r.unused.iter().map(|u| u.rel.as_str()).collect();
+        assert_eq!(
+            unused,
+            ["User/Multi-sampled Instruments/Demo/Demo_D4_v127.wav", "User/Recordings/REC0000.wav", "User/Single Samples/old_rate.wav", "User/Single Samples/corrupt.wav"],
+            "kick.wav is used by the project, Demo_C4 by the .elmulti; largest first, then by name"
+        );
+        assert_eq!(r.unused_bytes, r.unused.iter().map(|u| u.size).sum::<u64>());
+        assert_eq!(r.errors, 5, "2 missing project samples, 1 missing .elmulti sample, 1 unreadable .elmulti, 1 unreadable WAV");
+        assert_eq!(r.warnings, 1);
+        assert_eq!(r.by_kind.iter().map(|k| k.count).sum::<u32>(), r.issues.len() as u32);
+    }
+
+    #[test]
+    fn deletes_only_junk_inside_user() {
+        let root = card("delete");
+        let user = root.join("User");
+        let (removed, failures) = delete_junk(
+            &user,
+            &[
+                "User/Single Samples/.DS_Store".into(),
+                "User/Single Samples/kick.wav.asd".into(),
+                "User/Single Samples/kick.wav".into(),
+                "Elektron/.DS_Store".into(),
+                "User/../User/Single Samples/._kick.wav".into(),
+                "User/Single Samples/missing.asd".into(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(removed, 2);
+        assert_eq!(failures.len(), 3, "a sample, a file outside User and a .. path are refused: {failures:?}");
+        assert!(user.join("Single Samples/kick.wav").exists());
+        assert!(user.join("Single Samples/._kick.wav").exists());
+        assert!(!user.join("Single Samples/.DS_Store").exists());
+        assert!(delete_junk(&user.join("Single Samples"), &[]).is_err(), "only a card's User folder");
+    }
+
+    #[test]
+    fn reads_the_format_of_a_wav_with_an_odd_sized_chunk() {
+        let d = tmp("oddchunk");
+        let mut b = Vec::new();
+        b.extend_from_slice(b"RIFF");
+        b.extend_from_slice(&0u32.to_le_bytes());
+        b.extend_from_slice(b"WAVE");
+        b.extend_from_slice(b"inst");
+        b.extend_from_slice(&7u32.to_le_bytes());
+        b.extend_from_slice(&[0; 8]); // 7 bytes + pad
+        b.extend_from_slice(b"fmt ");
+        b.extend_from_slice(&16u32.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&2u16.to_le_bytes());
+        b.extend_from_slice(&44_100u32.to_le_bytes());
+        b.extend_from_slice(&0u32.to_le_bytes());
+        b.extend_from_slice(&6u16.to_le_bytes());
+        b.extend_from_slice(&24u16.to_le_bytes());
+        let p = d.join("odd.wav");
+        fs::write(&p, &b).unwrap();
+        let f = wav::peek_format(&p).unwrap();
+        assert_eq!((f.sample_rate, f.channels, f.bits_per_sample), (44_100, 2, 24));
+        assert!(wav::peek_format(&d.join("missing.wav")).is_err());
+    }
+
+    #[test]
+    fn reports_progress_through_every_phase() {
+        let root = card("progress");
+        let mut phases: Vec<String> = Vec::new();
+        let r = check_with_progress(&root.join("User"), |p| {
+            if phases.last() != Some(&p.phase) {
+                phases.push(p.phase.clone());
+            }
+            assert!(p.done <= p.total.max(1));
+        })
+        .unwrap();
+        assert_eq!(phases, ["Reading projects", "Listing files", "Reading file headers", "Reading multi-samples"]);
+        assert_eq!(r.audio_files, 6);
+    }
+
+    #[test]
+    fn refuses_a_folder_that_is_not_a_card_user_folder() {
+        let d = tmp("notcard");
+        assert!(check(&d).is_err());
+    }
+}
+

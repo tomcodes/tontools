@@ -3,6 +3,7 @@ pub mod backup;
 pub mod commands;
 pub mod elmulti;
 pub mod generate;
+pub mod health;
 pub mod loop_finder;
 pub mod midi;
 pub mod notes;
@@ -51,6 +52,8 @@ pub fn run() {
             commands::duplicate_project,
             commands::rename_project,
             commands::active_project,
+            commands::start_card_check,
+            commands::delete_junk,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

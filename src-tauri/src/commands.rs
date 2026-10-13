@@ -264,3 +264,44 @@ pub fn active_project(user_dir: PathBuf) -> Option<String> {
     let root = user_dir.parent()?;
     project::active_project_name(root)
 }
+
+use crate::health::{self, HealthProgress, HealthReport};
+
+/// Emitted while a card check runs (payload: `HealthProgress`).
+pub const EVT_HEALTH_PROGRESS: &str = "health-progress";
+/// Emitted once at the end (payload: `HealthDone`).
+pub const EVT_HEALTH_DONE: &str = "health-done";
+
+#[derive(Clone, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum HealthDone {
+    Finished(HealthReport),
+    Failed { message: String },
+}
+
+/// One read-only pass over a card's User folder, in a thread: cross-checks projects, .elmulti and
+/// audio files, reporting `health-progress` then `health-done`.
+#[tauri::command]
+pub fn start_card_check(app: AppHandle, user_dir: PathBuf) -> Result<(), String> {
+    crate::backup::require_user_dir(&user_dir)?;
+    std::thread::Builder::new()
+        .name("health".into())
+        .spawn(move || {
+            let result = health::check_with_progress(&user_dir, |p: &HealthProgress| {
+                let _ = app.emit(EVT_HEALTH_PROGRESS, p);
+            });
+            let done = match result {
+                Ok(report) => HealthDone::Finished(report),
+                Err(message) => HealthDone::Failed { message },
+            };
+            let _ = app.emit(EVT_HEALTH_DONE, done);
+        })
+        .map(|_| ())
+        .map_err(|e| format!("cannot spawn health thread: {e}"))
+}
+
+/// Removes junk / .asd files (relative to the card root) under the User folder. Returns (removed, failures).
+#[tauri::command]
+pub fn delete_junk(user_dir: PathBuf, paths: Vec<String>) -> Result<(u32, Vec<String>), String> {
+    health::delete_junk(&user_dir, &paths)
+}

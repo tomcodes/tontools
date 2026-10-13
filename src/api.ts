@@ -6,6 +6,8 @@ import type {
   BackupScan,
   BackupSettings,
   GeneratedFiles,
+  HealthDone,
+  HealthProgress,
   Plan,
   PlanParams,
   Preset,
@@ -61,6 +63,13 @@ export const api = {
   duplicateProject: (dir: string, newName: string) => invoke<string>("duplicate_project", { dir, newName }),
   renameProject: (dir: string, newName: string) => invoke<string>("rename_project", { dir, newName }),
   activeProject: (userDir: string) => invoke<string | null>("active_project", { userDir }),
+
+  startCardCheck: (userDir: string) => invoke<void>("start_card_check", { userDir }),
+  onHealthProgress: (cb: (p: HealthProgress) => void): Promise<UnlistenFn> =>
+    listen<HealthProgress>("health-progress", (e) => cb(e.payload)),
+  onHealthDone: (cb: (d: HealthDone) => void): Promise<UnlistenFn> =>
+    listen<HealthDone>("health-done", (e) => cb(e.payload)),
+  deleteJunk: (userDir: string, paths: string[]) => invoke<[number, string[]]>("delete_junk", { userDir, paths }),
 };
 
 import type { ElMulti, LoadedElMulti } from "./types";

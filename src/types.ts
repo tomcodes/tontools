@@ -272,3 +272,61 @@ export interface ProjectInfo {
   sequences: number;
   songs: number;
 }
+
+// ---- Card health check (src-tauri/src/health.rs) ----
+
+export type IssueKind =
+  | "missing_project_sample"
+  | "missing_mapping_source"
+  | "missing_elmulti_sample"
+  | "unreadable_elmulti"
+  | "unreadable_project"
+  | "unflushed_project_log"
+  | "unreadable_wav"
+  | "not48k"
+  | "junk_file"
+  | "asd_file";
+
+export type Severity = "error" | "warning" | "info";
+
+export interface Issue {
+  kind: IssueKind;
+  severity: Severity;
+  /** Relative to the card root. */
+  path: string;
+  detail: string;
+  size: number;
+}
+
+export interface UnusedFile {
+  rel: string;
+  size: number;
+}
+
+export interface KindCount {
+  kind: IssueKind;
+  severity: Severity;
+  count: number;
+  bytes: number;
+}
+
+export interface HealthProgress {
+  phase: string;
+  done: number;
+  total: number;
+}
+
+export type HealthDone = ({ kind: "finished" } & HealthReport) | { kind: "failed"; message: string };
+
+export interface HealthReport {
+  user_dir: string;
+  projects: number;
+  elmultis: number;
+  audio_files: number;
+  issues: Issue[];
+  by_kind: KindCount[];
+  unused: UnusedFile[];
+  unused_bytes: number;
+  errors: number;
+  warnings: number;
+}

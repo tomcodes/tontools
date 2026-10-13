@@ -102,6 +102,17 @@ disclaimer). External links go through `tauri-plugin-opener` (`opener:default` c
    name, so **renaming the active project is refused**; duplicating it is fine. Verified on
    firmware writing `ProjectV15`; another tag only warns.
 
+7. **Card Health Check** — one read-only pass over a card's `User` folder (`health.rs`; `start_card_check` runs it in
+   a thread and emits `health-progress` { phase, done, total } then `health-done`): reads every
+   project (`project::inspect`), every `.elmulti` (`elmulti::read`) and every WAV header (`wav::peek_format`, a
+   tolerant RIFF walk because hound chokes on odd-sized chunks), and reports `Issue { kind, severity, path, detail,
+   size }` grouped in `by_kind`. Kinds: `missing_project_sample`, `missing_mapping_source`, `missing_elmulti_sample`,
+   `unreadable_elmulti`, `unreadable_project`, `unflushed_project_log`, `unreadable_wav` (errors / warnings), `not48k`,
+   `junk_file`, `asd_file` (info). `unused` = audio files under `User/` referenced by no project sample table and no
+   `.elmulti` slot (paths compared case-insensitively, exFAT), largest first; the UI stresses that "unused" means
+   "never loaded", not "junk". The one write, `delete_junk(user_dir, paths)`, removes only files that still
+   qualify as junk / `.asd` and sit under `User/`, after a native confirmation.
+
 ## Conventions
 
 - Note names: 60 = C4, sharps written `#` (`C#4`), used as-is in file names.
@@ -164,14 +175,15 @@ src-tauri/src/
   storage.rs     storage report (size tree, categories, largest files)
   sst.rs         read-only RocksDB SST reader (snap)
   project.rs     Tonverk project decoding (samples, multi-samples)
+  health.rs      card health check + unused audio + junk deletion
   loop_finder.rs stub
   notes.rs       note names
 src/
   api.ts         invoke/listen wrappers
   types.ts       TS mirrors
-  stores/        generate.ts, slice.ts, edit.ts, backup.ts, storage.ts, project.ts (Pinia)
+  stores/        generate.ts, slice.ts, edit.ts, backup.ts, storage.ts, project.ts, health.ts (Pinia)
   tools.ts       tool registry (Home cards + tabs)
-  views/         HomeView, GenerateView, SliceView, EditView, BackupView, StorageView, ProjectView
+  views/         HomeView, GenerateView, SliceView, EditView, BackupView, StorageView, ProjectView, HealthView
   components/    DropZone, SlotGrid, VelocityBar, SampleEditor, AboutDialog, Treemap
 ```
 
@@ -184,6 +196,7 @@ src/
 - backup: mirror then skip unchanged, extras kept unless `delete_extras`, cancel between files, refuse nested folders, only a card's `User` folder as source
 - storage: categories by extension / `Projects/`, size tree with descending children, totals and largest files, junk skipped
 - project: synthetic SST written by the test helper `project::tests::write_sst`; samples and mappings decoded, deleted key dropped, missing file flagged, warning on unflushed log, refusal of non-project folders, duplicate next to the original, rename refused for the active project read from a synthetic `.system/active_project`
+- health: synthetic card with every issue kind, unused list order, junk deletion limited to junk under `User/`, odd-chunk WAV header
 
 ## Windows builds
 

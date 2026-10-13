@@ -21,7 +21,7 @@ export type ToolId =
   | "project_manager"
   | "project_inspector"
   | "rename_fix"
-  | "asd_cleaner";
+  | "card_health";
 
 export type ToolStatus = "available" | "planned";
 
@@ -164,11 +164,11 @@ export const TOOLS: Tool[] = [
     status: "planned",
   },
   {
-    id: "asd_cleaner",
-    title: "Clean .asd Files",
-    description: "Find and delete the .asd analysis files Ableton Live leaves next to samples on the SD card or in a folder.",
+    id: "card_health",
+    title: "Card Health Check",
+    description: "One pass over the User SD card: samples missing from projects and multi-samples, broken files, leftover junk, and the audio files nothing references.",
     group: "Utilities",
-    status: "planned",
+    status: "available",
   },
   {
     id: "project_manager",

@@ -109,3 +109,49 @@ pub fn write_24bit(path: &Path, sample_rate: u32, channels: u16, samples: &[f32]
     }
     w.finalize().map_err(|e| format!("cannot finalize {}: {e}", path.display()))
 }
+
+/// Format read from the RIFF header alone, without hound. Hound (3.x) fails on files whose
+/// chunks have an odd size without the pad byte being accounted for (seen on `inst` chunks of
+/// commercial libraries), so the health check uses this lighter, more tolerant walk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WavFormat {
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub bits_per_sample: u16,
+}
+
+pub fn peek_format(path: &Path) -> Result<WavFormat, String> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).map_err(|e| format!("cannot open: {e}"))?;
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut n = 0;
+    while n < buf.len() {
+        match f.read(&mut buf[n..]) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(e) => return Err(format!("cannot read: {e}")),
+        }
+    }
+    let b = &buf[..n];
+    if b.len() < 12 || &b[0..4] != b"RIFF" && &b[0..4] != b"RF64" || &b[8..12] != b"WAVE" {
+        return Err("not a RIFF/WAVE file".into());
+    }
+    let mut pos = 12;
+    while pos + 8 <= b.len() {
+        let id = &b[pos..pos + 4];
+        let size = u32::from_le_bytes(b[pos + 4..pos + 8].try_into().unwrap()) as usize;
+        if id == b"fmt " {
+            if pos + 8 + 16 > b.len() {
+                return Err("truncated fmt chunk".into());
+            }
+            let c = &b[pos + 8..];
+            return Ok(WavFormat {
+                channels: u16::from_le_bytes([c[2], c[3]]),
+                sample_rate: u32::from_le_bytes([c[4], c[5], c[6], c[7]]),
+                bits_per_sample: u16::from_le_bytes([c[14], c[15]]),
+            });
+        }
+        pos += 8 + size + (size & 1);
+    }
+    Err("no fmt chunk in the first 64 kB".into())
+}
