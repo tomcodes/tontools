@@ -106,3 +106,36 @@ pub fn save_elmulti(path: PathBuf, multi: ElMulti) -> Result<(), String> {
 pub fn sample_info(path: PathBuf) -> Result<WavInfo, String> {
     wav::inspect(&path)
 }
+
+use tauri::Manager;
+
+use crate::presets::{self, Preset};
+
+fn config_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path().app_config_dir().map_err(|e| format!("no app config dir: {e}"))
+}
+
+#[tauri::command]
+pub fn list_presets(app: AppHandle) -> Result<Vec<Preset>, String> {
+    presets::list(&config_dir(&app)?)
+}
+
+#[tauri::command]
+pub fn save_preset(app: AppHandle, name: String, params: PlanParams) -> Result<Vec<Preset>, String> {
+    presets::save(&config_dir(&app)?, &name, params)
+}
+
+#[tauri::command]
+pub fn delete_preset(app: AppHandle, name: String) -> Result<Vec<Preset>, String> {
+    presets::delete(&config_dir(&app)?, &name)
+}
+
+#[tauri::command]
+pub fn save_last_params(app: AppHandle, params: PlanParams) -> Result<(), String> {
+    presets::save_last_params(&config_dir(&app)?, &params)
+}
+
+#[tauri::command]
+pub fn load_last_params(app: AppHandle) -> Result<Option<PlanParams>, String> {
+    Ok(presets::load_last_params(&config_dir(&app)?))
+}

@@ -17,6 +17,13 @@ export interface PlanParams {
   bpm: number;
 }
 
+export interface Preset {
+  name: string;
+  params: PlanParams;
+  /** Compiled-in preset: cannot be overwritten or deleted. */
+  builtin: boolean;
+}
+
 export interface Slot {
   index: number;
   pitch: number;

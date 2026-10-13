@@ -18,6 +18,33 @@ async function pickDirAndGenerate() {
     <div class="row">
       <div class="col" style="width: 360px">
         <div class="panel col">
+          <h3>Presets</h3>
+          <div class="field">
+            <label>Preset</label>
+            <select :value="store.selectedPreset" @change="store.applyPreset(($event.target as HTMLSelectElement).value)" style="width: 220px">
+              <option value="" disabled>Custom</option>
+              <optgroup label="Built-in">
+                <option v-for="p in store.presets.filter((p) => p.builtin)" :key="p.name" :value="p.name">{{ p.name }}</option>
+              </optgroup>
+              <optgroup label="Mine" v-if="store.presets.some((p) => !p.builtin)">
+                <option v-for="p in store.presets.filter((p) => !p.builtin)" :key="p.name" :value="p.name">{{ p.name }}</option>
+              </optgroup>
+            </select>
+          </div>
+          <div class="field">
+            <label>Save as</label>
+            <span>
+              <input type="text" v-model="store.presetName" placeholder="Preset name" style="width: 150px" @keydown.enter="store.savePreset()" />
+              <button :disabled="!store.presetName.trim()" @click="store.savePreset()" style="margin-left: 6px">Save</button>
+            </span>
+          </div>
+          <div class="actions" style="margin-top: 0" v-if="store.selectedPreset && !store.selectedIsBuiltin">
+            <button @click="store.deletePreset(store.selectedPreset)">Delete “{{ store.selectedPreset }}”</button>
+          </div>
+          <div class="msg err" v-if="store.presetError">{{ store.presetError }}</div>
+        </div>
+
+        <div class="panel col">
           <h3>Key Range</h3>
           <div class="field">
             <label>Low Key (MIDI)</label>

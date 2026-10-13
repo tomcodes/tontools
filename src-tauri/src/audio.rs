@@ -26,7 +26,7 @@ impl Player {
             .name("audio".into())
             .spawn(move || {
                 let Ok((_stream, handle)) = OutputStream::try_default() else {
-                    eprintln!("tonverk-kit: no audio output device, playback disabled");
+                    eprintln!("tontools: no audio output device, playback disabled");
                     for _ in rx {}
                     return;
                 };
@@ -43,7 +43,7 @@ impl Player {
                                     sink = Some(s);
                                 }
                             }
-                            Err(e) => eprintln!("tonverk-kit: {e}"),
+                            Err(e) => eprintln!("tontools: {e}"),
                         }
                     }
                 }

@@ -6,6 +6,7 @@ pub mod loop_finder;
 pub mod midi;
 pub mod notes;
 pub mod plan;
+pub mod presets;
 pub mod slice;
 pub mod wav;
 
@@ -26,6 +27,11 @@ pub fn run() {
             commands::load_elmulti,
             commands::save_elmulti,
             commands::sample_info,
+            commands::list_presets,
+            commands::save_preset,
+            commands::delete_preset,
+            commands::save_last_params,
+            commands::load_last_params,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

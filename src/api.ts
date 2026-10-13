@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { GeneratedFiles, Plan, PlanParams, SliceDone, SlotResult, WavInfo } from "./types";
+import type { GeneratedFiles, Plan, PlanParams, Preset, SliceDone, SlotResult, WavInfo } from "./types";
 
 export const api = {
   defaultParams: () => invoke<PlanParams>("default_params"),
@@ -8,6 +8,12 @@ export const api = {
   generateFiles: (params: PlanParams, dir: string, baseName: string) =>
     invoke<GeneratedFiles>("generate_files", { params, dir, baseName }),
   loadPlan: (path: string) => invoke<Plan>("load_plan", { path }),
+
+  listPresets: () => invoke<Preset[]>("list_presets"),
+  savePreset: (name: string, params: PlanParams) => invoke<Preset[]>("save_preset", { name, params }),
+  deletePreset: (name: string) => invoke<Preset[]>("delete_preset", { name }),
+  saveLastParams: (params: PlanParams) => invoke<void>("save_last_params", { params }),
+  loadLastParams: () => invoke<PlanParams | null>("load_last_params"),
 
   inspectWav: (path: string) => invoke<WavInfo>("inspect_wav", { path }),
   startSlice: (plan: Plan, wavPath: string, parentDir: string, name: string) =>

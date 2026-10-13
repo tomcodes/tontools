@@ -44,7 +44,7 @@ pub fn plan_to_midi_bytes(plan: &Plan) -> Vec<u8> {
     events.push(AbsEvent {
         tick: 0,
         order: 0,
-        kind: TrackEventKind::Meta(MetaMessage::TrackName(b"tonverk-kit")),
+        kind: TrackEventKind::Meta(MetaMessage::TrackName(b"Tontools")),
     });
 
     let mut last_pitch: Option<u8> = None;

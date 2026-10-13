@@ -1,11 +1,11 @@
 [package]
-name = "tonverk-kit"
+name = "tontools"
 version = "0.1.0"
 edition = "2021"
 description = "Multisample instrument builder for the Elektron Tonverk"
 
 [lib]
-name = "tonverk_kit_lib"
+name = "tontools_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

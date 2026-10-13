@@ -70,7 +70,7 @@ button:disabled { opacity: .45; cursor: default; }
   color: var(--fg-dim);
 }
 .tabs button.active { color: var(--fg); border-bottom-color: var(--accent); }
-.tabs .brand { margin-right: auto; align-self: center; font-weight: 600; letter-spacing: .04em; }
+.tabs .brand { margin-right: auto; align-self: center; font-weight: 600; letter-spacing: .04em; color: var(--fg); }
 
 .screen { flex: 1; overflow: auto; padding: 20px 24px; }
 
@@ -102,3 +102,20 @@ button:disabled { opacity: .45; cursor: default; }
 
 .mono { font-variant-numeric: tabular-nums; }
 .dim { color: var(--fg-dim); }
+
+/* Home */
+.home { display: flex; flex-direction: column; gap: 28px; max-width: 980px; }
+.home-intro h2 { margin: 0 0 4px; font-size: 22px; letter-spacing: .04em; }
+.home-group h3 { margin: 0 0 10px; color: var(--fg-dim); font-size: 12px; text-transform: uppercase; letter-spacing: .08em; }
+.tool-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
+.tool-card {
+  display: flex; flex-direction: column; gap: 8px; text-align: left;
+  padding: 14px 16px; border-radius: 8px;
+  background: var(--bg-2); border: 1px solid var(--line);
+}
+.tool-card:hover:not(:disabled) { border-color: var(--accent); background: var(--bg-3); }
+.tool-card.planned { opacity: .55; cursor: default; }
+.tool-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.tool-title { font-weight: 600; font-size: 15px; }
+.tool-badge { font-size: 11px; color: var(--warn); border: 1px solid var(--warn); border-radius: 999px; padding: 1px 8px; }
+.tool-desc { color: var(--fg-dim); font-size: 13px; line-height: 1.4; }

@@ -40,7 +40,7 @@ mod tests {
 
     #[test]
     fn plan_json_round_trips() {
-        let dir = std::env::temp_dir().join(format!("tonverk-kit-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("tontools-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let files = generate(&PlanParams::default(), &dir, "test").unwrap();
         let back = read_plan_json(&files.plan_path).unwrap();

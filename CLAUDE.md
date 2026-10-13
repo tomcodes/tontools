@@ -1,4 +1,4 @@
-# tonverk-kit
+# Tontools
 
 Desktop app (Rust + Tauri 2 + Vue 3 / TypeScript / Vite / Pinia) that builds multi-sample
 instruments for the Elektron Tonverk from a VST rendered in Ableton Live.
@@ -11,12 +11,18 @@ loop end / loop crossfade / keep looping on release, trim start / trim end.
 ## Commands
 
 ```
-npm install            # once
-npm run tauri dev      # dev app (Vite on :1420)
-npm run typecheck      # vue-tsc
+pnpm install        # once (pnpm only, never npm)
+pnpm tauri dev      # dev app (Vite on :1420)
+pnpm typecheck      # vue-tsc
 cd src-tauri && cargo test
-npm run tauri build    # native binary + packages in src-tauri/target/release/bundle/
+pnpm tauri build    # native binary + packages in src-tauri/target/release/bundle/
 ```
+
+## Home and the tool registry
+
+The app opens on a **Home** screen listing every tool as a card, grouped, with `planned` ones greyed out
+("Coming soon"). Both Home and the tab bar are built from `src/tools.ts` (`TOOLS`): to add a feature, add an
+entry there and a view branch in `App.vue`. The brand in the tab bar goes back to Home.
 
 ## The three screens
 
@@ -34,6 +40,9 @@ npm run tauri build    # native binary + packages in src-tauri/target/release/bu
    render ends before the last note-off, and warns when it ends before the last release. The user should
    set the export selection to at least `total_secs` to keep the last tail intact.
    Size estimate: stereo 48 kHz 24-bit, GB = 1e9 bytes.
+   Presets: six built-in detail levels XLite → XHigh (compiled in `presets.rs`, read-only; Medium = defaults) + user presets in `<app config dir>/presets.json`
+   (`{ presets: [{ name, params }] }`). The last params used are saved to `last_params.json` in the same
+   folder (debounced) and restored at startup. Saving under a built-in name is refused.
 2. **Slice** — drop the rendered WAV (one track exported from the start to the end of the MIDI clip,
    **48 kHz required**, anything else is refused with a message) + a plan.json + a multi-sample name.
    Per slot: window `[start − 0.05, start + note + release + 0.3]` (bounded by the next slot's start),
@@ -97,6 +106,7 @@ src-tauri/src/
   lib.rs         command registration + managed state (audio Player)
   commands.rs    Tauri commands (typed payloads)
   plan.rs        PlanParams / Plan / Slot, build_plan
+  presets.rs     built-in + user plan presets, last params
   midi.rs        plan → SMF (midly)
   generate.rs    writes .mid + plan.json
   wav.rs         WAV read/write (hound), 48 kHz check
@@ -109,7 +119,8 @@ src/
   api.ts         invoke/listen wrappers
   types.ts       TS mirrors
   stores/        generate.ts, slice.ts, edit.ts (Pinia)
-  views/         GenerateView, SliceView, EditView
+  tools.ts       tool registry (Home cards + tabs)
+  views/         HomeView, GenerateView, SliceView, EditView
   components/    DropZone, SlotGrid, VelocityBar, SampleEditor
 ```
 
@@ -124,4 +135,4 @@ src/
 
 No Windows build locally: `.github/workflows/build.yml` runs tests on Ubuntu, then builds the Windows
 installers (`.exe` NSIS, `.msi`) on `windows-latest` via `tauri-apps/tauri-action`. Every push to `main`
-uploads them as the `tonverk-kit-windows` artifact; a `v*` tag also attaches them to a draft GitHub release.
+uploads them as the `tontools-windows` artifact; a `v*` tag also attaches them to a draft GitHub release.
