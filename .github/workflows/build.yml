@@ -44,11 +44,17 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      # tauri-action and the Tauri CLI spawn `pnpm` from Node without a shell; on Windows the
+      # pnpm/action-setup shims are not found that way. Corepack installs pnpm shims next to
+      # node.exe, which every process can resolve.
+      - name: Expose pnpm to the Tauri CLI
+        run: corepack enable
       - name: Build Windows installers
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
+          tauriScript: pnpm tauri
           # On a v* tag, also create a GitHub release with the installers attached.
           tagName: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
           releaseName: ${{ startsWith(github.ref, 'refs/tags/v') && format('Tontools {0}', github.ref_name) || '' }}
