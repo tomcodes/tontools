@@ -6,7 +6,7 @@ import { formatDuration, noteName } from "../format";
 
 const store = usePreviewStore();
 onMounted(store.init);
-onUnmounted(store.stop);
+onUnmounted(store.pause);
 
 async function pickFolder() {
   const dir = await open({ directory: true, title: "Folder holding .elmulti files" });
@@ -64,6 +64,38 @@ const roll = computed(() => {
     count: seq.events.length,
   };
 });
+/** Playhead on the piano roll, in percent of the width: the audio position converted to beats at
+ *  the render's BPM (the roll is drawn at the current BPM field, which matches the last render
+ *  unless it was edited since). */
+const playhead = computed(() => {
+  const r = roll.value;
+  const pos = store.position;
+  if (!r || pos === null || !store.result) return null;
+  const beat = (pos * store.bpm) / 60;
+  return { x: Math.min(100, (beat / r.end) * 100), secs: pos };
+});
+
+/** Click (or drag) on the roll moves the playhead there. */
+let scrubbing = false;
+function seekAt(e: PointerEvent) {
+  const r = roll.value;
+  if (!r || !store.result) return;
+  const box = (e.currentTarget as SVGElement).getBoundingClientRect();
+  const frac = Math.max(0, Math.min(1, (e.clientX - box.left) / box.width));
+  void store.seek(frac * r.secs);
+}
+function onPointerDown(e: PointerEvent) {
+  if (!store.result) return;
+  scrubbing = true;
+  (e.currentTarget as SVGElement).setPointerCapture(e.pointerId);
+  seekAt(e);
+}
+function onPointerMove(e: PointerEvent) {
+  if (scrubbing) seekAt(e);
+}
+function onPointerUp() {
+  scrubbing = false;
+}
 </script>
 
 <template>
@@ -125,11 +157,27 @@ const roll = computed(() => {
             Notes · {{ roll.count }} · {{ formatDuration(roll.secs) }} at {{ store.bpm }} BPM
             <template v-if="store.sequence"> · multi-sample covers {{ noteName(store.sequence.low) }} – {{ noteName(store.sequence.high) }}</template>
           </h3>
-          <svg class="roll" :viewBox="`0 0 ${roll.width} ${roll.height}`" preserveAspectRatio="none">
+          <svg
+            class="roll"
+            :class="{ seekable: store.result }"
+            :viewBox="`0 0 ${roll.width} ${roll.height}`"
+            preserveAspectRatio="none"
+            @pointerdown="onPointerDown"
+            @pointermove="onPointerMove"
+            @pointerup="onPointerUp"
+            @pointercancel="onPointerUp"
+          >
             <rect v-for="(n, i) in roll.notes" :key="i" :x="n.x" :y="n.y" :width="n.w" :height="roll.rowH" :fill="n.color" rx="0.2">
               <title>{{ n.title }}</title>
             </rect>
+            <template v-if="playhead">
+              <rect class="played" x="0" y="0" :width="playhead.x" :height="roll.height" />
+              <line class="playhead" :x1="playhead.x" :x2="playhead.x" y1="0" :y2="roll.height" vector-effect="non-scaling-stroke" />
+            </template>
           </svg>
+          <div class="progress" :title="playhead ? formatDuration(playhead.secs) : store.result ? 'click the notes above to move the playhead' : 'not playing'">
+            <div class="bar" :style="{ width: (playhead?.x ?? 0) + '%', transition: 'none' }"></div>
+          </div>
           <div class="dim mono roll-foot">
             <span>{{ noteName(roll.lo) }} – {{ noteName(roll.hi) }}</span>
             <span class="legend">
@@ -137,7 +185,8 @@ const roll = computed(() => {
               <span v-for="v in legend" :key="v" class="swatch" :style="{ background: velocityColor(v) }" :title="`velocity ${v}`"></span>
               <span>8 → 127</span>
             </span>
-            <span>{{ roll.end.toFixed(0) }} beats</span>
+            <span v-if="playhead">{{ formatDuration(playhead.secs) }} / {{ formatDuration(roll.secs) }}</span>
+            <span v-else>{{ roll.end.toFixed(0) }} beats</span>
           </div>
         </div>
 
@@ -196,6 +245,9 @@ const roll = computed(() => {
 .field { display: flex; gap: 6px; align-items: center; }
 .stat.bad .value { color: var(--bad); }
 .roll { width: 100%; height: 180px; background: var(--bg-3); border-radius: 4px; }
+.roll.seekable { cursor: col-resize; }
+.roll .played { fill: var(--fg); opacity: 0.06; }
+.roll .playhead { stroke: var(--fg); stroke-width: 1.5px; opacity: 0.9; }
 .roll-foot { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .legend { display: inline-flex; align-items: center; gap: 4px; }
 .swatch { display: inline-block; width: 14px; height: 10px; border-radius: 2px; }

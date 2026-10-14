@@ -94,6 +94,34 @@ export const usePreviewStore = defineStore("preview", () => {
 
   /** True between a render/play and Stop, so a switch of multi-sample or sequence follows the playback. */
   const playing = ref(false);
+  /** Playback position in seconds inside the last render, polled while playing; null when silent. */
+  const position = ref<number | null>(null);
+  let poll: ReturnType<typeof setInterval> | null = null;
+
+  function startPolling() {
+    if (poll) return;
+    poll = setInterval(async () => {
+      try {
+        const p = await api.playbackPosition();
+        position.value = p;
+        // The playback ran out (not looped): stop following it. A render or a seek in flight has
+        // no position yet, so those are left alone.
+        if (p === null && !rendering.value && !seeking) {
+          playing.value = false;
+          stopPolling();
+        }
+      } catch {
+        position.value = null;
+      }
+    }, 100);
+  }
+
+  function stopPolling() {
+    if (poll) clearInterval(poll);
+    poll = null;
+    position.value = null;
+  }
+  watch(playing, (p) => (p ? startPolling() : stopPolling()));
 
   /** Selecting while playing re-renders (or fetches from cache) and resumes at the same position. */
   async function select(path: string) {
@@ -132,9 +160,31 @@ export const usePreviewStore = defineStore("preview", () => {
     }
   }
 
+  let seeking = false;
+
+  /** Moves the playhead: restarts the last render at `secs`, starting playback if needed. */
+  async function seek(secs: number) {
+    if (!result.value) return;
+    seeking = true;
+    try {
+      await api.seekPreview(looped.value, secs);
+      position.value = secs;
+      playing.value = true;
+    } catch (e) {
+      error.value = String(e);
+    } finally {
+      seeking = false;
+    }
+  }
+
   function stop() {
     playing.value = false;
     api.stopPlayback();
+  }
+
+  /** Stops polling without stopping the sound (the view unmounts, the audio keeps going). */
+  function pause() {
+    stopPolling();
   }
 
   async function exportWav(path: string) {
@@ -145,5 +195,5 @@ export const usePreviewStore = defineStore("preview", () => {
     }
   }
 
-  return { cards, folder, multis, templates, selected, template, bpm, releaseSecs, looped, result, rendering, playing, error, filter, progress, percent, sequence, visibleMultis, selectedEntry, missingSlots, init, setFolder, openFile, select, setTemplate, play, replay, stop, exportWav };
+  return { cards, folder, multis, templates, selected, template, bpm, releaseSecs, looped, result, rendering, playing, position, error, filter, progress, percent, sequence, visibleMultis, selectedEntry, missingSlots, init, setFolder, openFile, select, setTemplate, play, replay, seek, stop, pause, exportWav };
 });

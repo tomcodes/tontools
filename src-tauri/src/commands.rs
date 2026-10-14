@@ -75,6 +75,12 @@ pub fn play_sample(player: State<'_, Player>, path: PathBuf) {
     player.play(&path);
 }
 
+/// Position in seconds inside the buffer being played, `None` when nothing plays.
+#[tauri::command]
+pub fn playback_position(player: State<'_, Player>) -> Option<f64> {
+    player.position()
+}
+
 #[tauri::command]
 pub fn stop_playback(player: State<'_, Player>) {
     player.stop();
@@ -459,6 +465,16 @@ pub fn replay_preview(state: State<'_, PreviewState>, player: State<'_, Player>,
     let inner = state.inner.lock().unwrap();
     let r = inner.last.as_ref().ok_or("nothing rendered yet")?;
     player.play_buffer(r.info.channels, r.info.sample_rate, r.samples.clone(), looped, 0.0);
+    Ok(())
+}
+
+/// Restarts the last render from `secs` (clamped to its length): the playhead is moved.
+#[tauri::command]
+pub fn seek_preview(state: State<'_, PreviewState>, player: State<'_, Player>, looped: bool, secs: f64) -> Result<(), String> {
+    let inner = state.inner.lock().unwrap();
+    let r = inner.last.as_ref().ok_or("nothing rendered yet")?;
+    let secs = secs.max(0.0).min(r.info.duration_secs);
+    player.seek_buffer(r.info.channels, r.info.sample_rate, r.samples.clone(), looped, secs);
     Ok(())
 }
 

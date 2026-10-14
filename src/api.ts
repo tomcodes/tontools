@@ -47,6 +47,7 @@ export const api = {
 
   playSample: (path: string) => invoke<void>("play_sample", { path }),
   stopPlayback: () => invoke<void>("stop_playback"),
+  playbackPosition: () => invoke<number | null>("playback_position"),
 
   detectSdCards: () => invoke<SdCard[]>("detect_sd_cards"),
   validateUserDir: (path: string) => invoke<void>("validate_user_dir", { path }),
@@ -86,6 +87,7 @@ export const api = {
   onPreviewDone: (cb: (d: PreviewDone) => void): Promise<UnlistenFn> =>
     listen<PreviewDone>("preview-done", (e) => cb(e.payload)),
   replayPreview: (looped: boolean) => invoke<void>("replay_preview", { looped }),
+  seekPreview: (looped: boolean, secs: number) => invoke<void>("seek_preview", { looped, secs }),
   exportPreview: (path: string) => invoke<void>("export_preview", { path }),
 };
 

@@ -9,10 +9,10 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use rodio::buffer::SamplesBuffer;
 use rodio::{OutputStream, OutputStreamHandle, Sink, Source};
 
 use crate::wav::WavFile;
@@ -22,13 +22,16 @@ enum Cmd {
     /// Interleaved samples rendered in memory: channels, sample rate, samples, repeat forever,
     /// start offset in seconds.
     PlayBuffer(u16, u32, Vec<f32>, bool, f64),
+    /// Move the playhead of the sound being played to the offset (seconds). The samples are the
+    /// fallback, started from there, when nothing plays any more.
+    Seek(u16, u32, Vec<f32>, bool, f64),
     Stop,
-    /// Replies with the playback position of the current buffer, `None` when nothing plays.
-    Position(Sender<Option<f64>>),
 }
 
 pub struct Player {
     tx: Mutex<Sender<Cmd>>,
+    /// Control of the sound currently playing, for `position()` without a round trip to the thread.
+    current: Arc<Mutex<Option<Arc<Control>>>>,
 }
 
 /// How often the thread checks whether the current sample has finished, to close the stream.
@@ -41,25 +44,162 @@ const SWITCH_IN: Duration = Duration::from_millis(150);
 const SWITCH_OUT: Duration = Duration::from_millis(900);
 /// Fade-out applied by Stop: long enough to be heard as a fade, not a cut.
 const STOP_FADE: Duration = Duration::from_millis(300);
+/// Moving the playhead inside the sound being played: a sample-accurate crossfade between the old
+/// and the new position inside the same source, long enough to hide the splice, short enough not
+/// to be heard as a fade.
+const SEEK_FADE: Duration = Duration::from_millis(12);
 /// Volume update period during fades.
 const FADE_STEP: Duration = Duration::from_millis(10);
+
+/// Shared handle on a `BufferSource`: the position it reports and the seeks it is asked for.
+struct Control {
+    rate: u32,
+    frames: u64,
+    looped: bool,
+    /// Frame being played (the new position during a seek crossfade).
+    pos: AtomicU64,
+    /// Frame to jump to, taken by the source on its next frame.
+    seek_to: Mutex<Option<u64>>,
+    finished: AtomicBool,
+}
+
+impl Control {
+    fn position(&self) -> Option<f64> {
+        if self.finished.load(Ordering::Relaxed) || self.frames == 0 {
+            None
+        } else {
+            Some(self.pos.load(Ordering::Relaxed) as f64 / self.rate as f64)
+        }
+    }
+
+    fn seek(&self, secs: f64) {
+        if self.frames == 0 {
+            return;
+        }
+        let frame = ((secs.max(0.0) * self.rate as f64) as u64).min(self.frames - 1);
+        *self.seek_to.lock().unwrap() = Some(frame);
+    }
+}
+
+/// A rodio source over an in-memory buffer that can jump to another position on request, hiding
+/// the splice behind a short crossfade computed per sample: the old position keeps playing and
+/// fades out while the new one fades in, inside one stream of samples. No sink is restarted, so
+/// scrubbing the playhead stays clean.
+struct BufferSource {
+    samples: Arc<Vec<f32>>,
+    channels: u16,
+    control: Arc<Control>,
+    /// Frame being played at the new position.
+    pos: u64,
+    /// Channel index inside the current frame.
+    ch: u16,
+    /// Crossfade in progress: old position, frames left, total frames.
+    fade: Option<(u64, u64, u64)>,
+    fade_frames: u64,
+}
+
+impl BufferSource {
+    fn new(samples: Vec<f32>, channels: u16, rate: u32, looped: bool, offset_secs: f64) -> (Self, Arc<Control>) {
+        let frames = (samples.len() / channels.max(1) as usize) as u64;
+        let offset = if frames > 0 { ((offset_secs.max(0.0) * rate as f64) as u64) % frames } else { 0 };
+        let control = Arc::new(Control { rate, frames, looped, pos: AtomicU64::new(offset), seek_to: Mutex::new(None), finished: AtomicBool::new(frames == 0) });
+        let fade_frames = (SEEK_FADE.as_secs_f64() * rate as f64) as u64;
+        let fade_in = (FADE.as_secs_f64() * rate as f64) as u64;
+        // Started mid-way: fade in from silence (the "old position" is silence here).
+        let fade = if offset > 0 { Some((u64::MAX, fade_in, fade_in)) } else { None };
+        (Self { samples: Arc::new(samples), channels, control: control.clone(), pos: offset, ch: 0, fade, fade_frames }, control)
+    }
+
+    fn sample_at(&self, frame: u64, ch: u16) -> f32 {
+        if frame == u64::MAX {
+            return 0.0;
+        }
+        self.samples.get((frame * self.channels as u64 + ch as u64) as usize).copied().unwrap_or(0.0)
+    }
+
+    /// Advances a frame index: wraps when looping, else returns `None` past the end.
+    fn advance(&self, frame: u64) -> Option<u64> {
+        if frame == u64::MAX {
+            return Some(frame);
+        }
+        let next = frame + 1;
+        if next < self.control.frames {
+            Some(next)
+        } else if self.control.looped {
+            Some(0)
+        } else {
+            None
+        }
+    }
+}
+
+impl Iterator for BufferSource {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        if self.control.finished.load(Ordering::Relaxed) {
+            return None;
+        }
+        if self.ch == 0 {
+            if let Some(target) = self.control.seek_to.lock().unwrap().take() {
+                if target != self.pos {
+                    // A seek during a seek: fade from the position being faded in, it is the loudest.
+                    self.fade = Some((self.pos, self.fade_frames, self.fade_frames));
+                    self.pos = target;
+                    self.control.pos.store(target, Ordering::Relaxed);
+                }
+            }
+        }
+        let new = self.sample_at(self.pos, self.ch);
+        let out = match self.fade {
+            Some((old, left, total)) if total > 0 => {
+                let g = left as f32 / total as f32;
+                self.sample_at(old, self.ch) * g + new * (1.0 - g)
+            }
+            _ => new,
+        };
+        self.ch += 1;
+        if self.ch >= self.channels {
+            self.ch = 0;
+            if let Some((old, left, total)) = self.fade {
+                self.fade = if left <= 1 { None } else { Some((self.advance(old).unwrap_or(u64::MAX), left - 1, total)) };
+            }
+            match self.advance(self.pos) {
+                Some(p) => {
+                    self.pos = p;
+                    self.control.pos.store(p, Ordering::Relaxed);
+                }
+                None => self.control.finished.store(true, Ordering::Relaxed),
+            }
+        }
+        Some(out)
+    }
+}
+
+impl Source for BufferSource {
+    fn current_frame_len(&self) -> Option<usize> {
+        None
+    }
+    fn channels(&self) -> u16 {
+        self.channels
+    }
+    fn sample_rate(&self) -> u32 {
+        self.control.rate
+    }
+    fn total_duration(&self) -> Option<Duration> {
+        None
+    }
+}
 
 /// One sound playing on the shared output stream.
 struct Playing {
     sink: Sink,
-    started: Instant,
-    /// Length of the buffer, to fold the position of a looped playback.
-    duration_secs: f64,
-    /// Where playback started inside the buffer.
-    offset_secs: f64,
+    control: Arc<Control>,
 }
 
 impl Playing {
-    /// Position inside the buffer. Wall clock based: rodio's own position restarts with every
-    /// queued source, which breaks on the loop boundary.
-    fn position_secs(&self) -> f64 {
-        let played = self.started.elapsed().as_secs_f64() + self.offset_secs;
-        if self.duration_secs > 0.0 { played % self.duration_secs } else { 0.0 }
+    fn done(&self) -> bool {
+        self.sink.empty() || self.control.finished.load(Ordering::Relaxed)
     }
 }
 
@@ -67,31 +207,9 @@ impl Playing {
 fn start(handle: &OutputStreamHandle, channels: u16, rate: u32, samples: Vec<f32>, looped: bool, offset_secs: f64, volume: f32) -> Result<Playing, String> {
     let sink = Sink::try_new(handle).map_err(|e| format!("cannot open audio sink: {e}"))?;
     sink.set_volume(volume);
-    let frames = samples.len() / channels as usize;
-    let duration_secs = frames as f64 / rate as f64;
-    let offset_secs = if duration_secs > 0.0 { offset_secs.max(0.0) % duration_secs } else { 0.0 };
-    let skip = ((offset_secs * rate as f64) as usize).min(frames) * channels as usize;
-    // The rest of the buffer from the offset, then (when looping) the whole buffer forever.
-    let mut tail = samples[skip..].to_vec();
-    if skip > 0 {
-        fade_in(&mut tail, channels, rate);
-    }
-    sink.append(SamplesBuffer::new(channels, rate, tail));
-    if looped {
-        sink.append(SamplesBuffer::new(channels, rate, samples).repeat_infinite());
-    }
-    Ok(Playing { sink, started: Instant::now(), duration_secs, offset_secs })
-}
-
-/// Linear fade-in over [`FADE`] on the first frames of an interleaved buffer.
-fn fade_in(samples: &mut [f32], channels: u16, rate: u32) {
-    let frames = ((FADE.as_secs_f64() * rate as f64) as usize).min(samples.len() / channels as usize);
-    for f in 0..frames {
-        let g = f as f32 / frames as f32;
-        for c in 0..channels as usize {
-            samples[f * channels as usize + c] *= g;
-        }
-    }
+    let (source, control) = BufferSource::new(samples, channels, rate, looped, offset_secs);
+    sink.append(source);
+    Ok(Playing { sink, control })
 }
 
 /// Ramps `new` up over `fade_in` and `old` down over `fade_out`, both playing meanwhile, then
@@ -120,6 +238,8 @@ fn crossfade(old: Option<Playing>, new: Option<&Playing>, fade_in: Duration, fad
 impl Player {
     pub fn spawn() -> Self {
         let (tx, rx) = mpsc::channel::<Cmd>();
+        let current_control: Arc<Mutex<Option<Arc<Control>>>> = Arc::new(Mutex::new(None));
+        let shared = current_control.clone();
         std::thread::Builder::new()
             .name("audio".into())
             .spawn(move || {
@@ -136,24 +256,25 @@ impl Player {
                         Some(p) => match rx.recv_timeout(IDLE_POLL) {
                             Ok(c) => Some(c),
                             Err(RecvTimeoutError::Timeout) => {
-                                if p.sink.empty() {
+                                if p.done() {
                                     current = None;
                                     stream = None;
+                                    *shared.lock().unwrap() = None;
                                 }
                                 None
                             }
                             Err(RecvTimeoutError::Disconnected) => return,
                         },
                     };
-                    let Some(cmd) = cmd else { continue };
+                    let Some(mut cmd) = cmd else { continue };
+                    // A burst of commands (scrubbing the playhead) collapses to the last one.
+                    while let Ok(next) = rx.try_recv() {
+                        cmd = next;
+                    }
                     let (channels, rate, samples, looped, offset) = match cmd {
-                        Cmd::Position(reply) => {
-                            let pos = current.as_ref().filter(|p| !p.sink.empty()).map(|p| p.position_secs());
-                            let _ = reply.send(pos);
-                            continue;
-                        }
                         Cmd::Stop => {
-                            crossfade(current.take().filter(|p| !p.sink.empty()), None, Duration::ZERO, STOP_FADE);
+                            *shared.lock().unwrap() = None;
+                            crossfade(current.take().filter(|p| !p.done()), None, Duration::ZERO, STOP_FADE);
                             continue;
                         }
                         Cmd::Play(path) => match load(&path) {
@@ -164,6 +285,14 @@ impl Player {
                             }
                         },
                         Cmd::PlayBuffer(ch, rate, samples, looped, offset) => (ch, rate, samples, looped, offset),
+                        Cmd::Seek(ch, rate, samples, looped, offset) => match &current {
+                            // Same sound still playing: jump inside it, no new sink.
+                            Some(p) if !p.done() && p.control.looped == looped && p.control.rate == rate => {
+                                p.control.seek(offset);
+                                continue;
+                            }
+                            _ => (ch, rate, samples, looped, offset),
+                        },
                     };
                     if stream.is_none() {
                         match OutputStream::try_default() {
@@ -175,10 +304,11 @@ impl Player {
                         }
                     }
                     let handle = &stream.as_ref().unwrap().1;
-                    let old = current.take().filter(|p| !p.sink.empty());
+                    let old = current.take().filter(|p| !p.done());
                     let volume = if old.is_some() { 0.0 } else { 1.0 };
                     match start(handle, channels, rate, samples, looped, offset, volume) {
                         Ok(p) => {
+                            *shared.lock().unwrap() = Some(p.control.clone());
                             if old.is_some() {
                                 crossfade(old, Some(&p), SWITCH_IN, SWITCH_OUT);
                             }
@@ -189,7 +319,7 @@ impl Player {
                 }
             })
             .expect("spawn audio thread");
-        Self { tx: Mutex::new(tx) }
+        Self { tx: Mutex::new(tx), current: current_control }
     }
 
     pub fn play(&self, path: &Path) {
@@ -201,11 +331,16 @@ impl Player {
         let _ = self.tx.lock().unwrap().send(Cmd::PlayBuffer(channels, sample_rate, samples, looped, offset_secs));
     }
 
-    /// Position in seconds inside the buffer being played, `None` when nothing plays.
+    /// Moves the playhead of the sound being played to `offset_secs` with a sample-accurate
+    /// crossfade; when nothing plays, starts `samples` from there instead.
+    pub fn seek_buffer(&self, channels: u16, sample_rate: u32, samples: Vec<f32>, looped: bool, offset_secs: f64) {
+        let _ = self.tx.lock().unwrap().send(Cmd::Seek(channels, sample_rate, samples, looped, offset_secs));
+    }
+
+    /// Position in seconds inside the buffer being played, `None` when nothing plays. Read from
+    /// the source itself, so it answers at once even while the audio thread crossfades.
     pub fn position(&self) -> Option<f64> {
-        let (reply_tx, reply_rx) = mpsc::channel();
-        self.tx.lock().unwrap().send(Cmd::Position(reply_tx)).ok()?;
-        reply_rx.recv_timeout(Duration::from_millis(500)).ok().flatten()
+        self.current.lock().unwrap().as_ref().and_then(|c| c.position())
     }
 
     pub fn stop(&self) {
@@ -223,17 +358,52 @@ fn load(path: &Path) -> Result<(u16, u32, Vec<f32>), String> {
 mod tests {
     use super::*;
 
+    fn ramp(frames: usize) -> Vec<f32> {
+        // Stereo, left = frame index, right = negative frame index, easy to read back.
+        (0..frames).flat_map(|f| [f as f32, -(f as f32)]).collect()
+    }
+
     #[test]
-    fn fade_in_ramps_the_first_40_ms_only() {
-        let mut buf = vec![1.0f32; 48_000 * 2]; // 1 s stereo
-        fade_in(&mut buf, 2, 48_000);
-        let frames = 1920; // 40 ms at 48 kHz
-        assert_eq!(buf[0], 0.0);
-        assert!(buf[(frames / 2) * 2] > 0.45 && buf[(frames / 2) * 2] < 0.55);
-        assert_eq!(buf[frames * 2], 1.0);
-        assert_eq!(buf[1], buf[0], "both channels ramp together");
-        let mut short = vec![1.0f32; 10];
-        fade_in(&mut short, 1, 48_000);
-        assert_eq!(short[9], 0.9, "buffers shorter than the fade ramp over their length");
+    fn plays_from_the_offset_with_a_fade_in_and_stops_at_the_end() {
+        let (mut src, control) = BufferSource::new(ramp(1000), 2, 48_000, false, 100.0 / 48_000.0);
+        assert_eq!(src.next(), Some(0.0), "starts silent at the offset");
+        let fade = (FADE.as_secs_f64() * 48_000.0) as usize; // 1920 frames > the 900 left
+        let _ = src.next();
+        let (l, r) = (src.next().unwrap(), src.next().unwrap());
+        assert!((l - 101.0 / fade as f32).abs() < 1e-3, "frame 101 at gain 1/{fade}: {l}");
+        assert_eq!(r, -l);
+        let rest: Vec<f32> = src.by_ref().collect();
+        assert_eq!(rest.len(), (1000 - 102) * 2);
+        assert!(control.finished.load(Ordering::Relaxed));
+        assert_eq!(control.position(), None);
+    }
+
+    #[test]
+    fn loops_and_reports_its_position() {
+        let (mut src, control) = BufferSource::new(ramp(10), 2, 10, true, 0.0);
+        let first: Vec<f32> = src.by_ref().take(24).collect();
+        assert_eq!(first[20], 0.0, "wrapped to frame 0 after 10 frames");
+        assert_eq!(first[22], 1.0);
+        assert_eq!(control.position(), Some(0.2));
+    }
+
+    #[test]
+    fn seek_crossfades_between_the_two_positions() {
+        let (mut src, control) = BufferSource::new(ramp(10_000), 2, 48_000, false, 0.0);
+        let _: Vec<f32> = src.by_ref().take(200).collect(); // at frame 100
+        control.seek(5000.0 / 48_000.0);
+        let fade = src.fade_frames as f32; // 576 frames at 12 ms
+        let l0 = src.next().unwrap();
+        assert!((l0 - 100.0).abs() < 1e-3, "first frame of the fade is still the old position: {l0}");
+        let _ = src.next();
+        let l1 = src.next().unwrap();
+        let g = (fade - 1.0) / fade;
+        assert!((l1 - (101.0 * g + 5001.0 * (1.0 - g))).abs() < 1e-2, "{l1}");
+        assert_eq!(control.position(), Some(5001.0 / 48_000.0));
+        // Finish the frame, then 576 more frames: 578 frames after the seek the fade is over.
+        let _: Vec<f32> = src.by_ref().take((fade as usize) * 2 + 1).collect();
+        let l = src.next().unwrap();
+        assert!((l - (5000.0 + fade + 2.0)).abs() < 1e-3, "after the fade only the new position plays: {l}");
+        assert!(src.fade.is_none());
     }
 }
