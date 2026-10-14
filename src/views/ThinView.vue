@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Feather, FolderOpen } from "lucide-vue-next";
 import { computed, onMounted } from "vue";
 import { open } from "@tauri-apps/plugin-dialog";
 import DropZone from "../components/DropZone.vue";
@@ -86,12 +87,13 @@ function cellTitle(zi: number, li: number) {
           </div>
           <div class="field">
             <label>Folder</label>
-            <button @click="pickParent">Choose…</button>
+            <button @click="pickParent"><FolderOpen class="icon" />Choose…</button>
           </div>
           <div class="dim mono ellipsis" v-if="store.parent" :title="store.parent">{{ store.parent }}</div>
           <div class="dim">A new folder <span class="mono">{{ store.name.trim().replace(/\s+/g, "_") || "…" }}</span> is created there with the kept samples copied. The source is never modified.</div>
           <div class="actions">
             <button class="primary" :disabled="!store.plan || !store.parent || !store.name.trim() || store.running" @click="store.start">
+              <Feather class="icon" />
               {{ store.running ? "Writing…" : "Write lighter multi-sample" }}
             </button>
           </div>

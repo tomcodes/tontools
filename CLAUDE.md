@@ -154,6 +154,10 @@ disclaimer). External links go through `tauri-plugin-opener` (`opener:default` c
   App enums are `snake_case` (`linear`, `tight_high`, `ok`…); `.elmulti` keys are `kebab-case`.
 - Sample paths inside the `.elmulti` are relative to its folder (bare file name).
 - UI: dark, one font (system stack), no UI framework. Global CSS in `src/style.css`.
+- Icons: Lucide (`lucide-vue-next`), imported by name where used. Every tool has an `icon` component in
+  `src/tools.ts` (Home card + top bar). In a button, an icon goes first with `class="icon"` (sized in
+  `style.css`; buttons are `inline-flex`); the pickers that list cards or projects carry
+  `style="text-align: left"`, which keeps their label left-aligned.
 
 ## `.elmulti` format (TOML, exact)
 

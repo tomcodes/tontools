@@ -3,6 +3,7 @@ import { onMounted, onUnmounted, ref } from "vue";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
 import type { UnlistenFn } from "@tauri-apps/api/event";
+import { Upload } from "lucide-vue-next";
 
 const props = defineProps<{
   label: string;
@@ -40,6 +41,7 @@ async function browse() {
 
 <template>
   <div class="drop" :class="{ hover }" @click="browse">
+    <Upload class="drop-icon" />
     <div class="drop-label">{{ label }}</div>
     <div class="dim" v-if="hint">{{ hint }}</div>
     <div class="dim">Drop a file here or click to browse</div>
@@ -57,4 +59,6 @@ async function browse() {
 }
 .drop:hover, .drop.hover { border-color: var(--accent); background: var(--bg-3); }
 .drop-label { font-weight: 600; margin-bottom: 4px; }
+.drop-icon { width: 22px; height: 22px; color: var(--fg-dim); margin-bottom: 6px; }
+.drop:hover .drop-icon, .drop.hover .drop-icon { color: var(--accent); }
 </style>

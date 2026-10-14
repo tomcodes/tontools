@@ -12,6 +12,7 @@ import PreviewView from "./views/PreviewView.vue";
 import ThinView from "./views/ThinView.vue";
 import AboutDialog from "./components/AboutDialog.vue";
 import { TOOLS, type ToolId } from "./tools";
+import { Info, Wrench } from "lucide-vue-next";
 
 type Screen = "home" | ToolId;
 const screen = ref<Screen>("home");
@@ -22,14 +23,14 @@ const about = ref(false);
 <template>
   <div class="layout">
     <nav class="tabs">
-      <button class="brand" @click="screen = 'home'">Tontools</button>
+      <button class="brand" @click="screen = 'home'"><Wrench class="icon" />Tontools</button>
       <template v-if="current">
         <span class="crumb-sep">/</span>
         <span class="crumb dim">{{ current.group }}</span>
         <span class="crumb-sep">/</span>
-        <span class="crumb">{{ current.title }}</span>
+        <span class="crumb"><component :is="current.icon" class="icon crumb-icon" />{{ current.title }}</span>
       </template>
-      <button class="about-btn" @click="about = true">About</button>
+      <button class="about-btn" @click="about = true"><Info class="icon" />About</button>
     </nav>
     <AboutDialog v-if="about" @close="about = false" />
     <HomeView v-if="screen === 'home'" @open="screen = $event" />

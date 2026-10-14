@@ -46,7 +46,18 @@ input[type="text"] { width: 100%; }
 button {
   cursor: pointer;
   padding: 6px 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
 }
+/* List-style buttons (card pickers, project lists) keep their label on the left. */
+button[style*="text-align: left"] { justify-content: flex-start; text-align: left; }
+/* Lucide icons: sized to the text, slightly muted next to a label. */
+.icon { width: 15px; height: 15px; flex-shrink: 0; }
+button .icon { opacity: .85; }
+button.primary .icon { opacity: 1; }
+h3 .icon { width: 14px; height: 14px; vertical-align: -2px; margin-right: 6px; color: var(--fg-dim); }
 button:hover { background: var(--line); }
 button.primary { background: var(--accent); color: #0f1512; border-color: var(--accent); font-weight: 600; }
 button.primary:hover { filter: brightness(1.08); }
@@ -74,7 +85,8 @@ button:disabled { opacity: .45; cursor: default; }
 .tabs .brand { font-weight: 600; letter-spacing: .04em; color: var(--fg); padding: 4px 6px; cursor: pointer; }
 .tabs .brand:hover { color: var(--accent); }
 .tabs .crumb-sep { color: var(--fg-dim); margin: 0 6px; }
-.tabs .crumb { color: var(--fg); }
+.tabs .crumb { color: var(--fg); display: inline-flex; align-items: center; gap: 6px; }
+.tabs .crumb-icon { color: var(--accent); }
 .tabs .crumb.dim { color: var(--fg-dim); }
 
 .screen { flex: 1; overflow: auto; padding: 20px 24px; }
@@ -117,14 +129,16 @@ button:disabled { opacity: .45; cursor: default; }
 .home-group h3 { margin: 0 0 10px; color: var(--fg-dim); font-size: 12px; text-transform: uppercase; letter-spacing: .08em; }
 .tool-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
 .tool-card {
-  display: flex; flex-direction: column; gap: 8px; text-align: left;
+  display: flex; flex-direction: column; gap: 8px; text-align: left; align-items: stretch; justify-content: flex-start;
   padding: 14px 16px; border-radius: 8px;
   background: var(--bg-2); border: 1px solid var(--line);
 }
 .tool-card:hover:not(:disabled) { border-color: var(--accent); background: var(--bg-3); }
 .tool-card.planned { opacity: .55; cursor: default; }
 .tool-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.tool-title { font-weight: 600; font-size: 15px; }
+.tool-title { font-weight: 600; font-size: 15px; flex: 1; }
+.tool-icon { width: 20px; height: 20px; color: var(--accent); flex-shrink: 0; }
+.tool-card.planned .tool-icon { color: var(--fg-dim); }
 .tool-badge { font-size: 11px; color: var(--warn); border: 1px solid var(--warn); border-radius: 999px; padding: 1px 8px; }
 .tool-desc { color: var(--fg-dim); font-size: 13px; line-height: 1.4; }
 

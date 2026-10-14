@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Copy, FolderOpen, Pencil, RefreshCw } from "lucide-vue-next";
 import { computed, onMounted, ref } from "vue";
 import { open as pickDir } from "@tauri-apps/plugin-dialog";
 import { useProjectStore } from "../stores/project";
@@ -106,8 +107,8 @@ function toggle(id: number) {
           </div>
           <div v-else class="dim">No Tonverk SD card detected. Plug it in and refresh, or locate the User folder by hand.</div>
           <div class="actions">
-            <button @click="store.detect()">Refresh</button>
-            <button @click="pickUserDir">Locate User folder…</button>
+            <button @click="store.detect()"><RefreshCw class="icon" />Refresh</button>
+            <button @click="pickUserDir"><FolderOpen class="icon" />Locate User folder…</button>
           </div>
           <div class="dim mono ellipsis" v-if="store.userDir" :title="store.userDir">{{ store.userDir }}</div>
         </div>
@@ -128,7 +129,7 @@ function toggle(id: number) {
           <div v-else-if="store.userDir" class="dim">No project found in this User folder.</div>
           <div v-else class="dim">Pick the User folder to list its projects.</div>
           <div class="actions">
-            <button @click="pickProject">Open project folder…</button>
+            <button @click="pickProject"><FolderOpen class="icon" />Open project folder…</button>
           </div>
           <div class="dim">Inspection is read only.</div>
         </div>
@@ -145,6 +146,7 @@ function toggle(id: number) {
             <div class="msg warn" v-if="newNameProblem">{{ newNameProblem }}</div>
             <div class="actions">
               <button class="primary" :disabled="!newName.trim() || !!newNameProblem || renaming" @click="rename">
+                <Pencil class="icon" />
                 {{ renaming ? "Renaming…" : "Rename project" }}
               </button>
             </div>
@@ -161,6 +163,7 @@ function toggle(id: number) {
           <div class="msg warn" v-if="copyNameProblem">{{ copyNameProblem }}</div>
           <div class="actions">
             <button class="primary" :disabled="!copyName.trim() || !!copyNameProblem || copying" @click="duplicate">
+              <Copy class="icon" />
               {{ copying ? "Copying…" : "Duplicate project" }}
             </button>
           </div>

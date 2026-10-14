@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { FileMusic, Scissors } from "lucide-vue-next";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useSliceStore } from "../stores/slice";
 import { useGenerateStore } from "../stores/generate";
@@ -23,7 +24,7 @@ async function pickDirAndSlice() {
           <h3>Plan</h3>
           <DropZone label="plan.json" :extensions="['json']" @file="store.loadPlan" />
           <div class="actions" v-if="gen.plan && !store.plan">
-            <button @click="store.usePlan(gen.plan!)">Use the plan from the Generate screen</button>
+            <button @click="store.usePlan(gen.plan!)"><FileMusic class="icon" />Use the plan from the Generate screen</button>
           </div>
           <div v-if="store.plan" class="dim">
             {{ store.plan.sample_count }} slots · {{ store.plan.pitches.length }} keys × {{ store.plan.velocities.length }} velocity layers
@@ -52,6 +53,7 @@ async function pickDirAndSlice() {
           </div>
           <div class="actions">
             <button class="primary" :disabled="!store.ready" @click="pickDirAndSlice">
+              <Scissors class="icon" />
               {{ store.running ? `Slicing ${store.done} / ${store.total}` : "Slice…" }}
             </button>
           </div>

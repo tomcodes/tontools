@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Save } from "lucide-vue-next";
 import { useEditStore } from "../stores/edit";
 import DropZone from "../components/DropZone.vue";
 import VelocityBar from "../components/VelocityBar.vue";
@@ -27,7 +28,7 @@ const store = useEditStore();
           </div>
           <div class="dim">{{ store.zones.length }} key zones</div>
           <div class="actions">
-            <button class="primary" :disabled="!store.dirty" @click="store.save">Save</button>
+            <button class="primary" :disabled="!store.dirty" @click="store.save"><Save class="icon" />Save</button>
             <span class="dim" v-if="store.saved">saved</span>
           </div>
         </div>

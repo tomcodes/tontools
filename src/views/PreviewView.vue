@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Download, FileMusic, FolderOpen, Play, RotateCcw, Square } from "lucide-vue-next";
 import { computed, onMounted, onUnmounted } from "vue";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { usePreviewStore } from "../stores/preview";
@@ -110,8 +111,8 @@ function onPointerUp() {
             </button>
           </div>
           <div class="actions">
-            <button @click="pickFolder">Folder…</button>
-            <button @click="pickFile">Open .elmulti…</button>
+            <button @click="pickFolder"><FolderOpen class="icon" />Folder…</button>
+            <button @click="pickFile"><FileMusic class="icon" />Open .elmulti…</button>
           </div>
           <input v-model="store.filter" placeholder="Filter" v-if="store.multis.length > 8" />
           <div class="multis" v-if="store.visibleMultis.length">
@@ -139,11 +140,12 @@ function onPointerUp() {
           </div>
           <div class="actions">
             <button class="primary" :disabled="!store.selected || store.rendering" @click="store.play(false)">
+              <Play class="icon" />
               {{ store.rendering ? "Rendering…" : "Render & play" }}
             </button>
-            <button :disabled="!store.result" @click="store.replay()">Play again</button>
-            <button :disabled="!store.result" @click="store.stop()">Stop</button>
-            <button :disabled="!store.result" @click="exportWav">Export WAV…</button>
+            <button :disabled="!store.result" @click="store.replay()"><RotateCcw class="icon" />Play again</button>
+            <button :disabled="!store.result" @click="store.stop()"><Square class="icon" />Stop</button>
+            <button :disabled="!store.result" @click="exportWav"><Download class="icon" />Export WAV…</button>
           </div>
           <div class="dim">
             Raw samples, no filter or effect. Notes go to the nearest key zone and the highest velocity layer under their

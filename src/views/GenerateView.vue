@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { FileMusic, Save, Trash2 } from "lucide-vue-next";
 import { onMounted } from "vue";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useGenerateStore } from "../stores/generate";
@@ -35,11 +36,11 @@ async function pickDirAndGenerate() {
             <label>Save as</label>
             <span>
               <input type="text" v-model="store.presetName" placeholder="Preset name" style="width: 150px" @keydown.enter="store.savePreset()" />
-              <button :disabled="!store.presetName.trim()" @click="store.savePreset()" style="margin-left: 6px">Save</button>
+              <button :disabled="!store.presetName.trim()" @click="store.savePreset()" style="margin-left: 6px"><Save class="icon" />Save</button>
             </span>
           </div>
           <div class="actions" style="margin-top: 0" v-if="store.selectedPreset && !store.selectedIsBuiltin">
-            <button @click="store.deletePreset(store.selectedPreset)">Delete “{{ store.selectedPreset }}”</button>
+            <button @click="store.deletePreset(store.selectedPreset)"><Trash2 class="icon" />Delete “{{ store.selectedPreset }}”</button>
           </div>
           <div class="msg err" v-if="store.presetError">{{ store.presetError }}</div>
         </div>
@@ -136,7 +137,7 @@ async function pickDirAndGenerate() {
             Import the MIDI into Live at {{ store.params.bpm }} BPM and put the VST on the track. Live sizes the clip to the last note-off, so set the export selection from 1.1.1 to at least {{ formatDuration(store.plan?.total_secs ?? 0) }} (the loop brace or the clip end), then export at 48 kHz / 24-bit.
           </div>
           <div class="actions">
-            <button class="primary" :disabled="!store.plan || store.busy" @click="pickDirAndGenerate">Generate MIDI and plan…</button>
+            <button class="primary" :disabled="!store.plan || store.busy" @click="pickDirAndGenerate"><FileMusic class="icon" />Generate MIDI and plan…</button>
           </div>
           <div class="msg ok" v-if="store.lastOutput">
             <div>{{ store.lastOutput.midi }}</div>

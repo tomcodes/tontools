@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { FolderOpen, HeartPulse, RefreshCw, Trash2 } from "lucide-vue-next";
 import { onMounted } from "vue";
 import { ask, open } from "@tauri-apps/plugin-dialog";
 import { KIND_HINT, KIND_LABEL, useHealthStore } from "../stores/health";
@@ -44,12 +45,13 @@ async function deleteJunk() {
           </div>
           <div v-else class="dim">No Tonverk SD card detected. Plug it in and refresh, or locate the User folder by hand.</div>
           <div class="actions">
-            <button @click="store.detect()">Refresh</button>
-            <button @click="pickUserDir">Locate User folder…</button>
+            <button @click="store.detect()"><RefreshCw class="icon" />Refresh</button>
+            <button @click="pickUserDir"><FolderOpen class="icon" />Locate User folder…</button>
           </div>
           <div class="dim mono ellipsis" v-if="store.userDir" :title="store.userDir">{{ store.userDir }}</div>
           <div class="actions">
             <button class="primary" :disabled="!store.userDir || store.checking" @click="store.check()">
+              <HeartPulse class="icon" />
               {{ store.checking ? "Checking…" : store.report ? "Check again" : "Check card" }}
             </button>
           </div>
@@ -71,7 +73,7 @@ async function deleteJunk() {
           <h3>Clean up</h3>
           <div class="dim">{{ store.junkPaths.length }} junk and .asd file(s), {{ formatBytes(store.junkBytes) }}. Do this with the card out of the Tonverk.</div>
           <div class="actions">
-            <button @click="deleteJunk">Delete junk files…</button>
+            <button @click="deleteJunk"><Trash2 class="icon" />Delete junk files…</button>
           </div>
           <div class="msg ok" v-if="store.deleteResult">{{ store.deleteResult }}</div>
         </div>

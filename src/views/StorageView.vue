@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ChartPie, FolderOpen, RefreshCw } from "lucide-vue-next";
 import { computed, onMounted } from "vue";
 import { open } from "@tauri-apps/plugin-dialog";
 import { CATEGORY_COLOR, CATEGORY_LABEL, useStorageStore } from "../stores/storage";
@@ -41,12 +42,13 @@ const focus = computed(() => store.hovered ?? store.current);
             </button>
           </div>
           <div class="actions">
-            <button @click="store.detect()">Refresh</button>
-            <button @click="pickRoot">Choose folder…</button>
+            <button @click="store.detect()"><RefreshCw class="icon" />Refresh</button>
+            <button @click="pickRoot"><FolderOpen class="icon" />Choose folder…</button>
           </div>
           <div class="dim mono ellipsis" v-if="store.root" :title="store.root">{{ store.root }}</div>
           <div class="actions">
             <button class="primary" :disabled="!store.root || store.scanning" @click="store.scan()">
+              <ChartPie class="icon" />
               {{ store.scanning ? "Scanning…" : store.report ? "Rescan" : "Scan" }}
             </button>
           </div>

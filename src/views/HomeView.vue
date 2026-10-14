@@ -35,6 +35,7 @@ function open(tool: Tool) {
           @click="open(tool)"
         >
           <div class="tool-head">
+            <component :is="tool.icon" class="tool-icon" />
             <span class="tool-title">{{ tool.title }}</span>
             <span v-if="tool.status === 'planned'" class="tool-badge">Coming soon</span>
           </div>

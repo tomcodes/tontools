@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { X } from "lucide-vue-next";
 import { onMounted, onUnmounted, ref } from "vue";
 import { getTauriVersion, getVersion } from "@tauri-apps/api/app";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -30,7 +31,7 @@ function onKey(e: KeyboardEvent) {
     <div class="dialog col" role="dialog" aria-label="About Tontools">
       <div class="dialog-head">
         <h2>Tontools <span class="dim mono" v-if="version">v{{ version }}</span></h2>
-        <button @click="emit('close')" aria-label="Close">✕</button>
+        <button @click="emit('close')" aria-label="Close"><X class="icon" /></button>
       </div>
       <p>A toolbox for the Elektron Tonverk.</p>
       <p>By <a href="#" class="link" @click.prevent="openUrl(INSTAGRAM)">Phonosheet</a></p>

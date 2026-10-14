@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { FolderOpen, HardDrive, RefreshCw, X } from "lucide-vue-next";
 import { onMounted } from "vue";
 import { ask, open } from "@tauri-apps/plugin-dialog";
 import { useBackupStore } from "../stores/backup";
@@ -63,8 +64,8 @@ async function pickDest() {
           </div>
           <div v-else class="dim">No Tonverk SD card detected. Plug it in and refresh, or locate the card's User folder by hand. Any other folder is refused.</div>
           <div class="actions">
-            <button @click="store.detect()">Refresh</button>
-            <button @click="pickSource">Locate User folder…</button>
+            <button @click="store.detect()"><RefreshCw class="icon" />Refresh</button>
+            <button @click="pickSource"><FolderOpen class="icon" />Locate User folder…</button>
           </div>
           <div class="dim mono ellipsis" v-if="store.source" :title="store.source">{{ store.source }}</div>
         </div>
@@ -75,7 +76,7 @@ async function pickDest() {
             One folder, kept in sync: new and modified files are copied over, files removed from the card are kept in the backup.
           </div>
           <div class="actions">
-            <button @click="pickDest">Choose folder…</button>
+            <button @click="pickDest"><FolderOpen class="icon" />Choose folder…</button>
           </div>
           <div class="dim mono ellipsis" v-if="store.dest" :title="store.dest">{{ store.dest }}</div>
         </div>
@@ -121,12 +122,13 @@ async function pickDest() {
           <h3>Run</h3>
           <div class="actions">
             <button class="primary" :disabled="!store.ready || !store.hasWork" @click="startWithConfirmation">
+              <HardDrive class="icon" />
               <template v-if="!store.scan || store.hasWork">
                 Back up User folder<template v-if="store.deleteExtras && store.scan?.extra.length"> and delete {{ store.scan.extra.length }} file(s)</template>
               </template>
               <template v-else>User folder is up to date</template>
             </button>
-            <button v-if="store.running" @click="store.cancel()">Cancel</button>
+            <button v-if="store.running" @click="store.cancel()"><X class="icon" />Cancel</button>
           </div>
 
           <template v-if="store.running && store.progress">

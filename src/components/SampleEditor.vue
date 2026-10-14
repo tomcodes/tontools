@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Play, Repeat } from "lucide-vue-next";
 import { onMounted, ref, watch } from "vue";
 import type { SampleSlot, WavInfo } from "../types";
 import { useEditStore } from "../stores/edit";
@@ -41,7 +42,7 @@ function setKeep(v: boolean) {
       <span class="name mono" :title="store.samplePath(slot)">{{ slot.sample }}</span>
       <span class="dim mono" v-if="info">{{ info.frames }} samples · {{ info.duration_secs.toFixed(2) }} s</span>
       <span class="dim" v-else>file not found</span>
-      <button @click="store.play(slot)" title="Play">▶</button>
+      <button @click="store.play(slot)" title="Play"><Play class="icon" /></button>
     </div>
     <div class="fields">
       <label>Loop Mode
@@ -55,7 +56,7 @@ function setKeep(v: boolean) {
         <label>Loop End <input type="number" min="0" :max="info?.frames" :value="slot['loop-end'] ?? ''" @change="setNum('loop-end', ($event.target as HTMLInputElement).value)" /></label>
         <label>Loop Crossfade <input type="number" min="0" :value="slot['loop-crossfade'] ?? ''" @change="setNum('loop-crossfade', ($event.target as HTMLInputElement).value)" /></label>
         <label><input type="checkbox" :checked="slot['keep-looping-on-release'] ?? false" @change="setKeep(($event.target as HTMLInputElement).checked)" /> Keep Looping On Release</label>
-        <button disabled title="Automatic loop finder: coming later (rustfft)">Find Loop</button>
+        <button disabled title="Automatic loop finder: coming later (rustfft)"><Repeat class="icon" />Find Loop</button>
       </template>
     </div>
   </div>
