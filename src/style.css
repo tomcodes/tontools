@@ -1,3 +1,8 @@
+@import "tailwindcss";
+
+/* Theme tokens. Dark is the default; light follows the system unless a theme is forced through
+   `data-theme` on <html> (see theme.ts). Tailwind utilities (bg-bg-2, text-fg-dim, border-line,
+   text-accent…) read these variables at use time, so switching theme is a change of attribute. */
 :root {
   color-scheme: dark;
   --bg: #141517;
@@ -7,161 +12,106 @@
   --fg: #e6e6e6;
   --fg-dim: #9a9ca3;
   --accent: #7cc4a0;
+  --on-accent: #0f1512;
   --warn: #e0b462;
   --bad: #e06c6c;
-  --font: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --on-swatch: #101214;
 }
 
-* { box-sizing: border-box; }
-
-html, body, #app { height: 100%; margin: 0; }
-
-body {
-  background: var(--bg);
-  color: var(--fg);
-  font-family: var(--font);
-  font-size: 13px;
-  line-height: 1.45;
-  -webkit-font-smoothing: antialiased;
-  user-select: none;
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    color-scheme: light;
+    --bg: #f3f3f5;
+    --bg-2: #ffffff;
+    --bg-3: #e9e9ed;
+    --line: #d2d3d9;
+    --fg: #1c1d21;
+    --fg-dim: #686b75;
+    --accent: #2f8f66;
+    --on-accent: #ffffff;
+    --warn: #a3700f;
+    --bad: #c33d3d;
+  }
 }
 
-h1, h2, h3 { font-weight: 600; margin: 0; }
-h2 { font-size: 15px; margin-bottom: 12px; }
-h3 { font-size: 12px; color: var(--fg-dim); text-transform: uppercase; letter-spacing: .06em; margin-bottom: 8px; }
-
-input, select, button {
-  font: inherit;
-  color: inherit;
-  background: var(--bg-3);
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  padding: 5px 8px;
-  outline: none;
-}
-input:focus, select:focus { border-color: var(--accent); }
-input[type="number"] { width: 90px; text-align: right; }
-input[type="text"] { width: 100%; }
-
-button {
-  cursor: pointer;
-  padding: 6px 14px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-}
-/* List-style buttons (card pickers, project lists) keep their label on the left. */
-button[style*="text-align: left"] { justify-content: flex-start; text-align: left; }
-/* Lucide icons: sized to the text, slightly muted next to a label. */
-.icon { width: 15px; height: 15px; flex-shrink: 0; }
-button .icon { opacity: .85; }
-button.primary .icon { opacity: 1; }
-h3 .icon { width: 14px; height: 14px; vertical-align: -2px; margin-right: 6px; color: var(--fg-dim); }
-button:hover { background: var(--line); }
-button.primary { background: var(--accent); color: #0f1512; border-color: var(--accent); font-weight: 600; }
-button.primary:hover { filter: brightness(1.08); }
-button:disabled { opacity: .45; cursor: default; }
-
-.layout { display: flex; flex-direction: column; height: 100%; }
-
-.tabs {
-  display: flex;
-  gap: 2px;
-  padding: 8px 12px 0;
-  background: var(--bg-2);
-  border-bottom: 1px solid var(--line);
-}
-.tabs button {
-  background: transparent;
-  border: none;
-  border-bottom: 2px solid transparent;
-  border-radius: 0;
-  padding: 8px 14px;
-  color: var(--fg-dim);
-}
-.tabs button.active { color: var(--fg); border-bottom-color: var(--accent); }
-.tabs { align-items: center; padding-bottom: 8px; }
-.tabs .brand { font-weight: 600; letter-spacing: .04em; color: var(--fg); padding: 4px 6px; cursor: pointer; }
-.tabs .brand:hover { color: var(--accent); }
-.tabs .crumb-sep { color: var(--fg-dim); margin: 0 6px; }
-.tabs .crumb { color: var(--fg); display: inline-flex; align-items: center; gap: 6px; }
-.tabs .crumb-icon { color: var(--accent); }
-.tabs .crumb.dim { color: var(--fg-dim); }
-
-.screen { flex: 1; overflow: auto; padding: 20px 24px; }
-
-.row { display: flex; gap: 20px; align-items: flex-start; }
-.col { display: flex; flex-direction: column; gap: 10px; }
-/* Flex children must be allowed to shrink below their content, otherwise one long path widens the column. */
-.row > .col, .col > .panel { min-width: 0; }
-.ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-.panel {
-  background: var(--bg-2);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 14px 16px;
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f3f3f5;
+  --bg-2: #ffffff;
+  --bg-3: #e9e9ed;
+  --line: #d2d3d9;
+  --fg: #1c1d21;
+  --fg-dim: #686b75;
+  --accent: #2f8f66;
+  --on-accent: #ffffff;
+  --warn: #a3700f;
+  --bad: #c33d3d;
 }
 
-.field { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.field label { color: var(--fg-dim); }
-.field .unit { color: var(--fg-dim); margin-left: 6px; width: 24px; display: inline-block; }
-
-.stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
-.stat { background: var(--bg-3); border-radius: 6px; padding: 12px; }
-.stat .value { font-size: 22px; font-weight: 600; }
-.stat .label { color: var(--fg-dim); font-size: 12px; }
-
-.msg { padding: 8px 10px; border-radius: 4px; background: var(--bg-3); }
-.msg.ok { color: var(--accent); }
-.msg.err { color: var(--bad); }
-.msg.warn { color: var(--warn); }
-
-.actions { display: flex; gap: 10px; align-items: center; margin-top: 10px; }
-
-.mono { font-variant-numeric: tabular-nums; }
-.dim { color: var(--fg-dim); }
-
-/* Home */
-.home { display: flex; flex-direction: column; gap: 28px; max-width: 980px; }
-.home-intro h2 { margin: 0 0 4px; font-size: 22px; letter-spacing: .04em; }
-.home-group h3 { margin: 0 0 10px; color: var(--fg-dim); font-size: 12px; text-transform: uppercase; letter-spacing: .08em; }
-.tool-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
-.tool-card {
-  display: flex; flex-direction: column; gap: 8px; text-align: left; align-items: stretch; justify-content: flex-start;
-  padding: 14px 16px; border-radius: 8px;
-  background: var(--bg-2); border: 1px solid var(--line);
+@theme inline {
+  --color-*: initial;
+  --color-bg: var(--bg);
+  --color-bg-2: var(--bg-2);
+  --color-bg-3: var(--bg-3);
+  --color-line: var(--line);
+  --color-fg: var(--fg);
+  --color-fg-dim: var(--fg-dim);
+  --color-accent: var(--accent);
+  --color-on-accent: var(--on-accent);
+  --color-warn: var(--warn);
+  --color-bad: var(--bad);
+  --color-on-swatch: var(--on-swatch);
+  --color-transparent: transparent;
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
-.tool-card:hover:not(:disabled) { border-color: var(--accent); background: var(--bg-3); }
-.tool-card.planned { opacity: .55; cursor: default; }
-.tool-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.tool-title { font-weight: 600; font-size: 15px; flex: 1; }
-.tool-icon { width: 20px; height: 20px; color: var(--accent); flex-shrink: 0; }
-.tool-card.planned .tool-icon { color: var(--fg-dim); }
-.tool-badge { font-size: 11px; color: var(--warn); border: 1px solid var(--warn); border-radius: 999px; padding: 1px 8px; }
-.tool-desc { color: var(--fg-dim); font-size: 13px; line-height: 1.4; }
 
-/* Progress */
-.progress { height: 8px; border-radius: 4px; background: var(--bg-3); overflow: hidden; }
-.progress .bar { height: 100%; background: var(--accent); transition: width .15s linear; }
-.extra-list { max-height: 220px; overflow: auto; background: var(--bg-3); border-radius: 4px; padding: 8px 10px; font-size: 12px; line-height: 1.5; }
-.check { display: flex; align-items: center; gap: 8px; cursor: pointer; }
-.check input { width: auto; }
+@layer base {
+  html, body, #app { @apply h-full m-0; }
+  body { @apply bg-bg text-fg font-sans text-[13px] leading-[1.45] antialiased select-none; }
+  h1, h2, h3 { @apply font-semibold m-0; }
+  h2 { @apply text-[15px] mb-3; }
+  h3 { @apply text-xs text-fg-dim uppercase tracking-[.06em] mb-2; }
+  input, select, button { @apply font-[inherit] text-inherit bg-bg-3 border border-line rounded px-2 py-[5px] outline-none; }
+  input:focus, select:focus { @apply border-accent; }
+  input[type="number"] { @apply w-[90px] text-right; }
+  input[type="text"] { @apply w-full; }
+  input[type="checkbox"] { @apply w-auto; }
+  button {
+    @apply cursor-pointer px-3.5 py-1.5 inline-flex items-center justify-center gap-[7px];
+    @apply hover:bg-line disabled:opacity-45 disabled:cursor-default;
+  }
+}
 
-/* Top bar: About */
-.tabs .about-btn { margin-left: auto; background: transparent; border: none; color: var(--fg-dim); padding: 4px 8px; }
-.tabs .about-btn:hover { color: var(--fg); }
-
-/* Modal dialog */
-.overlay { position: fixed; inset: 0; background: rgba(0, 0, 0, .55); display: flex; align-items: center; justify-content: center; z-index: 50; }
-.dialog { width: 520px; max-width: calc(100vw - 40px); background: var(--bg-2); border: 1px solid var(--line); border-radius: 10px; padding: 20px 22px; gap: 12px; }
-.dialog p { margin: 0; line-height: 1.5; }
-.dialog .small { font-size: 12px; }
-.dialog-head { display: flex; align-items: center; justify-content: space-between; }
-.dialog-head h2 { margin: 0; font-size: 20px; letter-spacing: .04em; }
-.dialog-head button { background: transparent; border: none; color: var(--fg-dim); font-size: 14px; }
-.dialog-head button:hover { color: var(--fg); }
-.about-grid { display: grid; grid-template-columns: 90px 1fr; gap: 6px 12px; font-size: 13px; }
-.link { color: var(--accent); text-decoration: none; }
-.link:hover { text-decoration: underline; }
+@layer components {
+  /* The accent button. */
+  .primary { @apply bg-accent text-on-accent border-accent font-semibold hover:bg-accent hover:brightness-[1.08]; }
+  /* Lucide icons: sized to the text, slightly muted next to a label. */
+  .icon { @apply w-[15px] h-[15px] shrink-0; }
+  button .icon { @apply opacity-85; }
+  button.primary .icon { @apply opacity-100; }
+  /* A bordered box of the screen. */
+  .panel { @apply bg-bg-2 border border-line rounded-md px-4 py-3.5 min-w-0; }
+  /* A message line: result, warning or error. */
+  .msg { @apply px-2.5 py-2 rounded bg-bg-3; }
+  .msg-ok { @apply text-accent; }
+  .msg-err { @apply text-bad; }
+  .msg-warn { @apply text-warn; }
+  /* A big number with its caption. */
+  .stat { @apply bg-bg-3 rounded-md p-3; }
+  .stat-value { @apply text-[22px] font-semibold tabular-nums; }
+  .stat-label { @apply text-fg-dim text-xs; }
+  /* Label on the left, control on the right. */
+  .field { @apply flex items-center justify-between gap-3; }
+  .field > label { @apply text-fg-dim; }
+  .unit { @apply text-fg-dim ml-1.5 w-6 inline-block; }
+  /* A scrolling list of paths. */
+  .list-box { @apply overflow-auto bg-bg-3 rounded px-2.5 py-2 text-xs leading-normal; }
+  /* Progress bar: `.progress > .bar` with a width in percent. */
+  .progress { @apply h-2 rounded bg-bg-3 overflow-hidden; }
+  .progress > .bar { @apply h-full bg-accent transition-[width] duration-150 ease-linear; }
+  /* Data tables. */
+  .table { @apply w-full border-collapse text-xs table-fixed; }
+  .table th { @apply text-left text-fg-dim font-medium px-1.5 py-1 border-b border-line; }
+  .table td { @apply px-1.5 py-1 border-b border-bg-3 align-top; }
+  .table .num { @apply text-right w-[72px]; }
+}

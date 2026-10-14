@@ -65,6 +65,7 @@ const roll = computed(() => {
     count: seq.events.length,
   };
 });
+
 /** Playhead on the piano roll, in percent of the width: the audio position converted to beats at
  *  the render's BPM (the roll is drawn at the current BPM field, which matches the last render
  *  unless it was edited since). */
@@ -100,45 +101,45 @@ function onPointerUp() {
 </script>
 
 <template>
-  <div class="screen">
-    <div class="row">
-      <div class="col" style="width: 360px; flex-shrink: 0">
-        <div class="panel col">
+  <div class="flex-1 overflow-auto px-6 py-5">
+    <div class="flex gap-5 items-start">
+      <div class="flex flex-col gap-2.5 min-w-0 w-90 shrink-0">
+        <div class="panel flex flex-col gap-2.5">
           <h3>Multi-samples</h3>
-          <div v-if="store.cards.length" class="col" style="gap: 6px">
-            <button v-for="c in store.cards" :key="c.root" :class="{ primary: store.folder?.startsWith(c.user_dir) }" @click="store.setFolder(c.user_dir + '/Multi-sampled Instruments')" style="text-align: left">
-              {{ c.label }} <span class="dim mono">Multi-sampled Instruments</span>
+          <div v-if="store.cards.length" class="flex flex-col gap-1.5">
+            <button v-for="c in store.cards" :key="c.root" class="justify-start text-left" :class="{ primary: store.folder?.startsWith(c.user_dir) }" @click="store.setFolder(c.user_dir + '/Multi-sampled Instruments')">
+              {{ c.label }} <span class="text-fg-dim tabular-nums">Multi-sampled Instruments</span>
             </button>
           </div>
-          <div class="actions">
+          <div class="flex gap-2.5 items-center mt-2.5">
             <button @click="pickFolder"><FolderOpen class="icon" />Folder…</button>
             <button @click="pickFile"><FileMusic class="icon" />Open .elmulti…</button>
           </div>
           <input v-model="store.filter" placeholder="Filter" v-if="store.multis.length > 8" />
-          <div class="multis" v-if="store.visibleMultis.length">
-            <button v-for="m in store.visibleMultis" :key="m.path" :class="{ primary: store.selected === m.path }" @click="store.select(m.path)" :title="m.path">
-              <span class="ellipsis" style="flex: 1">{{ m.name }}</span>
-              <span class="dim mono" v-if="m.key_zones">{{ m.key_zones }} zones</span>
+          <div class="flex flex-col gap-1 max-h-[60vh] overflow-auto" v-if="store.visibleMultis.length">
+            <button v-for="m in store.visibleMultis" :key="m.path" class="justify-start text-left gap-2" :class="{ primary: store.selected === m.path }" @click="store.select(m.path)" :title="m.path">
+              <span class="truncate flex-1">{{ m.name }}</span>
+              <span class="text-fg-dim tabular-nums" v-if="m.key_zones">{{ m.key_zones }} zones</span>
             </button>
           </div>
-          <div class="dim" v-else-if="store.folder">No .elmulti found in this folder.</div>
-          <div class="dim" v-else>Pick the card, a folder, or one .elmulti file.</div>
+          <div class="text-fg-dim" v-else-if="store.folder">No .elmulti found in this folder.</div>
+          <div class="text-fg-dim" v-else>Pick the card, a folder, or one .elmulti file.</div>
         </div>
       </div>
 
-      <div class="col" style="flex: 1">
-        <div class="panel col">
+      <div class="flex flex-col gap-2.5 min-w-0 flex-1">
+        <div class="panel flex flex-col gap-2.5">
           <h3>Sequence</h3>
-          <div class="templates">
+          <div class="flex gap-1.5 flex-wrap">
             <button v-for="t in store.templates" :key="t.id" :class="{ primary: store.template === t.id }" @click="store.setTemplate(t.id)">{{ t.title }}</button>
           </div>
-          <div class="dim" v-if="currentTemplate">{{ currentTemplate.description }}</div>
-          <div class="row" style="gap: 16px; align-items: center">
-            <label class="field">BPM <input type="number" v-model.number="store.bpm" min="20" max="400" step="1" style="width: 70px" /></label>
-            <label class="field">Release <input type="number" v-model.number="store.releaseSecs" min="0.01" max="5" step="0.1" style="width: 70px" /> s</label>
-            <label class="check"><input type="checkbox" v-model="store.looped" /> Loop until Stop</label>
+          <div class="text-fg-dim" v-if="currentTemplate">{{ currentTemplate.description }}</div>
+          <div class="flex gap-4 items-center">
+            <label class="flex gap-1.5 items-center">BPM <input type="number" class="w-[70px]" v-model.number="store.bpm" min="20" max="400" step="1" /></label>
+            <label class="flex gap-1.5 items-center">Release <input type="number" class="w-[70px]" v-model.number="store.releaseSecs" min="0.01" max="5" step="0.1" /> s</label>
+            <label class="flex items-center gap-2 cursor-pointer"><input type="checkbox" v-model="store.looped" /> Loop until Stop</label>
           </div>
-          <div class="actions">
+          <div class="flex gap-2.5 items-center mt-2.5">
             <button class="primary" :disabled="!store.selected || store.rendering" @click="store.play(false)">
               <Play class="icon" />
               {{ store.rendering ? "Rendering…" : "Render & play" }}
@@ -147,21 +148,21 @@ function onPointerUp() {
             <button :disabled="!store.result" @click="store.stop()"><Square class="icon" />Stop</button>
             <button :disabled="!store.result" @click="exportWav"><Download class="icon" />Export WAV…</button>
           </div>
-          <div class="dim">
+          <div class="text-fg-dim">
             Raw samples, no filter or effect. Notes go to the nearest key zone and the highest velocity layer under their
             velocity; loops and trims from the .elmulti are honoured. While playing, pick another multi-sample or sequence
             to switch at the same position: renders are kept in memory for the session, so a second switch is instant.
           </div>
         </div>
 
-        <div class="panel col" v-if="roll">
+        <div class="panel flex flex-col gap-2.5" v-if="roll">
           <h3>
             Notes · {{ roll.count }} · {{ formatDuration(roll.secs) }} at {{ store.bpm }} BPM
             <template v-if="store.sequence"> · multi-sample covers {{ noteName(store.sequence.low) }} – {{ noteName(store.sequence.high) }}</template>
           </h3>
           <svg
-            class="roll"
-            :class="{ seekable: store.result }"
+            class="w-full h-[180px] bg-bg-3 rounded"
+            :class="{ 'cursor-col-resize': store.result }"
             :viewBox="`0 0 ${roll.width} ${roll.height}`"
             preserveAspectRatio="none"
             @pointerdown="onPointerDown"
@@ -173,18 +174,18 @@ function onPointerUp() {
               <title>{{ n.title }}</title>
             </rect>
             <template v-if="playhead">
-              <rect class="played" x="0" y="0" :width="playhead.x" :height="roll.height" />
-              <line class="playhead" :x1="playhead.x" :x2="playhead.x" y1="0" :y2="roll.height" vector-effect="non-scaling-stroke" />
+              <rect class="fill-fg opacity-[.06]" x="0" y="0" :width="playhead.x" :height="roll.height" />
+              <line class="stroke-fg opacity-90" style="stroke-width: 1.5px" :x1="playhead.x" :x2="playhead.x" y1="0" :y2="roll.height" vector-effect="non-scaling-stroke" />
             </template>
           </svg>
           <div class="progress" :title="playhead ? formatDuration(playhead.secs) : store.result ? 'click the notes above to move the playhead' : 'not playing'">
-            <div class="bar" :style="{ width: (playhead?.x ?? 0) + '%', transition: 'none' }"></div>
+            <div class="bar transition-none" :style="{ width: (playhead?.x ?? 0) + '%' }"></div>
           </div>
-          <div class="dim mono roll-foot">
+          <div class="text-fg-dim tabular-nums flex justify-between items-center gap-3">
             <span>{{ noteName(roll.lo) }} – {{ noteName(roll.hi) }}</span>
-            <span class="legend">
+            <span class="inline-flex items-center gap-1">
               velocity
-              <span v-for="v in legend" :key="v" class="swatch" :style="{ background: velocityColor(v) }" :title="`velocity ${v}`"></span>
+              <span v-for="v in legend" :key="v" class="inline-block w-3.5 h-2.5 rounded-sm" :style="{ background: velocityColor(v) }" :title="`velocity ${v}`"></span>
               <span>8 → 127</span>
             </span>
             <span v-if="playhead">{{ formatDuration(playhead.secs) }} / {{ formatDuration(roll.secs) }}</span>
@@ -192,44 +193,44 @@ function onPointerUp() {
           </div>
         </div>
 
-        <div class="msg err" v-if="store.error">{{ store.error }}</div>
-        <div class="panel col" v-if="store.rendering">
+        <div class="msg msg-err" v-if="store.error">{{ store.error }}</div>
+        <div class="panel flex flex-col gap-2.5" v-if="store.rendering">
           <div class="progress"><div class="bar" :style="{ width: store.percent + '%' }"></div></div>
-          <div class="dim mono">
+          <div class="text-fg-dim tabular-nums">
             <template v-if="store.progress">{{ store.progress.phase }}: {{ store.progress.done }} / {{ store.progress.total }} · {{ store.percent }}%</template>
             <template v-else>Starting…</template>
           </div>
         </div>
 
         <template v-if="store.result">
-          <div class="stats">
+          <div class="grid grid-cols-3 gap-3">
             <div class="stat">
-              <div class="value mono">{{ formatDuration(store.result.info.duration_secs) }}</div>
-              <div class="label">{{ store.result.cached ? "from cache" : "rendered" }} · {{ store.result.events.length }} notes</div>
+              <div class="stat-value">{{ formatDuration(store.result.info.duration_secs) }}</div>
+              <div class="stat-label">{{ store.result.cached ? "from cache" : "rendered" }} · {{ store.result.events.length }} notes</div>
             </div>
             <div class="stat">
-              <div class="value mono">{{ store.result.info.slots.length }}</div>
-              <div class="label">sample slots used</div>
+              <div class="stat-value">{{ store.result.info.slots.length }}</div>
+              <div class="stat-label">sample slots used</div>
             </div>
-            <div class="stat" :class="{ bad: store.missingSlots.length || store.result.info.unmapped_notes }">
-              <div class="value mono">{{ store.missingSlots.length + store.result.info.unmapped_notes }}</div>
-              <div class="label">silent: missing files / unmapped notes</div>
+            <div class="stat">
+              <div class="stat-value" :class="{ 'text-bad': store.missingSlots.length || store.result.info.unmapped_notes }">{{ store.missingSlots.length + store.result.info.unmapped_notes }}</div>
+              <div class="stat-label">silent: missing files / unmapped notes</div>
             </div>
           </div>
-          <div class="msg warn" v-if="store.result.info.limited">The mix was scaled down to avoid clipping (chords add up); relative levels are kept.</div>
+          <div class="msg msg-warn" v-if="store.result.info.limited">The mix was scaled down to avoid clipping (chords add up); relative levels are kept.</div>
 
-          <div class="panel col">
+          <div class="panel flex flex-col gap-2.5">
             <h3>Sample slots used</h3>
-            <table class="table">
+            <table class="table [&_th:first-child]:w-[72px] [&_td:first-child]:w-[72px] [&_th:nth-child(2)]:w-[72px] [&_td:nth-child(2)]:w-[72px]">
               <thead>
-                <tr><th>Key zone</th><th>Layer</th><th>File</th><th class="num">Notes</th></tr>
+                <tr><th>Key zone</th><th>Layer</th><th>File</th><th class="num w-[60px]">Notes</th></tr>
               </thead>
               <tbody>
-                <tr v-for="s in store.result.info.slots" :key="s.sample" :class="{ missing: s.error }">
-                  <td class="mono">{{ noteName(s.zone_pitch) }}</td>
-                  <td class="mono">{{ s.layer_velocity.toFixed(2) }}</td>
-                  <td class="mono ellipsis" :title="s.error ?? s.sample">{{ s.sample }}<span v-if="s.error"> — {{ s.error }}</span></td>
-                  <td class="num mono">{{ s.notes }}</td>
+                <tr v-for="s in store.result.info.slots" :key="s.sample" :class="{ 'text-bad': s.error }">
+                  <td class="tabular-nums">{{ noteName(s.zone_pitch) }}</td>
+                  <td class="tabular-nums">{{ s.layer_velocity.toFixed(2) }}</td>
+                  <td class="tabular-nums truncate" :title="s.error ?? s.sample">{{ s.sample }}<span v-if="s.error"> — {{ s.error }}</span></td>
+                  <td class="num tabular-nums w-[60px]">{{ s.notes }}</td>
                 </tr>
               </tbody>
             </table>
@@ -239,24 +240,3 @@ function onPointerUp() {
     </div>
   </div>
 </template>
-
-<style scoped>
-.multis { display: flex; flex-direction: column; gap: 4px; max-height: 60vh; overflow: auto; }
-.multis button { display: flex; gap: 8px; align-items: center; text-align: left; }
-.templates { display: flex; gap: 6px; flex-wrap: wrap; }
-.field { display: flex; gap: 6px; align-items: center; }
-.stat.bad .value { color: var(--bad); }
-.roll { width: 100%; height: 180px; background: var(--bg-3); border-radius: 4px; }
-.roll.seekable { cursor: col-resize; }
-.roll .played { fill: var(--fg); opacity: 0.06; }
-.roll .playhead { stroke: var(--fg); stroke-width: 1.5px; opacity: 0.9; }
-.roll-foot { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
-.legend { display: inline-flex; align-items: center; gap: 4px; }
-.swatch { display: inline-block; width: 14px; height: 10px; border-radius: 2px; }
-.table { width: 100%; border-collapse: collapse; font-size: 12px; table-layout: fixed; }
-.table th { text-align: left; color: var(--fg-dim); font-weight: 500; padding: 4px 6px; border-bottom: 1px solid var(--line); }
-.table td { padding: 3px 6px; border-bottom: 1px solid var(--bg-3); }
-.table th:first-child, .table td:first-child, .table th:nth-child(2), .table td:nth-child(2) { width: 72px; }
-.table .num { text-align: right; width: 60px; }
-.table tr.missing td { color: var(--bad); }
-</style>

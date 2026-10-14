@@ -17,29 +17,28 @@ function open(tool: Tool) {
 </script>
 
 <template>
-  <div class="screen home">
-    <div class="home-intro">
-      <h2>Tontools</h2>
-      <div class="dim">A toolbox for the Elektron Tonverk.</div>
+  <div class="flex-1 overflow-auto px-6 py-5 flex flex-col gap-7 max-w-[980px]">
+    <div>
+      <h2 class="text-[22px] tracking-[.04em] mb-1">Tontools</h2>
+      <div class="text-fg-dim">A toolbox for the Elektron Tonverk.</div>
     </div>
 
-    <section v-for="group in groups" :key="group" class="home-group">
-      <h3>{{ group }}</h3>
-      <div class="tool-grid">
+    <section v-for="group in groups" :key="group">
+      <h3 class="tracking-[.08em] mb-2.5">{{ group }}</h3>
+      <div class="grid grid-cols-[repeat(auto-fill,minmax(280px,1fr))] gap-3">
         <button
           v-for="tool in byGroup(group)"
           :key="tool.id"
-          class="tool-card"
-          :class="{ planned: tool.status === 'planned' }"
+          class="flex flex-col items-stretch justify-start gap-2 text-left px-4 py-3.5 rounded-lg bg-bg-2 border border-line hover:bg-bg-3 hover:border-accent disabled:opacity-55 disabled:hover:bg-bg-2 disabled:hover:border-line"
           :disabled="tool.status === 'planned'"
           @click="open(tool)"
         >
-          <div class="tool-head">
-            <component :is="tool.icon" class="tool-icon" />
-            <span class="tool-title">{{ tool.title }}</span>
-            <span v-if="tool.status === 'planned'" class="tool-badge">Coming soon</span>
+          <div class="flex items-center gap-2">
+            <component :is="tool.icon" class="w-5 h-5 shrink-0" :class="tool.status === 'planned' ? 'text-fg-dim' : 'text-accent'" />
+            <span class="font-semibold text-[15px] flex-1">{{ tool.title }}</span>
+            <span v-if="tool.status === 'planned'" class="text-[11px] text-warn border border-warn rounded-full px-2 py-px">Coming soon</span>
           </div>
-          <div class="tool-desc">{{ tool.description }}</div>
+          <div class="text-fg-dim text-[13px] leading-[1.4]">{{ tool.description }}</div>
         </button>
       </div>
     </section>

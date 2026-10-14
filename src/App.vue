@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
+import { Info, Monitor, Moon, Sun, Wrench } from "lucide-vue-next";
 import HomeView from "./views/HomeView.vue";
 import GenerateView from "./views/GenerateView.vue";
 import SliceView from "./views/SliceView.vue";
@@ -12,25 +13,37 @@ import PreviewView from "./views/PreviewView.vue";
 import ThinView from "./views/ThinView.vue";
 import AboutDialog from "./components/AboutDialog.vue";
 import { TOOLS, type ToolId } from "./tools";
-import { Info, Wrench } from "lucide-vue-next";
+import { applyTheme, nextTheme, theme } from "./theme";
 
 type Screen = "home" | ToolId;
 const screen = ref<Screen>("home");
 const current = computed(() => TOOLS.find((t) => t.id === screen.value) ?? null);
 const about = ref(false);
+
+const THEME_ICON = { system: Monitor, dark: Moon, light: Sun } as const;
+const THEME_LABEL = { system: "Theme: system", dark: "Theme: dark", light: "Theme: light" } as const;
 </script>
 
 <template>
-  <div class="layout">
-    <nav class="tabs">
-      <button class="brand" @click="screen = 'home'"><Wrench class="icon" />Tontools</button>
+  <div class="flex flex-col h-full">
+    <nav class="flex items-center gap-0.5 px-3 pt-2 pb-2 bg-bg-2 border-b border-line">
+      <button class="bg-transparent border-none px-1.5 py-1 font-semibold tracking-[.04em] text-fg hover:bg-transparent hover:text-accent" @click="screen = 'home'">
+        <Wrench class="icon" />Tontools
+      </button>
       <template v-if="current">
-        <span class="crumb-sep">/</span>
-        <span class="crumb dim">{{ current.group }}</span>
-        <span class="crumb-sep">/</span>
-        <span class="crumb"><component :is="current.icon" class="icon crumb-icon" />{{ current.title }}</span>
+        <span class="text-fg-dim mx-1.5">/</span>
+        <span class="text-fg-dim">{{ current.group }}</span>
+        <span class="text-fg-dim mx-1.5">/</span>
+        <span class="inline-flex items-center gap-1.5 text-fg"><component :is="current.icon" class="icon text-accent" />{{ current.title }}</span>
       </template>
-      <button class="about-btn" @click="about = true"><Info class="icon" />About</button>
+      <button
+        class="ml-auto bg-transparent border-none px-2 py-1 text-fg-dim hover:bg-transparent hover:text-fg"
+        :title="THEME_LABEL[theme] + ' · click to change'"
+        @click="applyTheme(nextTheme())"
+      >
+        <component :is="THEME_ICON[theme]" class="icon" />
+      </button>
+      <button class="bg-transparent border-none px-2 py-1 text-fg-dim hover:bg-transparent hover:text-fg" @click="about = true"><Info class="icon" />About</button>
     </nav>
     <AboutDialog v-if="about" @close="about = false" />
     <HomeView v-if="screen === 'home'" @open="screen = $event" />

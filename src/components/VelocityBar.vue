@@ -33,33 +33,26 @@ function endDrag() {
 </script>
 
 <template>
-  <div class="vbar" ref="bar" @pointermove="onMove" @pointerup="endDrag" @pointercancel="endDrag">
-    <div v-for="(_, li) in layers" :key="li" class="seg" :class="{ odd: li % 2 }" :style="segStyle(li)">
-      <span class="seg-label mono">{{ bounds[li] }}</span>
+  <div class="relative h-[34px] mt-1.5 mb-[22px] bg-bg-3 rounded touch-none" ref="bar" @pointermove="onMove" @pointerup="endDrag" @pointercancel="endDrag">
+    <div
+      v-for="(_, li) in layers"
+      :key="li"
+      class="absolute top-0 bottom-0 border-l border-bg overflow-hidden"
+      :class="li % 2 ? 'bg-accent/45' : 'bg-accent/30'"
+      :style="segStyle(li)"
+    >
+      <span class="absolute left-1 top-[9px] text-[11px] text-fg tabular-nums">{{ bounds[li] }}</span>
     </div>
     <div
       v-for="(_, li) in layers"
       :key="'h' + li"
       v-show="li > 0"
-      class="handle"
-      :class="{ active: dragging === li }"
+      class="absolute -top-[3px] -bottom-[3px] w-2 -ml-1 rounded-sm cursor-ew-resize hover:opacity-100 hover:bg-accent"
+      :class="dragging === li ? 'opacity-100 bg-accent' : 'opacity-70 bg-fg'"
       :style="{ left: `${(bounds[li] / 128) * 100}%` }"
       :title="`Velocity layer ${li + 1} starts at ${bounds[li]}`"
       @pointerdown="startDrag(li, $event)"
     ></div>
-    <div class="ticks dim mono"><span>0</span><span>32</span><span>64</span><span>96</span><span>127</span></div>
+    <div class="absolute top-[38px] left-0 right-0 flex justify-between text-[10px] text-fg-dim tabular-nums"><span>0</span><span>32</span><span>64</span><span>96</span><span>127</span></div>
   </div>
 </template>
-
-<style scoped>
-.vbar { position: relative; height: 34px; margin: 6px 0 22px; background: var(--bg-3); border-radius: 4px; touch-action: none; }
-.seg { position: absolute; top: 0; bottom: 0; background: #2f4f41; border-left: 1px solid var(--bg); overflow: hidden; }
-.seg.odd { background: #3a5e4e; }
-.seg-label { position: absolute; left: 4px; top: 9px; font-size: 11px; color: var(--fg); }
-.handle {
-  position: absolute; top: -3px; bottom: -3px; width: 8px; margin-left: -4px;
-  background: var(--fg); border-radius: 2px; cursor: ew-resize; opacity: .7;
-}
-.handle:hover, .handle.active { opacity: 1; background: var(--accent); }
-.ticks { position: absolute; top: 38px; left: 0; right: 0; display: flex; justify-content: space-between; font-size: 10px; }
-</style>

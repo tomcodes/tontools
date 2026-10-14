@@ -153,11 +153,19 @@ disclaimer). External links go through `tauri-plugin-opener` (`opener:default` c
 - Rust `Serialize/Deserialize` structs are the source of truth, mirrored in TS in `src/types.ts`.
   App enums are `snake_case` (`linear`, `tight_high`, `ok`…); `.elmulti` keys are `kebab-case`.
 - Sample paths inside the `.elmulti` are relative to its folder (bare file name).
-- UI: dark, one font (system stack), no UI framework. Global CSS in `src/style.css`.
+- UI: Tailwind v4 (`@tailwindcss/vite`), one font (system stack), no component library. `src/style.css` holds
+  the theme tokens (`--bg`, `--bg-2`, `--bg-3`, `--line`, `--fg`, `--fg-dim`, `--accent`, `--on-accent`, `--warn`,
+  `--bad`), exposed to Tailwind through `@theme inline` as `bg-bg-2`, `text-fg-dim`, `border-line`, `text-accent`…
+  (the default palette is dropped: only these tokens exist). Dark is the default; light follows the OS
+  (`prefers-color-scheme`) unless `data-theme="dark"|"light"` is set on `<html>` (`src/theme.ts`, toggle in the
+  top bar, stored in `localStorage`, applied by an inline script in `index.html` before the first paint). Never
+  hard-code a colour in a view: use a token so both themes work. A small `@layer components` in `style.css`
+  names the recurring blocks: `panel`, `msg` + `msg-ok|msg-err|msg-warn`, `stat` + `stat-value|stat-label`,
+  `field` (+ `unit`), `list-box`, `progress > .bar`, `table` (+ `num`), `primary` (accent button), `icon`.
+  Everything else is utilities in the templates; views have no `<style>` block.
 - Icons: Lucide (`lucide-vue-next`), imported by name where used. Every tool has an `icon` component in
-  `src/tools.ts` (Home card + top bar). In a button, an icon goes first with `class="icon"` (sized in
-  `style.css`; buttons are `inline-flex`); the pickers that list cards or projects carry
-  `style="text-align: left"`, which keeps their label left-aligned.
+  `src/tools.ts` (Home card + top bar). In a button, an icon goes first with `class="icon"` (buttons are
+  `inline-flex`); list-style buttons (card pickers, project lists) take `justify-start text-left`.
 
 ## `.elmulti` format (TOML, exact)
 

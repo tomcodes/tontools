@@ -36,15 +36,15 @@ function setKeep(v: boolean) {
 </script>
 
 <template>
-  <div class="sample">
-    <div class="head">
-      <span class="mono dim" style="width: 36px">≥{{ velocity127 }}</span>
-      <span class="name mono" :title="store.samplePath(slot)">{{ slot.sample }}</span>
-      <span class="dim mono" v-if="info">{{ info.frames }} samples · {{ info.duration_secs.toFixed(2) }} s</span>
-      <span class="dim" v-else>file not found</span>
-      <button @click="store.play(slot)" title="Play"><Play class="icon" /></button>
+  <div class="border-t border-line py-2">
+    <div class="flex gap-2.5 items-center">
+      <span class="tabular-nums text-fg-dim w-9">≥{{ velocity127 }}</span>
+      <span class="flex-1 truncate tabular-nums" :title="store.samplePath(slot)">{{ slot.sample }}</span>
+      <span class="text-fg-dim tabular-nums" v-if="info">{{ info.frames }} samples · {{ info.duration_secs.toFixed(2) }} s</span>
+      <span class="text-fg-dim" v-else>file not found</span>
+      <button class="px-2 py-0.5" @click="store.play(slot)" title="Play"><Play class="icon" /></button>
     </div>
-    <div class="fields">
+    <div class="flex gap-3.5 items-center flex-wrap mt-1.5 text-fg-dim [&_input[type=number]]:w-[100px] [&_input]:ml-1 [&_select]:ml-1">
       <label>Loop Mode
         <select :value="slot['loop-mode'] ?? 'Off'" @change="setMode(($event.target as HTMLSelectElement).value as 'Forward' | 'Off')">
           <option value="Off">Off</option>
@@ -55,19 +55,9 @@ function setKeep(v: boolean) {
         <label>Loop Start <input type="number" min="0" :max="info?.frames" :value="slot['loop-start'] ?? ''" @change="setNum('loop-start', ($event.target as HTMLInputElement).value)" /></label>
         <label>Loop End <input type="number" min="0" :max="info?.frames" :value="slot['loop-end'] ?? ''" @change="setNum('loop-end', ($event.target as HTMLInputElement).value)" /></label>
         <label>Loop Crossfade <input type="number" min="0" :value="slot['loop-crossfade'] ?? ''" @change="setNum('loop-crossfade', ($event.target as HTMLInputElement).value)" /></label>
-        <label><input type="checkbox" :checked="slot['keep-looping-on-release'] ?? false" @change="setKeep(($event.target as HTMLInputElement).checked)" /> Keep Looping On Release</label>
+        <label class="flex items-center gap-1.5"><input type="checkbox" class="ml-0" :checked="slot['keep-looping-on-release'] ?? false" @change="setKeep(($event.target as HTMLInputElement).checked)" /> Keep Looping On Release</label>
         <button disabled title="Automatic loop finder: coming later (rustfft)"><Repeat class="icon" />Find Loop</button>
       </template>
     </div>
   </div>
 </template>
-
-<style scoped>
-.sample { border-top: 1px solid var(--line); padding: 8px 0; }
-.head { display: flex; gap: 10px; align-items: center; }
-.head .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.head button { padding: 2px 8px; }
-.fields { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; margin-top: 6px; color: var(--fg-dim); }
-.fields input[type="number"] { width: 100px; margin-left: 4px; }
-.fields select { margin-left: 4px; }
-</style>

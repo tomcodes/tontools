@@ -41,86 +41,86 @@ async function pickDest() {
 </script>
 
 <template>
-  <div class="screen">
-    <div class="row">
-      <div class="col" style="width: 420px">
-        <div class="panel col">
+  <div class="flex-1 overflow-auto px-6 py-5">
+    <div class="flex gap-5 items-start">
+      <div class="flex flex-col gap-2.5 min-w-0 w-105 shrink-0">
+        <div class="panel flex flex-col gap-2.5">
           <h3>SD Card · User folder</h3>
-          <div class="dim">
-            Only the <span class="mono">User</span> folder of the card is backed up: your projects, presets, multi-sampled
-            instruments, drum sets and single samples. The factory <span class="mono">Elektron</span> folder and the hidden
-            <span class="mono">.system</span> folder are left out.
+          <div class="text-fg-dim">
+            Only the <span class="tabular-nums">User</span> folder of the card is backed up: your projects, presets, multi-sampled
+            instruments, drum sets and single samples. The factory <span class="tabular-nums">Elektron</span> folder and the hidden
+            <span class="tabular-nums">.system</span> folder are left out.
           </div>
-          <div v-if="store.cards.length" class="col" style="gap: 6px">
+          <div v-if="store.cards.length" class="flex flex-col gap-1.5">
             <button
               v-for="c in store.cards"
               :key="c.root"
+              class="justify-start text-left"
               :class="{ primary: store.source === c.user_dir }"
               @click="store.setSource(c.user_dir)"
-              style="text-align: left"
             >
-              {{ c.label }} <span class="dim mono">{{ c.user_dir }}</span>
+              {{ c.label }} <span class="text-fg-dim tabular-nums">{{ c.user_dir }}</span>
             </button>
           </div>
-          <div v-else class="dim">No Tonverk SD card detected. Plug it in and refresh, or locate the card's User folder by hand. Any other folder is refused.</div>
-          <div class="actions">
+          <div v-else class="text-fg-dim">No Tonverk SD card detected. Plug it in and refresh, or locate the card's User folder by hand. Any other folder is refused.</div>
+          <div class="flex gap-2.5 items-center mt-2.5">
             <button @click="store.detect()"><RefreshCw class="icon" />Refresh</button>
             <button @click="pickSource"><FolderOpen class="icon" />Locate User folder…</button>
           </div>
-          <div class="dim mono ellipsis" v-if="store.source" :title="store.source">{{ store.source }}</div>
+          <div class="text-fg-dim tabular-nums truncate" v-if="store.source" :title="store.source">{{ store.source }}</div>
         </div>
 
-        <div class="panel col">
+        <div class="panel flex flex-col gap-2.5">
           <h3>Backup Folder</h3>
-          <div class="dim">
+          <div class="text-fg-dim">
             One folder, kept in sync: new and modified files are copied over, files removed from the card are kept in the backup.
           </div>
-          <div class="actions">
+          <div class="flex gap-2.5 items-center mt-2.5">
             <button @click="pickDest"><FolderOpen class="icon" />Choose folder…</button>
           </div>
-          <div class="dim mono ellipsis" v-if="store.dest" :title="store.dest">{{ store.dest }}</div>
+          <div class="text-fg-dim tabular-nums truncate" v-if="store.dest" :title="store.dest">{{ store.dest }}</div>
         </div>
       </div>
 
-      <div class="col" style="flex: 1">
-        <div class="stats" v-if="store.scan">
+      <div class="flex flex-col gap-2.5 min-w-0 flex-1">
+        <div class="grid grid-cols-3 gap-3" v-if="store.scan">
           <div class="stat">
-            <div class="value mono">{{ store.scan.to_copy.length }}</div>
-            <div class="label">files to copy ({{ formatBytes(store.scan.to_copy_bytes) }})</div>
+            <div class="stat-value">{{ store.scan.to_copy.length }}</div>
+            <div class="stat-label">files to copy ({{ formatBytes(store.scan.to_copy_bytes) }})</div>
           </div>
           <div class="stat">
-            <div class="value mono">{{ store.scan.unchanged_files }}</div>
-            <div class="label">unchanged ({{ formatBytes(store.scan.unchanged_bytes) }})</div>
+            <div class="stat-value">{{ store.scan.unchanged_files }}</div>
+            <div class="stat-label">unchanged ({{ formatBytes(store.scan.unchanged_bytes) }})</div>
           </div>
           <div class="stat">
-            <div class="value mono">{{ store.scan.extra.length }}</div>
-            <div class="label">only in the backup ({{ formatBytes(store.scan.extra_bytes) }})</div>
+            <div class="stat-value">{{ store.scan.extra.length }}</div>
+            <div class="stat-label">only in the backup ({{ formatBytes(store.scan.extra_bytes) }})</div>
           </div>
         </div>
-        <div class="dim" v-else-if="store.scanning">Scanning…</div>
-        <div class="dim" v-else>Pick the SD card and a backup folder to see what would be copied.</div>
+        <div class="text-fg-dim" v-else-if="store.scanning">Scanning…</div>
+        <div class="text-fg-dim" v-else>Pick the SD card and a backup folder to see what would be copied.</div>
 
-        <div class="msg err" v-if="store.error">{{ store.error }}</div>
+        <div class="msg msg-err" v-if="store.error">{{ store.error }}</div>
 
-        <div class="panel col" v-if="store.scan && store.scan.extra.length">
+        <div class="panel flex flex-col gap-2.5" v-if="store.scan && store.scan.extra.length">
           <h3>Deleted on the card</h3>
-          <div class="dim">
+          <div class="text-fg-dim">
             These {{ store.scan.extra.length }} file(s) are in the backup but no longer on the card. They are kept unless you
             confirm their deletion below. This cannot be undone.
           </div>
-          <div class="extra-list mono">
-            <div v-for="f in store.scan.extra.slice(0, 200)" :key="f.rel">{{ f.rel }} <span class="dim">{{ formatBytes(f.size) }}</span></div>
-            <div v-if="store.scan.extra.length > 200" class="dim">… and {{ store.scan.extra.length - 200 }} more</div>
+          <div class="list-box max-h-55 tabular-nums">
+            <div v-for="f in store.scan.extra.slice(0, 200)" :key="f.rel">{{ f.rel }} <span class="text-fg-dim">{{ formatBytes(f.size) }}</span></div>
+            <div v-if="store.scan.extra.length > 200" class="text-fg-dim">… and {{ store.scan.extra.length - 200 }} more</div>
           </div>
-          <label class="check">
+          <label class="flex items-center gap-2 cursor-pointer">
             <input type="checkbox" v-model="store.deleteExtras" :disabled="store.running" />
             Also delete these {{ store.scan.extra.length }} file(s) from the backup
           </label>
         </div>
 
-        <div class="panel col">
+        <div class="panel flex flex-col gap-2.5">
           <h3>Run</h3>
-          <div class="actions">
+          <div class="flex gap-2.5 items-center">
             <button class="primary" :disabled="!store.ready || !store.hasWork" @click="startWithConfirmation">
               <HardDrive class="icon" />
               <template v-if="!store.scan || store.hasWork">
@@ -133,21 +133,21 @@ async function pickDest() {
 
           <template v-if="store.running && store.progress">
             <div class="progress"><div class="bar" :style="{ width: store.percent + '%' }"></div></div>
-            <div class="dim mono">
+            <div class="text-fg-dim tabular-nums">
               {{ store.percent }}% · {{ store.progress.done_files }} / {{ store.progress.total_files }} files ·
               {{ formatBytes(store.progress.done_bytes) }} / {{ formatBytes(store.progress.total_bytes) }}
               <template v-if="store.etaSecs !== null"> · about {{ formatDuration(store.etaSecs) }} left</template>
             </div>
-            <div class="dim mono ellipsis" :title="store.progress.current">{{ store.progress.current }}</div>
+            <div class="text-fg-dim tabular-nums truncate" :title="store.progress.current">{{ store.progress.current }}</div>
           </template>
 
-          <div class="msg" :class="store.summary.cancelled || store.summary.errors.length ? 'warn' : 'ok'" v-if="store.summary">
+          <div class="msg" :class="store.summary.cancelled || store.summary.errors.length ? 'msg-warn' : 'msg-ok'" v-if="store.summary">
             <div v-if="store.summary.cancelled">Cancelled.</div>
             <div>
               {{ store.summary.copied_files }} file(s) copied ({{ formatBytes(store.summary.copied_bytes) }}), {{ store.summary.unchanged_files }} unchanged<template v-if="store.summary.deleted_files">, {{ store.summary.deleted_files }} deleted from the backup</template><template v-if="store.summary.extra_files">, {{ store.summary.extra_files }} kept although gone from the card</template>.
             </div>
             <div v-if="store.summary.errors.length">{{ store.summary.errors.length }} error(s):</div>
-            <div v-for="(e, i) in store.summary.errors.slice(0, 10)" :key="i" class="mono">{{ e }}</div>
+            <div v-for="(e, i) in store.summary.errors.slice(0, 10)" :key="i" class="tabular-nums">{{ e }}</div>
           </div>
         </div>
       </div>

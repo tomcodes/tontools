@@ -40,25 +40,14 @@ async function browse() {
 </script>
 
 <template>
-  <div class="drop" :class="{ hover }" @click="browse">
-    <Upload class="drop-icon" />
-    <div class="drop-label">{{ label }}</div>
-    <div class="dim" v-if="hint">{{ hint }}</div>
-    <div class="dim">Drop a file here or click to browse</div>
+  <div
+    class="group border border-dashed rounded-md p-[18px] text-center cursor-pointer hover:border-accent hover:bg-bg-3"
+    :class="hover ? 'border-accent bg-bg-3' : 'border-line bg-bg-2'"
+    @click="browse"
+  >
+    <Upload class="w-[22px] h-[22px] mx-auto mb-1.5 group-hover:text-accent" :class="hover ? 'text-accent' : 'text-fg-dim'" />
+    <div class="font-semibold mb-1">{{ label }}</div>
+    <div class="text-fg-dim" v-if="hint">{{ hint }}</div>
+    <div class="text-fg-dim">Drop a file here or click to browse</div>
   </div>
 </template>
-
-<style scoped>
-.drop {
-  border: 1px dashed var(--line);
-  border-radius: 6px;
-  padding: 18px;
-  text-align: center;
-  cursor: pointer;
-  background: var(--bg-2);
-}
-.drop:hover, .drop.hover { border-color: var(--accent); background: var(--bg-3); }
-.drop-label { font-weight: 600; margin-bottom: 4px; }
-.drop-icon { width: 22px; height: 22px; color: var(--fg-dim); margin-bottom: 6px; }
-.drop:hover .drop-icon, .drop.hover .drop-icon { color: var(--accent); }
-</style>

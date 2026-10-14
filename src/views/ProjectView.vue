@@ -89,62 +89,62 @@ function toggle(id: number) {
 </script>
 
 <template>
-  <div class="screen">
-    <div class="row">
-      <div class="col" style="width: 320px; flex-shrink: 0">
-        <div class="panel col">
+  <div class="flex-1 overflow-auto px-6 py-5">
+    <div class="flex gap-5 items-start">
+      <div class="flex flex-col gap-2.5 min-w-0 w-80 shrink-0">
+        <div class="panel flex flex-col gap-2.5">
           <h3>SD Card · User folder</h3>
-          <div v-if="store.cards.length" class="col" style="gap: 6px">
+          <div v-if="store.cards.length" class="flex flex-col gap-1.5">
             <button
               v-for="c in store.cards"
               :key="c.root"
+              class="justify-start text-left"
               :class="{ primary: store.userDir === c.user_dir }"
               @click="store.setUserDir(c.user_dir)"
-              style="text-align: left"
             >
-              {{ c.label }} <span class="dim mono">{{ c.user_dir }}</span>
+              {{ c.label }} <span class="text-fg-dim tabular-nums">{{ c.user_dir }}</span>
             </button>
           </div>
-          <div v-else class="dim">No Tonverk SD card detected. Plug it in and refresh, or locate the User folder by hand.</div>
-          <div class="actions">
+          <div v-else class="text-fg-dim">No Tonverk SD card detected. Plug it in and refresh, or locate the User folder by hand.</div>
+          <div class="flex gap-2.5 items-center mt-2.5">
             <button @click="store.detect()"><RefreshCw class="icon" />Refresh</button>
             <button @click="pickUserDir"><FolderOpen class="icon" />Locate User folder…</button>
           </div>
-          <div class="dim mono ellipsis" v-if="store.userDir" :title="store.userDir">{{ store.userDir }}</div>
+          <div class="text-fg-dim tabular-nums truncate" v-if="store.userDir" :title="store.userDir">{{ store.userDir }}</div>
         </div>
 
-        <div class="panel col">
+        <div class="panel flex flex-col gap-2.5">
           <h3>Projects</h3>
-          <div v-if="store.projects.length" class="col" style="gap: 6px">
+          <div v-if="store.projects.length" class="flex flex-col gap-1.5">
             <button
               v-for="p in store.projects"
               :key="p"
+              class="justify-start text-left"
               :class="{ primary: store.selected === p }"
               @click="store.open(p)"
-              style="text-align: left"
             >
-              {{ baseName(p) }} <span class="dim" v-if="store.isActive(p)" title="Currently loaded on the Tonverk">· active</span>
+              {{ baseName(p) }} <span class="text-fg-dim" v-if="store.isActive(p)" title="Currently loaded on the Tonverk">· active</span>
             </button>
           </div>
-          <div v-else-if="store.userDir" class="dim">No project found in this User folder.</div>
-          <div v-else class="dim">Pick the User folder to list its projects.</div>
-          <div class="actions">
+          <div v-else-if="store.userDir" class="text-fg-dim">No project found in this User folder.</div>
+          <div v-else class="text-fg-dim">Pick the User folder to list its projects.</div>
+          <div class="flex gap-2.5 items-center mt-2.5">
             <button @click="pickProject"><FolderOpen class="icon" />Open project folder…</button>
           </div>
-          <div class="dim">Inspection is read only.</div>
+          <div class="text-fg-dim">Inspection is read only.</div>
         </div>
 
-        <div class="panel col" v-if="store.info">
+        <div class="panel flex flex-col gap-2.5" v-if="store.info">
           <h3>Rename</h3>
-          <div class="dim" v-if="store.selectedIsActive">
+          <div class="text-fg-dim" v-if="store.selectedIsActive">
             This project is loaded on the Tonverk, which remembers it by name: load another project on the device
             before renaming this one.
           </div>
           <template v-else>
-            <div class="dim">Renames the project folder. Do this with the card out of the Tonverk.</div>
+            <div class="text-fg-dim">Renames the project folder. Do this with the card out of the Tonverk.</div>
             <input v-model="newName" placeholder="New project name" @keydown.enter="rename" :disabled="renaming" />
-            <div class="msg warn" v-if="newNameProblem">{{ newNameProblem }}</div>
-            <div class="actions">
+            <div class="msg msg-warn" v-if="newNameProblem">{{ newNameProblem }}</div>
+            <div class="flex gap-2.5 items-center mt-2.5">
               <button class="primary" :disabled="!newName.trim() || !!newNameProblem || renaming" @click="rename">
                 <Pencil class="icon" />
                 {{ renaming ? "Renaming…" : "Rename project" }}
@@ -153,15 +153,15 @@ function toggle(id: number) {
           </template>
         </div>
 
-        <div class="panel col" v-if="store.info">
+        <div class="panel flex flex-col gap-2.5" v-if="store.info">
           <h3>Duplicate</h3>
-          <div class="dim">
+          <div class="text-fg-dim">
             Copies the whole project folder next to the original. Samples are not copied: both projects share them.
             Do this with the card out of the Tonverk, and check it shows up in the project list on the machine.
           </div>
           <input v-model="copyName" placeholder="New project name" @keydown.enter="duplicate" :disabled="copying" />
-          <div class="msg warn" v-if="copyNameProblem">{{ copyNameProblem }}</div>
-          <div class="actions">
+          <div class="msg msg-warn" v-if="copyNameProblem">{{ copyNameProblem }}</div>
+          <div class="flex gap-2.5 items-center mt-2.5">
             <button class="primary" :disabled="!copyName.trim() || !!copyNameProblem || copying" @click="duplicate">
               <Copy class="icon" />
               {{ copying ? "Copying…" : "Duplicate project" }}
@@ -170,52 +170,52 @@ function toggle(id: number) {
         </div>
       </div>
 
-      <div class="col" style="flex: 1">
-        <div class="msg err" v-if="store.error">{{ store.error }}</div>
-        <div class="dim" v-if="store.loading">Reading project…</div>
+      <div class="flex flex-col gap-2.5 min-w-0 flex-1">
+        <div class="msg msg-err" v-if="store.error">{{ store.error }}</div>
+        <div class="text-fg-dim" v-if="store.loading">Reading project…</div>
 
         <template v-if="store.info">
-          <div class="stats">
+          <div class="grid grid-cols-3 gap-3">
             <div class="stat">
-              <div class="value mono">{{ store.info.mappings.length }}</div>
-              <div class="label">multi-samples</div>
+              <div class="stat-value">{{ store.info.mappings.length }}</div>
+              <div class="stat-label">multi-samples</div>
             </div>
             <div class="stat">
-              <div class="value mono">{{ store.info.samples.length }}</div>
-              <div class="label">samples referenced</div>
+              <div class="stat-value">{{ store.info.samples.length }}</div>
+              <div class="stat-label">samples referenced</div>
             </div>
-            <div class="stat" :class="{ bad: store.info.missing_samples }">
-              <div class="value mono">{{ store.info.missing_samples }}</div>
-              <div class="label">missing from the card</div>
+            <div class="stat">
+              <div class="stat-value" :class="{ 'text-bad': store.info.missing_samples }">{{ store.info.missing_samples }}</div>
+              <div class="stat-label">missing from the card</div>
             </div>
           </div>
           <div class="panel">
-            <div class="facts">
-              <span class="dim">Project</span><span>{{ store.info.name }} <span class="dim mono">{{ store.info.version_tag }}</span></span>
-              <span class="dim">Created</span><span>{{ formatDate(store.info.created) }}</span>
-              <span class="dim">Last saved</span><span>{{ formatDate(store.info.last_saved) }}</span>
-              <span class="dim">Project folder</span><span class="mono">{{ formatBytes(store.info.project_bytes) }}</span>
-              <span class="dim">User samples</span>
-              <span class="mono">{{ store.info.user_sample_count }} files · {{ formatBytes(store.info.user_sample_bytes) }}</span>
-              <span class="dim">Factory samples</span>
-              <span class="mono">{{ store.info.factory_sample_count }} files · {{ formatBytes(store.info.factory_sample_bytes) }}</span>
-              <span class="dim">Sequencer</span>
-              <span class="mono">{{ store.info.patterns }} pattern(s) · {{ store.info.sequences }} sequence(s) · {{ store.info.songs }} song(s)</span>
+            <div class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-[3px]">
+              <span class="text-fg-dim">Project</span><span>{{ store.info.name }} <span class="text-fg-dim tabular-nums">{{ store.info.version_tag }}</span></span>
+              <span class="text-fg-dim">Created</span><span>{{ formatDate(store.info.created) }}</span>
+              <span class="text-fg-dim">Last saved</span><span>{{ formatDate(store.info.last_saved) }}</span>
+              <span class="text-fg-dim">Project folder</span><span class="tabular-nums">{{ formatBytes(store.info.project_bytes) }}</span>
+              <span class="text-fg-dim">User samples</span>
+              <span class="tabular-nums">{{ store.info.user_sample_count }} files · {{ formatBytes(store.info.user_sample_bytes) }}</span>
+              <span class="text-fg-dim">Factory samples</span>
+              <span class="tabular-nums">{{ store.info.factory_sample_count }} files · {{ formatBytes(store.info.factory_sample_bytes) }}</span>
+              <span class="text-fg-dim">Sequencer</span>
+              <span class="tabular-nums">{{ store.info.patterns }} pattern(s) · {{ store.info.sequences }} sequence(s) · {{ store.info.songs }} song(s)</span>
             </div>
           </div>
-          <div class="msg warn" v-for="w in store.info.warnings" :key="w">{{ w }}</div>
+          <div class="msg msg-warn" v-for="w in store.info.warnings" :key="w">{{ w }}</div>
 
-          <div class="panel col" v-if="store.missing.length">
+          <div class="panel flex flex-col gap-2.5" v-if="store.missing.length">
             <h3>Missing samples</h3>
-            <div class="dim">Referenced by the project but not found on the card. The Tonverk will play silence for these.</div>
-            <div class="list mono">
-              <div v-for="s in store.missing" :key="s.id" class="ellipsis" :title="s.path">{{ s.path }}</div>
+            <div class="text-fg-dim">Referenced by the project but not found on the card. The Tonverk will play silence for these.</div>
+            <div class="list-box max-h-50 tabular-nums">
+              <div v-for="s in store.missing" :key="s.id" class="truncate" :title="s.path">{{ s.path }}</div>
             </div>
           </div>
 
-          <div class="panel col">
+          <div class="panel flex flex-col gap-2.5">
             <h3>Multi-samples</h3>
-            <div class="dim" v-if="!store.info.mappings.length">This project uses no multi-sample.</div>
+            <div class="text-fg-dim" v-if="!store.info.mappings.length">This project uses no multi-sample.</div>
             <table class="table" v-else>
               <thead>
                 <tr>
@@ -230,30 +230,30 @@ function toggle(id: number) {
               </thead>
               <tbody>
                 <template v-for="m in store.info.mappings" :key="m.id">
-                  <tr class="clickable" @click="toggle(m.id)">
-                    <td>{{ m.name || "(unnamed)" }} <span class="dim" v-if="instances(m) > 1" title="Loaded on several tracks, each with its own copy">×{{ instances(m) }}</span></td>
-                    <td class="mono ellipsis" :class="{ bad: m.source_exists === false }" :title="m.loaded_from ?? ''">
+                  <tr class="cursor-pointer hover:[&>td]:bg-bg-3" @click="toggle(m.id)">
+                    <td>{{ m.name || "(unnamed)" }} <span class="text-fg-dim" v-if="instances(m) > 1" title="Loaded on several tracks, each with its own copy">×{{ instances(m) }}</span></td>
+                    <td class="tabular-nums truncate" :class="{ 'text-bad': m.source_exists === false }" :title="m.loaded_from ?? ''">
                       <template v-if="m.loaded_from">{{ m.loaded_from }}<template v-if="m.source_exists === false"> (missing)</template></template>
-                      <span class="dim" v-else>—</span>
+                      <span class="text-fg-dim" v-else>—</span>
                     </td>
-                    <td class="mono">{{ keyRange(m) }}</td>
-                    <td class="num mono">{{ m.key_zones.length }}</td>
-                    <td class="num mono">{{ layersSummary(m) }}</td>
-                    <td class="num mono">{{ m.slot_count }}</td>
-                    <td class="num mono">{{ m.sample_ids.length }}</td>
+                    <td class="tabular-nums">{{ keyRange(m) }}</td>
+                    <td class="num tabular-nums">{{ m.key_zones.length }}</td>
+                    <td class="num tabular-nums">{{ layersSummary(m) }}</td>
+                    <td class="num tabular-nums">{{ m.slot_count }}</td>
+                    <td class="num tabular-nums">{{ m.sample_ids.length }}</td>
                   </tr>
                   <tr v-if="store.openMapping === m.id">
                     <td colspan="7">
-                      <div class="zones mono">
-                        <div v-for="(z, zi) in m.key_zones" :key="zi" class="zone">
-                          <div class="zone-head">
-                            {{ noteName(z.pitch) }} <span class="dim">key center {{ z.key_center.toFixed(1) }}</span>
+                      <div class="flex flex-col gap-1.5 max-h-90 overflow-auto text-[11px] tabular-nums">
+                        <div v-for="(z, zi) in m.key_zones" :key="zi">
+                          <div class="font-semibold mb-0.5">
+                            {{ noteName(z.pitch) }} <span class="text-fg-dim">key center {{ z.key_center.toFixed(1) }}</span>
                           </div>
-                          <div v-for="(l, li) in z.velocity_layers" :key="li" class="layer">
-                            <span class="dim">v{{ l.nominal_velocity }}</span>
+                          <div v-for="(l, li) in z.velocity_layers" :key="li" class="grid grid-cols-[40px_1fr_auto] gap-x-2.5 items-baseline">
+                            <span class="text-fg-dim">v{{ l.nominal_velocity }}</span>
                             <template v-for="(s, si) in l.sample_slots" :key="si">
-                              <span class="ellipsis" :title="samplePath(s.sample_id)">{{ samplePath(s.sample_id) }}</span>
-                              <span class="dim">
+                              <span class="truncate" :title="samplePath(s.sample_id)">{{ samplePath(s.sample_id) }}</span>
+                              <span class="text-fg-dim">
                                 <template v-if="s.loop_mode && s.loop_mode !== 'Off'">loop {{ s.loop_mode }} {{ s.loop_start }}–{{ s.loop_end }}<template v-if="s.loop_crossfade"> xf {{ s.loop_crossfade }}</template></template>
                                 <template v-if="s.trim_start !== null || s.trim_end !== null"> trim {{ s.trim_start ?? 0 }}–{{ s.trim_end ?? "end" }}</template>
                               </span>
@@ -268,9 +268,9 @@ function toggle(id: number) {
             </table>
           </div>
 
-          <div class="panel col">
+          <div class="panel flex flex-col gap-2.5">
             <h3>Samples</h3>
-            <div class="dim">
+            <div class="text-fg-dim">
               Every sample the project knows about, with the number of multi-sample slots pointing at it. A count of 0
               means the sample is used elsewhere in the project, such as a drum set or a preset.
             </div>
@@ -279,38 +279,21 @@ function toggle(id: number) {
                 <tr>
                   <th>Path on the card</th>
                   <th class="num">Slots</th>
-                  <th>On card</th>
+                  <th class="w-[72px]">On card</th>
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="s in store.info.samples" :key="s.id" :class="{ missing: s.exists === false }">
-                  <td class="mono ellipsis" :title="s.path">{{ s.path }}</td>
-                  <td class="num mono">{{ s.slot_uses }}</td>
+                <tr v-for="s in store.info.samples" :key="s.id" :class="{ 'text-bad': s.exists === false }">
+                  <td class="tabular-nums truncate" :title="s.path">{{ s.path }}</td>
+                  <td class="num tabular-nums">{{ s.slot_uses }}</td>
                   <td>{{ s.exists === null ? "?" : s.exists ? "yes" : "missing" }}</td>
                 </tr>
               </tbody>
             </table>
           </div>
         </template>
-        <div class="dim" v-else-if="!store.loading && !store.error">Pick a project to see what it references.</div>
+        <div class="text-fg-dim" v-else-if="!store.loading && !store.error">Pick a project to see what it references.</div>
       </div>
     </div>
   </div>
 </template>
-
-<style scoped>
-.stat.bad .value { color: var(--bad); }
-.facts { display: grid; grid-template-columns: auto 1fr; gap: 3px 16px; }
-.list { max-height: 200px; overflow: auto; background: var(--bg-3); border-radius: 4px; padding: 8px 10px; font-size: 12px; line-height: 1.5; }
-.table { width: 100%; border-collapse: collapse; font-size: 12px; table-layout: fixed; }
-.table th { text-align: left; color: var(--fg-dim); font-weight: 500; padding: 4px 6px; border-bottom: 1px solid var(--line); }
-.table td { padding: 4px 6px; border-bottom: 1px solid var(--bg-3); vertical-align: top; }
-.table .num { text-align: right; width: 72px; }
-.table th:nth-child(3):last-child, .table td:nth-child(3):last-child { width: 72px; }
-.table tr.clickable { cursor: pointer; }
-.table tr.clickable:hover td { background: var(--bg-3); }
-.table tr.missing td, .table td.bad { color: var(--bad); }
-.zones { display: flex; flex-direction: column; gap: 6px; max-height: 360px; overflow: auto; font-size: 11px; }
-.zone-head { font-weight: 600; margin-bottom: 2px; }
-.layer { display: grid; grid-template-columns: 40px 1fr auto; gap: 0 10px; align-items: baseline; }
-</style>

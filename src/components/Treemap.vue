@@ -126,31 +126,22 @@ function showLabel(c: Cell) {
 </script>
 
 <template>
-  <div ref="el" class="treemap" @mouseleave="emit('hover', null)">
+  <div ref="el" class="relative w-full h-full overflow-hidden bg-bg-3 rounded-md" @mouseleave="emit('hover', null)">
     <div
       v-for="c in cells"
       :key="c.node.rel || '/'"
-      class="cell"
-      :class="{ dir: c.node.is_dir, file: !c.node.is_dir }"
+      class="absolute overflow-hidden border"
+      :class="c.node.is_dir ? 'border-line cursor-zoom-in hover:border-fg-dim' : 'border-bg hover:brightness-125'"
       :style="{ ...style(c), background: fill(c), zIndex: c.depth }"
       :title="`${c.node.rel}\n${formatBytes(c.node.size)}`"
       @mouseover.stop="emit('hover', c.node)"
       @click.stop="c.node.is_dir && emit('open', c.node)"
     >
-      <span v-if="showLabel(c)" class="label">{{ c.node.name }}</span>
+      <span
+        v-if="showLabel(c)"
+        class="block px-1 text-[11px] leading-4 whitespace-nowrap overflow-hidden text-ellipsis pointer-events-none"
+        :class="c.node.is_dir ? 'text-fg' : 'text-on-swatch'"
+      >{{ c.node.name }}</span>
     </div>
   </div>
 </template>
-
-<style scoped>
-.treemap { position: relative; width: 100%; height: 100%; overflow: hidden; background: var(--bg-3); border-radius: 6px; }
-.cell { position: absolute; overflow: hidden; border: 1px solid var(--bg); }
-.cell.dir { border-color: var(--line); cursor: zoom-in; }
-.cell.file:hover { filter: brightness(1.25); }
-.cell.dir:hover { border-color: var(--fg-dim); }
-.label {
-  display: block; padding: 0 4px; font-size: 11px; line-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  color: var(--fg); pointer-events: none;
-}
-.cell.file .label { color: #101214; mix-blend-mode: normal; }
-</style>

@@ -10,47 +10,48 @@ const store = useEditStore();
 </script>
 
 <template>
-  <div class="screen">
-    <div class="row">
-      <div class="col" style="width: 300px">
-        <div class="panel col">
+  <div class="flex-1 overflow-auto px-6 py-5">
+    <div class="flex gap-5 items-start">
+      <div class="flex flex-col gap-2.5 min-w-0 w-75 shrink-0">
+        <div class="panel flex flex-col gap-2.5">
           <h3>File</h3>
           <DropZone label=".elmulti" :extensions="['elmulti']" @file="store.load" />
-          <div class="mono dim" v-if="store.path">{{ store.path }}</div>
-          <div class="msg err" v-if="store.error">{{ store.error }}</div>
+          <div class="tabular-nums text-fg-dim break-all" v-if="store.path">{{ store.path }}</div>
+          <div class="msg msg-err" v-if="store.error">{{ store.error }}</div>
         </div>
 
-        <div class="panel col" v-if="store.multi">
+        <div class="panel flex flex-col gap-2.5" v-if="store.multi">
           <h3>Multi-sample</h3>
           <div class="field">
             <label>Name</label>
-            <input type="text" v-model="store.multi.name" @input="store.touch" style="width: 170px" />
+            <input type="text" class="w-[170px]" v-model="store.multi.name" @input="store.touch" />
           </div>
-          <div class="dim">{{ store.zones.length }} key zones</div>
-          <div class="actions">
+          <div class="text-fg-dim">{{ store.zones.length }} key zones</div>
+          <div class="flex gap-2.5 items-center mt-2.5">
             <button class="primary" :disabled="!store.dirty" @click="store.save"><Save class="icon" />Save</button>
-            <span class="dim" v-if="store.saved">saved</span>
+            <span class="text-fg-dim" v-if="store.saved">saved</span>
           </div>
         </div>
 
-        <div class="panel col" v-if="store.multi">
+        <div class="panel flex flex-col gap-2.5" v-if="store.multi">
           <h3>Key Zones</h3>
-          <div class="zones">
+          <div class="flex flex-wrap gap-1">
             <button
               v-for="(z, i) in store.zones"
               :key="z.pitch"
-              :class="{ active: i === store.zoneIdx }"
+              class="px-[7px] py-[3px] text-[11px]"
+              :class="{ primary: i === store.zoneIdx }"
               @click="store.zoneIdx = i"
             >{{ noteName(z.pitch) }}</button>
           </div>
         </div>
       </div>
 
-      <div class="col" style="flex: 1" v-if="store.zone">
+      <div class="flex flex-col gap-2.5 min-w-0 flex-1" v-if="store.zone">
         <div class="panel">
-          <h3>Velocity Layers · {{ noteName(store.zone.pitch) }} <span class="dim">(pitch {{ store.zone.pitch }}, key center {{ store.zone["key-center"] }})</span></h3>
+          <h3>Velocity Layers · {{ noteName(store.zone.pitch) }} <span class="text-fg-dim normal-case tracking-normal">(pitch {{ store.zone.pitch }}, key center {{ store.zone["key-center"] }})</span></h3>
           <VelocityBar :layers="store.zone['velocity-layers']" @move="store.setThreshold" />
-          <label class="dim"><input type="checkbox" v-model="store.applyToAllZones" /> Apply to every key zone with the same layer count ({{ store.layerCount }})</label>
+          <label class="text-fg-dim flex items-center gap-2 cursor-pointer"><input type="checkbox" v-model="store.applyToAllZones" /> Apply to every key zone with the same layer count ({{ store.layerCount }})</label>
         </div>
 
         <div class="panel">
@@ -65,13 +66,7 @@ const store = useEditStore();
           </template>
         </div>
       </div>
-      <div class="panel dim" style="flex: 1" v-else>Open a .elmulti file to edit it.</div>
+      <div class="panel text-fg-dim flex-1" v-else>Open a .elmulti file to edit it.</div>
     </div>
   </div>
 </template>
-
-<style scoped>
-.zones { display: flex; flex-wrap: wrap; gap: 4px; }
-.zones button { padding: 3px 7px; font-size: 11px; }
-.zones button.active { background: var(--accent); color: #0f1512; border-color: var(--accent); }
-</style>
