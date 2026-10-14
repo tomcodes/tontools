@@ -75,6 +75,21 @@ disclaimer). External links go through `tauri-plugin-opener` (`opener:default` c
    `export_preview(path)`. The device's exact mapping rules are undocumented: these are assumptions, stated in
    the view.
 
+3c. **Thin Out** — derives a lighter multi-sample from a heavy `.elmulti` without re-rendering (`thin.rs`).
+   A reduction = `ThinOptions { step, layers }`, the same two numbers as the Generate detail levels, so the
+   built-in ladder (`thin::levels()`, derived from `presets::builtin_presets()`, XLite → XHigh) is offered as
+   "levels"; levels finer than the source are greyed out, and "Custom" exposes the two numbers. Key zones: for
+   each ideal pitch `lowest + k × step` the nearest source zone is kept (tie → lower), pitch and key center
+   untouched. Velocity layers: the source layers of a zone are split into `layers` groups of nearly equal size
+   (`pick_layers`): threshold = the group's first layer, sample slots = the group's middle layer (even → upper),
+   so the ranges still partition 0..1. Output `<parent>/<Name>/<Name>.elmulti` + copies of the kept samples
+   (`.tontools-part` then rename; files prefixed `<old sanitized name>_` are renamed to the new prefix); the
+   destination must not exist nor sit inside the source folder; the source is never touched. Commands:
+   `thin_levels`, `inspect_thin(path)` → `ThinSource` (zones, min step, max layers, distinct samples, bytes,
+   missing), `plan_thin(path, options)` → `ThinPlan` (per zone / layer `kept` flags for the preview grid, counts,
+   bytes), `start_thin(path, options, parent, name)` (thread; `thin-progress` { done, total, file } then
+   `thin-done`).
+
 4. **SD Card Backup** — mirrors a folder of the Tonverk SD card (by default `User/`) into one folder on disk.
    No history, no timestamped folders: the same destination is reused. A file is copied when its size differs
    or its mtime differs by more than 2 s (exFAT granularity); unchanged files are skipped. Files missing from
@@ -188,6 +203,7 @@ src-tauri/src/
   slice.rs       slicing + .elmulti construction
   sampler.rs     offline multi-sample renderer (preview)
   templates.rs   preview note sequences
+  thin.rs        Thin Out: lighter multi-sample from an existing .elmulti
   elmulti.rs     Elektron format
   audio.rs       sample playback (rodio), stream opened per playback
   backup.rs      SD card detection + mirror backup
@@ -200,9 +216,9 @@ src-tauri/src/
 src/
   api.ts         invoke/listen wrappers
   types.ts       TS mirrors
-  stores/        generate.ts, slice.ts, edit.ts, backup.ts, storage.ts, project.ts, health.ts, preview.ts (Pinia)
+  stores/        generate.ts, slice.ts, edit.ts, backup.ts, storage.ts, project.ts, health.ts, preview.ts, thin.ts (Pinia)
   tools.ts       tool registry (Home cards + tabs)
-  views/         HomeView, GenerateView, SliceView, EditView, BackupView, StorageView, ProjectView, HealthView, PreviewView
+  views/         HomeView, GenerateView, SliceView, EditView, BackupView, StorageView, ProjectView, HealthView, PreviewView, ThinView
   components/    DropZone, SlotGrid, VelocityBar, SampleEditor, AboutDialog, Treemap
 ```
 
@@ -216,6 +232,9 @@ src/
 - storage: categories by extension / `Projects/`, size tree with descending children, totals and largest files, junk skipped
 - project: synthetic SST written by the test helper `project::tests::write_sst`; samples and mappings decoded, deleted key dropped, missing file flagged, warning on unflushed log, refusal of non-project folders, duplicate next to the original, rename refused for the active project read from a synthetic `.system/active_project`
 - preview: templates stay inside the range and sorted, zone/layer selection, transposition measured on a sine, missing slot file reported, loop sustains past the sample end, limiter
+- thin: levels follow the built-in ladder, nearest-zone picking (step 12 and 3 on a step-2 source), layer grouping
+  (20→4 = thresholds 0/5/10/15, samples 2/7/12/17), end-to-end on a synthetic folder (only kept samples copied and
+  renamed, existing / nested destination refused, missing sample refused)
 - health: synthetic card with every issue kind, unused list order, junk deletion limited to junk under `User/`, odd-chunk WAV header
 
 ## Windows builds

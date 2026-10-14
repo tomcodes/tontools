@@ -469,3 +469,53 @@ pub fn export_preview(state: State<'_, PreviewState>, path: PathBuf) -> Result<(
     let r = inner.last.as_ref().ok_or("nothing rendered yet")?;
     wav::write_24bit(&path, r.info.sample_rate, r.info.channels, &r.samples)
 }
+
+use crate::thin::{self, ThinLevel, ThinOptions, ThinPlan, ThinProgress, ThinSource, ThinSummary};
+
+/// Emitted for each sample copied by Thin Out (payload: `ThinProgress`).
+pub const EVT_THIN_PROGRESS: &str = "thin-progress";
+/// Emitted once at the end (payload: `ThinDone`).
+pub const EVT_THIN_DONE: &str = "thin-done";
+
+#[derive(Clone, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ThinDone {
+    Finished(ThinSummary),
+    Failed { message: String },
+}
+
+#[tauri::command]
+pub fn thin_levels() -> Vec<ThinLevel> {
+    thin::levels()
+}
+
+#[tauri::command]
+pub fn inspect_thin(path: PathBuf) -> Result<ThinSource, String> {
+    thin::inspect(&path).map(|(_, s)| s)
+}
+
+#[tauri::command]
+pub fn plan_thin(path: PathBuf, options: ThinOptions) -> Result<ThinPlan, String> {
+    let (multi, source) = thin::inspect(&path)?;
+    Ok(thin::plan(&multi, &source.dir, options))
+}
+
+/// Writes the reduced multi-sample in a thread: `thin-progress` per copied sample, then `thin-done`.
+#[tauri::command]
+pub fn start_thin(app: AppHandle, path: PathBuf, options: ThinOptions, parent: PathBuf, name: String) -> Result<(), String> {
+    thin::inspect(&path)?;
+    std::thread::Builder::new()
+        .name("thin".into())
+        .spawn(move || {
+            let result = thin::run(&path, options, &parent, &name, |p: &ThinProgress| {
+                let _ = app.emit(EVT_THIN_PROGRESS, p);
+            });
+            let done = match result {
+                Ok(summary) => ThinDone::Finished(summary),
+                Err(message) => ThinDone::Failed { message },
+            };
+            let _ = app.emit(EVT_THIN_DONE, done);
+        })
+        .map(|_| ())
+        .map_err(|e| format!("cannot spawn thin thread: {e}"))
+}

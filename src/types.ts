@@ -390,3 +390,66 @@ export interface PreviewResult {
   high: number;
   cached: boolean;
 }
+
+// Thin Out (src-tauri/src/thin.rs)
+export interface ThinLevel {
+  name: string;
+  step: number;
+  layers: number;
+}
+
+export interface ThinOptions {
+  step: number;
+  layers: number;
+}
+
+export interface ThinSource {
+  path: string;
+  dir: string;
+  name: string;
+  key_zones: number;
+  low: number;
+  high: number;
+  step: number;
+  layers: number;
+  sample_count: number;
+  bytes: number;
+  missing: string[];
+}
+
+export interface ThinLayer {
+  velocity: number;
+  kept: boolean;
+}
+
+export interface ThinZone {
+  pitch: number;
+  note_name: string;
+  kept: boolean;
+  layers: ThinLayer[];
+}
+
+export interface ThinPlan {
+  options: ThinOptions;
+  zones: ThinZone[];
+  key_zones: number;
+  layers: number;
+  sample_count: number;
+  bytes: number;
+}
+
+export interface ThinProgress {
+  done: number;
+  total: number;
+  file: string;
+}
+
+export interface ThinSummary {
+  elmulti_path: string;
+  dir: string;
+  key_zones: number;
+  sample_count: number;
+  bytes: number;
+}
+
+export type ThinDone = ({ kind: "finished" } & ThinSummary) | { kind: "failed"; message: string };

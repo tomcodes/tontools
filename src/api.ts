@@ -96,3 +96,16 @@ export const editApi = {
   saveElmulti: (path: string, multi: ElMulti) => invoke<void>("save_elmulti", { path, multi }),
   sampleInfo: (path: string) => invoke<WavInfo>("sample_info", { path }),
 };
+
+import type { ThinDone, ThinLevel, ThinOptions, ThinPlan, ThinProgress, ThinSource } from "./types";
+
+export const thinApi = {
+  levels: () => invoke<ThinLevel[]>("thin_levels"),
+  inspect: (path: string) => invoke<ThinSource>("inspect_thin", { path }),
+  plan: (path: string, options: ThinOptions) => invoke<ThinPlan>("plan_thin", { path, options }),
+  start: (path: string, options: ThinOptions, parent: string, name: string) =>
+    invoke<void>("start_thin", { path, options, parent, name }),
+  onProgress: (cb: (p: ThinProgress) => void): Promise<UnlistenFn> =>
+    listen<ThinProgress>("thin-progress", (e) => cb(e.payload)),
+  onDone: (cb: (d: ThinDone) => void): Promise<UnlistenFn> => listen<ThinDone>("thin-done", (e) => cb(e.payload)),
+};

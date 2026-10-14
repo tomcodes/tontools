@@ -76,9 +76,9 @@ export const TOOLS: Tool[] = [
   {
     id: "thin_out",
     title: "Thin Out",
-    description: "Shrink an existing multi-sample without re-rendering: drop every other key zone or merge velocity layers.",
+    description: "Derive a lighter multi-sample from a heavy one without re-rendering: pick a detail level, keep fewer key zones and velocity layers, copy only those samples.",
     group: "Multi-sample kit",
-    status: "planned",
+    status: "available",
   },
   {
     id: "kit_from_folder",

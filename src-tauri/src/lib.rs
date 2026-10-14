@@ -15,6 +15,7 @@ pub mod slice;
 pub mod sst;
 pub mod storage;
 pub mod templates;
+pub mod thin;
 pub mod wav;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -63,6 +64,10 @@ pub fn run() {
             commands::start_preview,
             commands::replay_preview,
             commands::export_preview,
+            commands::thin_levels,
+            commands::inspect_thin,
+            commands::plan_thin,
+            commands::start_thin,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
