@@ -257,8 +257,11 @@ src/
   renamed, existing / nested destination refused, missing sample refused)
 - health: synthetic card with every issue kind, unused list order, junk deletion limited to junk under `User/`, odd-chunk WAV header
 
-## Windows builds
+## Windows and macOS builds
 
-No Windows build locally: `.github/workflows/build.yml` runs tests on Ubuntu, then builds the Windows
-installers (`.exe` NSIS, `.msi`) on `windows-latest` via `tauri-apps/tauri-action`. Every push to `main`
-uploads them as the `tontools-windows` artifact; a `v*` tag also attaches them to a draft GitHub release.
+No Windows or macOS build locally: `.github/workflows/build.yml` runs tests on Ubuntu, then builds the Windows
+installers (`.exe` NSIS, `.msi`) on `windows-latest` and a universal macOS `.dmg` (Apple Silicon + Intel, target
+`universal-apple-darwin`) on `macos-latest` via `tauri-apps/tauri-action`. Every push to `main`
+uploads them as the `tontools-windows` and `tontools-macos` artifacts; a `v*` tag also attaches them to a draft GitHub
+release. The `.dmg` is signed and notarized only when the `APPLE_*` secrets are set (certificate, signing identity,
+Apple ID, app-specific password, team ID); otherwise Gatekeeper needs right-click > Open on first launch.
