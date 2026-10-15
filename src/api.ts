@@ -19,7 +19,8 @@ import type {
   SdCard,
   SliceDone,
   SlotResult,
-  StorageReport,
+  StorageDone,
+  StorageProgress,
   TemplateInfo,
   WavInfo,
 } from "./types";
@@ -62,7 +63,11 @@ export const api = {
   onBackupDone: (cb: (d: BackupDone) => void): Promise<UnlistenFn> =>
     listen<BackupDone>("backup-done", (e) => cb(e.payload)),
 
-  scanStorage: (root: string) => invoke<StorageReport>("scan_storage", { root }),
+  startStorageScan: (root: string) => invoke<void>("start_storage_scan", { root }),
+  onStorageProgress: (cb: (p: StorageProgress) => void): Promise<UnlistenFn> =>
+    listen<StorageProgress>("storage-progress", (e) => cb(e.payload)),
+  onStorageDone: (cb: (d: StorageDone) => void): Promise<UnlistenFn> =>
+    listen<StorageDone>("storage-done", (e) => cb(e.payload)),
 
   listProjects: (userDir: string) => invoke<string[]>("list_projects", { userDir }),
   inspectProject: (dir: string) => invoke<ProjectInfo>("inspect_project", { dir }),

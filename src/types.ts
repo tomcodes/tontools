@@ -196,6 +196,15 @@ export interface LargestFile {
   category: FileCategory;
 }
 
+export interface StorageProgress {
+  /** "Counting entries" (total 0, unknown yet) then "Measuring files". */
+  phase: string;
+  done: number;
+  total: number;
+}
+
+export type StorageDone = ({ kind: "finished" } & StorageReport) | { kind: "failed"; message: string };
+
 export interface StorageReport {
   root: string;
   tree: StorageNode;

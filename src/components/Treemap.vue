@@ -6,7 +6,9 @@ import type { StorageNode } from "../types";
 import { CATEGORY_COLOR } from "../stores/storage";
 import { formatBytes } from "../format";
 
-const props = defineProps<{ node: StorageNode }>();
+/** `highlight` = the node hovered elsewhere (the Contents listing): its cell, or the nearest drawn
+ *  ancestor when it is too small or too deep to be drawn, gets an accent outline. */
+const props = defineProps<{ node: StorageNode; highlight?: StorageNode | null }>();
 const emit = defineEmits<{ open: [node: StorageNode]; hover: [node: StorageNode | null] }>();
 
 interface Rect {
@@ -114,6 +116,20 @@ const cells = computed<Cell[]>(() => {
   return out;
 });
 
+const isAncestorOrSelf = (rel: string, of: string) =>
+  rel === of || (of.startsWith(rel) && (of[rel.length] === "/" || of[rel.length] === "\\"));
+
+/** `rel` of the cell to outline: the highlighted node itself, else its deepest drawn ancestor. */
+const highlightRel = computed<string | null>(() => {
+  const target = props.highlight?.rel;
+  if (!target) return null;
+  let best: string | null = null;
+  for (const c of cells.value) {
+    if (isAncestorOrSelf(c.node.rel, target) && (best === null || c.node.rel.length > best.length)) best = c.node.rel;
+  }
+  return best;
+});
+
 function style(c: Cell) {
   return { left: `${c.rect.x}px`, top: `${c.rect.y}px`, width: `${c.rect.w}px`, height: `${c.rect.h}px` };
 }
@@ -131,7 +147,10 @@ function showLabel(c: Cell) {
       v-for="c in cells"
       :key="c.node.rel || '/'"
       class="absolute overflow-hidden border"
-      :class="c.node.is_dir ? 'border-line cursor-zoom-in hover:border-fg-dim' : 'border-bg hover:brightness-125'"
+      :class="[
+        c.node.is_dir ? 'border-line cursor-zoom-in hover:border-fg-dim' : 'border-bg hover:brightness-125',
+        c.node.rel === highlightRel && 'outline-2 -outline-offset-2 outline-accent brightness-125',
+      ]"
       :style="{ ...style(c), background: fill(c), zIndex: c.depth }"
       :title="`${c.node.rel}\n${formatBytes(c.node.size)}`"
       @mouseover.stop="emit('hover', c.node)"

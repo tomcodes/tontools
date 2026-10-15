@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { ChartPie, FolderOpen, RefreshCw } from "lucide-vue-next";
-import { computed, onMounted } from "vue";
+import { ChartPie, FolderOpen, LoaderCircle, RefreshCw } from "lucide-vue-next";
+import { computed, onMounted, reactive, watch } from "vue";
 import { open } from "@tauri-apps/plugin-dialog";
 import { CATEGORY_COLOR, CATEGORY_LABEL, useStorageStore } from "../stores/storage";
 import Treemap from "../components/Treemap.vue";
+import StorageTree from "../components/StorageTree.vue";
 import { formatBytes } from "../format";
 
 const store = useStorageStore();
@@ -21,6 +22,10 @@ const percent = (bytes: number) => {
 
 /** What the status line shows: the hovered node, else the folder currently displayed. */
 const focus = computed(() => store.hovered ?? store.current);
+
+/** Folders unfolded in the ncdu-style listing (`rel` paths); reset by a new scan. */
+const expanded = reactive(new Set<string>());
+watch(() => store.report, () => expanded.clear());
 </script>
 
 <template>
@@ -29,7 +34,7 @@ const focus = computed(() => store.hovered ?? store.current);
       <div class="flex flex-col gap-2.5 min-w-0 w-80 shrink-0">
         <div class="panel flex flex-col gap-2.5">
           <h3>Folder</h3>
-          <div class="text-fg-dim">Pick the SD card's User folder, or any folder on disk.</div>
+          <div class="text-fg-dim">Pick the SD card's User folder, or any folder on disk. The scan starts right away.</div>
           <div v-if="store.cards.length" class="flex flex-col gap-1.5">
             <button
               v-for="c in store.cards"
@@ -49,10 +54,22 @@ const focus = computed(() => store.hovered ?? store.current);
           <div class="flex gap-2.5 items-center mt-2.5">
             <button class="primary" :disabled="!store.root || store.scanning" @click="store.scan()">
               <ChartPie class="icon" />
-              {{ store.scanning ? "Scanning…" : store.report ? "Rescan" : "Scan" }}
+              {{ store.scanning ? "Scanning…" : "Rescan" }}
             </button>
           </div>
           <div class="msg msg-err" v-if="store.error">{{ store.error }}</div>
+          <template v-if="store.scanning">
+            <div class="progress">
+              <div class="bar" :class="{ 'animate-pulse': store.percent === null }" :style="{ width: (store.percent ?? 100) + '%' }"></div>
+            </div>
+            <div class="text-fg-dim tabular-nums inline-flex items-center gap-1.5">
+              <LoaderCircle v-if="store.percent === null" class="icon animate-spin" />
+              <template v-if="store.progress">
+                {{ store.progress.phase }}<template v-if="store.progress.total">: {{ store.progress.done }} / {{ store.progress.total }} · {{ store.percent }}%</template><template v-else-if="store.progress.done">: {{ store.progress.done }}</template>
+              </template>
+              <template v-else>Starting…</template>
+            </div>
+          </template>
         </div>
 
         <div class="panel flex flex-col gap-2.5" v-if="store.report">
@@ -74,14 +91,11 @@ const focus = computed(() => store.hovered ?? store.current);
           </div>
         </div>
 
-        <div class="panel flex flex-col gap-2.5" v-if="store.report">
-          <h3>Largest files</h3>
-          <div class="max-h-70 overflow-auto text-xs leading-normal tabular-nums">
-            <div v-for="f in store.report.largest" :key="f.rel" class="flex gap-2 items-center" :title="f.rel">
-              <span class="inline-block w-2.5 h-2.5 rounded-sm shrink-0" :style="{ background: CATEGORY_COLOR[f.category] }"></span>
-              <span class="truncate flex-1 min-w-0">{{ f.rel }}</span>
-              <span class="text-fg-dim">{{ formatBytes(f.size) }}</span>
-            </div>
+        <div class="panel flex flex-col gap-2.5 min-h-0" v-if="store.report && store.current">
+          <h3>Contents</h3>
+          <div class="text-fg-dim">Biggest first, like ncdu. Click a folder to unfold it; bars are relative to the folder shown.</div>
+          <div class="max-h-[50vh] overflow-auto text-xs leading-normal tabular-nums">
+            <StorageTree :node="store.current" :total="store.current.size" :expanded="expanded" @hover="store.hovered = $event" />
           </div>
         </div>
       </div>
@@ -97,7 +111,7 @@ const focus = computed(() => store.hovered ?? store.current);
             <span class="text-fg-dim ml-auto">{{ formatBytes(store.current.size) }}</span>
           </div>
           <div class="flex-1 min-h-[420px]">
-            <Treemap :node="store.current" @open="store.zoomInto" @hover="store.hovered = $event" />
+            <Treemap :node="store.current" :highlight="store.hovered" @open="store.zoomInto" @hover="store.hovered = $event" />
           </div>
           <div class="flex justify-between gap-3 min-h-[18px] tabular-nums">
             <template v-if="focus">
@@ -107,7 +121,7 @@ const focus = computed(() => store.hovered ?? store.current);
           </div>
           <div class="text-fg-dim">Click a folder to zoom in, use the path above to go back up.</div>
         </template>
-        <div class="text-fg-dim" v-else-if="store.scanning">Scanning…</div>
+        <div class="text-fg-dim" v-else-if="store.scanning">Scanning… the progress is shown on the left.</div>
         <div class="text-fg-dim" v-else>Pick a folder and scan it to see where the space goes.</div>
       </div>
     </div>

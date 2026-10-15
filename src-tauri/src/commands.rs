@@ -229,13 +229,39 @@ pub fn cancel_backup(control: State<'_, BackupControl>) {
     control.cancel.store(true, Ordering::SeqCst);
 }
 
-use crate::storage::{self, StorageReport};
+use crate::storage::{self, StorageProgress, StorageReport};
 
-/// Size tree of a folder for the Storage Report treemap. Synchronous: a full User folder
-/// (~10k files) takes a few seconds at most.
+pub const EVT_STORAGE_PROGRESS: &str = "storage-progress";
+pub const EVT_STORAGE_DONE: &str = "storage-done";
+
+#[derive(Clone, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum StorageDone {
+    Finished(StorageReport),
+    Failed { message: String },
+}
+
+/// Size tree of a folder for the Storage Report treemap, in a thread: emits `storage-progress`
+/// (counting, then measuring) and `storage-done`.
 #[tauri::command]
-pub fn scan_storage(root: PathBuf) -> Result<StorageReport, String> {
-    storage::scan(&root)
+pub fn start_storage_scan(app: AppHandle, root: PathBuf) -> Result<(), String> {
+    if !root.is_dir() {
+        return Err(format!("{} is not a folder", root.display()));
+    }
+    std::thread::Builder::new()
+        .name("storage".into())
+        .spawn(move || {
+            let result = storage::scan_with_progress(&root, |p: &StorageProgress| {
+                let _ = app.emit(EVT_STORAGE_PROGRESS, p);
+            });
+            let done = match result {
+                Ok(report) => StorageDone::Finished(report),
+                Err(message) => StorageDone::Failed { message },
+            };
+            let _ = app.emit(EVT_STORAGE_DONE, done);
+        })
+        .map(|_| ())
+        .map_err(|e| format!("cannot spawn storage thread: {e}"))
 }
 
 use crate::project::{self, ProjectInfo};

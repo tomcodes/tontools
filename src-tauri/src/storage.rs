@@ -93,11 +93,47 @@ fn is_junk(name: &str) -> bool {
     crate::backup::is_junk(name)
 }
 
+/// Progress of a scan: `phase` is "Counting entries" (`total` 0, unknown yet), then
+/// "Measuring files" (`done` / `total` entries), then "Preparing the display" (`total` 0) while the
+/// tree is sorted and handed to the UI.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StorageProgress {
+    pub phase: String,
+    pub done: u64,
+    pub total: u64,
+}
+
+/// How many entries between two progress reports.
+const PROGRESS_EVERY: u64 = 200;
+
+fn walk(root: &Path) -> walkdir::FilterEntry<walkdir::IntoIter, impl FnMut(&walkdir::DirEntry) -> bool> {
+    WalkDir::new(root)
+        .follow_links(false)
+        .min_depth(1)
+        .into_iter()
+        .filter_entry(|e| !e.file_name().to_str().map(is_junk).unwrap_or(false))
+}
+
 /// Builds the size tree of `root`. OS junk files are skipped like in the backup.
 pub fn scan(root: &Path) -> Result<StorageReport, String> {
+    scan_with_progress(root, |_| {})
+}
+
+/// [`scan`] reporting its progress: a first pass counts the entries (cheap, directory listings
+/// only), the second one reads every file size and builds the tree.
+pub fn scan_with_progress(root: &Path, mut on_progress: impl FnMut(&StorageProgress)) -> Result<StorageReport, String> {
     if !root.is_dir() {
         return Err(format!("{} is not a folder", root.display()));
     }
+    let mut total = 0u64;
+    for _ in walk(root).filter_map(Result::ok) {
+        total += 1;
+        if total % PROGRESS_EVERY == 0 {
+            on_progress(&StorageProgress { phase: "Counting entries".into(), done: total, total: 0 });
+        }
+    }
+    let measuring = |done: u64| StorageProgress { phase: "Measuring files".into(), done, total };
+    on_progress(&measuring(0));
     let mut tree = StorageNode {
         name: root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
         rel: PathBuf::new(),
@@ -109,14 +145,13 @@ pub fn scan(root: &Path) -> Result<StorageReport, String> {
     let mut totals: HashMap<FileCategory, CategoryTotal> = HashMap::new();
     let mut files: Vec<LargestFile> = Vec::new();
     let mut dir_count = 0u64;
+    let mut done = 0u64;
 
-    for entry in WalkDir::new(root)
-        .follow_links(false)
-        .min_depth(1)
-        .into_iter()
-        .filter_entry(|e| !e.file_name().to_str().map(is_junk).unwrap_or(false))
-        .filter_map(Result::ok)
-    {
+    for entry in walk(root).filter_map(Result::ok) {
+        done += 1;
+        if done % PROGRESS_EVERY == 0 {
+            on_progress(&measuring(done));
+        }
         let rel = entry.path().strip_prefix(root).unwrap().to_path_buf();
         if entry.file_type().is_dir() {
             dir_count += 1;
@@ -131,6 +166,8 @@ pub fn scan(root: &Path) -> Result<StorageReport, String> {
             insert(&mut tree, &rel, Some((size, category)));
         }
     }
+    on_progress(&measuring(done));
+    on_progress(&StorageProgress { phase: "Preparing the display".into(), done: 0, total: 0 });
     sort_desc(&mut tree);
     files.sort_by(|a, b| b.size.cmp(&a.size).then_with(|| a.rel.cmp(&b.rel)));
     files.truncate(LARGEST_COUNT);
@@ -270,6 +307,21 @@ mod tests {
         assert_eq!(r.largest[0].rel, PathBuf::from("Single Samples/big.wav"));
         assert_eq!(r.largest[1].size, 700);
         assert_eq!(r.largest.len(), 5);
+    }
+
+    #[test]
+    fn reports_progress_in_two_phases() {
+        let root = tmp("progress").join("User");
+        write(&root.join("a/x.wav"), 10);
+        write(&root.join("b/y.wav"), 10);
+        let mut seen = Vec::new();
+        let r = scan_with_progress(&root, |p| seen.push(p.clone())).unwrap();
+        assert_eq!(r.file_count, 2);
+        let measuring: Vec<&StorageProgress> = seen.iter().filter(|p| p.phase == "Measuring files").collect();
+        assert_eq!(seen.last().unwrap().phase, "Preparing the display");
+        assert_eq!(measuring.first().map(|p| p.done), Some(0));
+        let last = measuring.last().unwrap();
+        assert_eq!((last.done, last.total), (4, 4), "a, x.wav, b, y.wav");
     }
 
     #[test]

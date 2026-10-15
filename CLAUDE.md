@@ -103,13 +103,20 @@ disclaimer). External links go through `tauri-plugin-opener` (`opener:default` c
    is restored only if it still validates (card mounted).
 
 5. **Storage Report** — WinDirStat-style treemap of a folder (by default the card's `User` folder, any folder
-   accepted). `scan_storage` (sync, `storage.rs`) walks the folder with `walkdir`, skipping the same OS junk as
-   the backup, and returns `StorageReport { root, tree, total_bytes, file_count, dir_count, by_category, largest }`.
+   accepted). `start_storage_scan(root)` (`storage.rs`, thread) walks the folder with `walkdir`, skipping the same OS
+   junk as the backup, in two passes: a count of the entries, then the sizes. It emits `storage-progress`
+   `{ phase, done, total }` ("Counting entries" with `total` 0, "Measuring files", then "Preparing the display" with
+   `total` 0 while sorting and transferring) every 200 entries, then
+   `storage-done` with `StorageReport { root, tree, total_bytes, file_count, dir_count, by_category, largest }`.
    `tree` is a `StorageNode { name, rel, size, is_dir, category, children }` with children sorted by descending
    size. Categories (`FileCategory`): `sample` (wav/aif/aiff/flac), `multi_sample` (.elmulti), `project` (anything
    under a top-level `Projects/`), `midi`, `other`. `largest` = top 50 files. The squarified layout lives in
    `components/Treemap.vue` (files coloured by category, folders nested up to 4 levels, click a folder to zoom,
-   breadcrumb to go back up); the store keeps the zoom path and the hovered node.
+   breadcrumb to go back up); the store keeps the zoom path and the hovered node in `shallowRef`s (the tree is big and
+   never mutated, deep reactivity would cost seconds). Next to it, `components/StorageTree.vue`
+   is an ncdu-style listing of the folder shown in the treemap: children biggest first, folders unfold in place
+   (the view keeps the set of unfolded `rel` paths), bars relative to that folder. Hovering a row outlines its cell in
+   the treemap (`highlight` prop; the nearest drawn ancestor when the node itself is not drawn).
 
 6. **Project Inspector** — opens a Tonverk project (`User/Projects/<Name>/`, a RocksDB database) read-only and
    lists what it references. `src-tauri/src/sst.rs` parses the block-based SST files directly (footer, index with
@@ -231,7 +238,7 @@ src/
   stores/        generate.ts, slice.ts, edit.ts, backup.ts, storage.ts, project.ts, health.ts, preview.ts, thin.ts (Pinia)
   tools.ts       tool registry (Home cards + tabs)
   views/         HomeView, GenerateView, SliceView, EditView, BackupView, StorageView, ProjectView, HealthView, PreviewView, ThinView
-  components/    DropZone, SlotGrid, VelocityBar, SampleEditor, AboutDialog, Treemap
+  components/    DropZone, SlotGrid, VelocityBar, SampleEditor, AboutDialog, Treemap, StorageTree
 ```
 
 ## Required tests (cargo)
@@ -241,7 +248,8 @@ src/
 - `.elmulti` read/write round trip on the example above (byte-identical output)
 - end-to-end slice on a synthetic WAV, refusal of a non-48 kHz file
 - backup: mirror then skip unchanged, extras kept unless `delete_extras`, cancel between files, refuse nested folders, only a card's `User` folder as source
-- storage: categories by extension / `Projects/`, size tree with descending children, totals and largest files, junk skipped
+- storage: categories by extension / `Projects/`, size tree with descending children, totals and largest files, junk skipped,
+  progress reported in two phases
 - project: synthetic SST written by the test helper `project::tests::write_sst`; samples and mappings decoded, deleted key dropped, missing file flagged, warning on unflushed log, refusal of non-project folders, duplicate next to the original, rename refused for the active project read from a synthetic `.system/active_project`
 - preview: templates stay inside the range and sorted, zone/layer selection, transposition measured on a sine, missing slot file reported, loop sustains past the sample end, limiter
 - thin: levels follow the built-in ladder, nearest-zone picking (step 12 and 3 on a step-2 source), layer grouping

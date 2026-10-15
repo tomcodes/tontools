@@ -51,7 +51,7 @@ pub fn run() {
             commands::cancel_backup,
             commands::load_backup_settings,
             commands::save_backup_settings,
-            commands::scan_storage,
+            commands::start_storage_scan,
             commands::list_projects,
             commands::inspect_project,
             commands::duplicate_project,
