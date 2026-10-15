@@ -85,19 +85,34 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # Universal binary (Apple Silicon + Intel) in one .dmg. Signing and notarization only
-      # happen when the APPLE_* secrets are set; without them the .dmg is unsigned and
-      # Gatekeeper requires right-click > Open (or `xattr -cr`) on first launch.
-      - name: Build macOS universal .dmg
-        uses: tauri-apps/tauri-action@v0
+      # Signing and notarization only happen when the APPLE_* secrets exist. A missing secret
+      # expands to "" and Tauri treats a set-but-empty APPLE_CERTIFICATE as a certificate to
+      # import (and fails), so the variables are exported only when non-empty. Without them
+      # the .dmg is unsigned and Gatekeeper requires right-click > Open (or `xattr -cr`).
+      - name: Expose Apple signing secrets when present
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            value="${!name}"
+            if [ -n "$value" ]; then
+              echo "::add-mask::$value"
+              echo "$name=$value" >> "$GITHUB_ENV"
+            fi
+          done
+          if [ -z "$APPLE_CERTIFICATE" ]; then
+            echo "No APPLE_CERTIFICATE secret: building an unsigned .dmg"
+          fi
+      # Universal binary (Apple Silicon + Intel) in one .dmg.
+      - name: Build macOS universal .dmg
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tauriScript: pnpm tauri
           args: --target universal-apple-darwin
