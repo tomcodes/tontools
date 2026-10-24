@@ -448,6 +448,34 @@ pub fn cancel_convert_48k(control: State<'_, ConvertControl>) {
     control.cancel.store(true, Ordering::SeqCst);
 }
 
+use crate::library::{self, SampleFile, SampleMeta, Waveform};
+
+/// Every audio file of the card (User and the factory library), for the Samples tool.
+#[tauri::command]
+pub async fn list_card_samples(card: PathBuf) -> Result<Vec<SampleFile>, String> {
+    blocking(move || library::list(&card)).await?
+}
+
+/// Headers (rate, channels, bit depth, length) of the files shown, read on demand.
+#[tauri::command]
+pub async fn sample_metas(card: PathBuf, rels: Vec<String>) -> Result<Vec<SampleMeta>, String> {
+    blocking(move || library::metas(&card, &rels)).await?
+}
+
+/// Lower-case card-relative paths of the samples a project, a .elmulti or a preset uses.
+#[tauri::command]
+pub async fn used_samples(card: PathBuf) -> Result<Vec<String>, String> {
+    blocking(move || library::used(&card)).await?
+}
+
+/// Decodes a sample of the card (WAV, AIFF, FLAC), plays it, and returns its waveform.
+#[tauri::command]
+pub async fn audition_sample(player: State<'_, Player>, card: PathBuf, rel: String, points: usize) -> Result<Waveform, String> {
+    let (decoded, wave) = blocking(move || library::load(&card, &rel, points)).await??;
+    player.audition(decoded.channels, decoded.sample_rate, decoded.samples);
+    Ok(wave)
+}
+
 use crate::sampler::{self, RenderInfo, RenderProgress, Rendered, SlotCache};
 use crate::templates::{self, NoteEvent, TemplateInfo};
 

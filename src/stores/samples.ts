@@ -1,0 +1,309 @@
+import { defineStore } from "pinia";
+import { computed, reactive, ref, shallowRef, triggerRef, watch } from "vue";
+import { api } from "../api";
+import type { SampleFile, SampleMeta, Waveform } from "../types";
+import { useCardStore } from "./card";
+
+/** A folder of the card: its sub-folders and files mixed in name order, and the number of files below it. */
+export interface FolderNode {
+  name: string;
+  rel: string;
+  /** Folder rel, or "" for a top-level folder. */
+  parent: string;
+  entries: Entry[];
+  total: number;
+  bytes: number;
+}
+
+export type Entry = { kind: "folder"; name: string; node: FolderNode } | { kind: "file"; name: string; file: SampleFile };
+
+/** One line of the browser: a folder or a file, at its depth. */
+export interface Row {
+  key: string;
+  kind: "folder" | "file";
+  name: string;
+  depth: number;
+  node?: FolderNode;
+  file?: SampleFile;
+}
+
+/** Columns of the waveform envelope asked for. */
+const WAVE_POINTS = 800;
+/** Search results shown at most. */
+const MAX_RESULTS = 500;
+/** Name order of a file browser: case-insensitive, numbers by value ("Kick 2" before "Kick 10"). */
+const byName = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" }).compare;
+
+const baseName = (rel: string) => rel.slice(rel.lastIndexOf("/") + 1);
+const parentOf = (rel: string) => (rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : "");
+
+function buildTree(files: SampleFile[]): { roots: FolderNode[]; folders: Map<string, FolderNode> } {
+  const folders = new Map<string, FolderNode>();
+  const roots: FolderNode[] = [];
+  const folder = (rel: string): FolderNode => {
+    let node = folders.get(rel);
+    if (node) return node;
+    node = { name: baseName(rel), rel, parent: parentOf(rel), entries: [], total: 0, bytes: 0 };
+    folders.set(rel, node);
+    if (node.parent) folder(node.parent).entries.push({ kind: "folder", name: node.name, node });
+    else roots.push(node);
+    return node;
+  };
+  for (const f of files) folder(parentOf(f.rel)).entries.push({ kind: "file", name: baseName(f.rel), file: f });
+  const finish = (n: FolderNode): void => {
+    n.entries.sort((a, b) => byName(a.name, b.name));
+    for (const e of n.entries) {
+      if (e.kind === "folder") {
+        finish(e.node);
+        n.total += e.node.total;
+        n.bytes += e.node.bytes;
+      } else {
+        n.total += 1;
+        n.bytes += e.file.size;
+      }
+    }
+  };
+  roots.forEach(finish);
+  // User first, then the factory library.
+  roots.sort((a, b) => (a.name === "User" ? -1 : b.name === "User" ? 1 : byName(a.name, b.name)));
+  return { roots, folders };
+}
+
+/** Samples: browse and audition every audio file of the app's card, the way Ableton Live's browser does. */
+export const useSamplesStore = defineStore("samples", () => {
+  const cardStore = useCardStore();
+  const card = computed(() => cardStore.root);
+  // The list is big (tens of thousands of files) and never mutated: no deep reactivity.
+  const files = shallowRef<SampleFile[]>([]);
+  const byRel = shallowRef(new Map<string, SampleFile>());
+  const roots = shallowRef<FolderNode[]>([]);
+  const folders = shallowRef(new Map<string, FolderNode>());
+  const listedFor = ref<string | null>(null);
+  const listing = ref(false);
+  const error = ref<string | null>(null);
+  /** Lower-case paths used by a project, a .elmulti or a preset; null until read. */
+  const used = shallowRef<Set<string> | null>(null);
+  /** Headers read so far, by path. */
+  const metas = shallowRef(new Map<string, SampleMeta>());
+
+  const expanded = reactive(new Set<string>(["User"]));
+  const query = ref("");
+  /** The highlighted row: a folder or a file path. */
+  const cursor = ref<string | null>(null);
+
+  /** The file played last, whose waveform is shown. */
+  const selected = ref<string | null>(null);
+  const wave = shallowRef<Waveform | null>(null);
+  const loadingWave = ref(false);
+  const auditionError = ref<string | null>(null);
+  const playing = ref(false);
+  /** Seconds into the sample being played, polled; null when silent. */
+  const position = ref<number | null>(null);
+  let poll: ReturnType<typeof setInterval> | null = null;
+
+  const searching = computed(() => query.value.trim().length >= 2);
+
+  /** The lines shown: the unfolded tree, or the search results flat. */
+  const rows = computed<Row[]>(() => {
+    if (searching.value) {
+      const q = query.value.trim().toLowerCase();
+      const out: Row[] = [];
+      for (const f of files.value) {
+        if (f.rel.toLowerCase().includes(q)) {
+          out.push({ key: f.rel, kind: "file", name: f.rel, depth: 0, file: f });
+          if (out.length >= MAX_RESULTS) break;
+        }
+      }
+      return out;
+    }
+    const out: Row[] = [];
+    const walk = (n: FolderNode, depth: number) => {
+      out.push({ key: n.rel, kind: "folder", name: n.name, depth, node: n });
+      if (!expanded.has(n.rel)) return;
+      for (const e of n.entries) {
+        if (e.kind === "folder") walk(e.node, depth + 1);
+        else out.push({ key: e.file.rel, kind: "file", name: e.name, depth: depth + 1, file: e.file });
+      }
+    };
+    roots.value.forEach((n) => walk(n, 0));
+    return out;
+  });
+  const cursorRow = computed(() => rows.value.find((r) => r.key === cursor.value) ?? null);
+  const cursorFolder = computed(() => (cursor.value ? folders.value.get(cursor.value) ?? null : null));
+
+  async function detect() {
+    await cardStore.init();
+    if (card.value && listedFor.value !== card.value && !listing.value) await list();
+  }
+
+  watch(card, () => {
+    stop();
+    files.value = [];
+    byRel.value = new Map();
+    roots.value = [];
+    folders.value = new Map();
+    metas.value = new Map();
+    used.value = null;
+    listedFor.value = null;
+    cursor.value = null;
+    selected.value = null;
+    wave.value = null;
+    if (card.value) void list();
+  });
+
+  async function list() {
+    const root = card.value;
+    if (!root) return;
+    listing.value = true;
+    error.value = null;
+    try {
+      const found = await api.listCardSamples(root);
+      if (card.value !== root) return;
+      const t = buildTree(found);
+      files.value = found;
+      byRel.value = new Map(found.map((f) => [f.rel, f]));
+      roots.value = t.roots;
+      folders.value = t.folders;
+      listedFor.value = root;
+      if (!cursor.value || (!t.folders.has(cursor.value) && !byRel.value.has(cursor.value))) cursor.value = t.roots[0]?.rel ?? null;
+      // Which samples are used takes a pass over every project: done in the background.
+      api
+        .usedSamples(root)
+        .then((u) => card.value === root && (used.value = new Set(u)))
+        .catch(() => {});
+    } catch (e) {
+      error.value = String(e);
+    } finally {
+      listing.value = false;
+    }
+  }
+
+  // Headers of the files on screen, read on demand (once per file).
+  watch(rows, async (shown) => {
+    const root = card.value;
+    const missing = shown.filter((r) => r.kind === "file" && !metas.value.has(r.key)).map((r) => r.key);
+    for (let i = 0; i < missing.length && root; i += 200) {
+      try {
+        const got = await api.sampleMetas(root, missing.slice(i, i + 200));
+        if (card.value !== root) return;
+        for (const m of got) metas.value.set(m.rel, m);
+        triggerRef(metas);
+      } catch {
+        return;
+      }
+    }
+  });
+
+  const isUsed = (rel: string) => (used.value ? used.value.has(rel.toLowerCase()) : null);
+
+  /** Highlights a row; a file is auditioned at once (Ableton's preview). */
+  function pick(key: string) {
+    cursor.value = key;
+    if (byRel.value.has(key)) void play(key);
+  }
+
+  function toggle(rel: string) {
+    if (expanded.has(rel)) expanded.delete(rel);
+    else expanded.add(rel);
+  }
+
+  /** ↑ / ↓ */
+  function move(delta: number) {
+    const list = rows.value;
+    if (!list.length) return;
+    const i = list.findIndex((r) => r.key === cursor.value);
+    const next = list[Math.min(list.length - 1, Math.max(0, i < 0 ? 0 : i + delta))];
+    if (next && next.key !== cursor.value) pick(next.key);
+  }
+
+  /** → : unfold a folder, or step into it when it already is. */
+  function right() {
+    const row = cursorRow.value;
+    if (!row || row.kind !== "folder" || !row.node) return;
+    if (!expanded.has(row.key)) expanded.add(row.key);
+    else if (row.node.entries.length) move(1);
+  }
+
+  /** ← : fold a folder, or go up to the parent folder. */
+  function left() {
+    const row = cursorRow.value;
+    if (!row) return;
+    if (row.kind === "folder" && expanded.has(row.key)) expanded.delete(row.key);
+    else if (!searching.value && parentOf(row.key)) cursor.value = parentOf(row.key);
+  }
+
+  /** Enter / Space: fold or unfold a folder, play or stop a file. */
+  function activate() {
+    const row = cursorRow.value;
+    if (!row) return;
+    if (row.kind === "folder") toggle(row.key);
+    else if (playing.value && selected.value === row.key) stop();
+    else void play(row.key);
+  }
+
+  /** When the search is cleared, the tree opens on the file that was highlighted. */
+  watch(searching, (on) => {
+    if (on || !cursor.value) return;
+    let p = parentOf(cursor.value);
+    while (p) {
+      expanded.add(p);
+      p = parentOf(p);
+    }
+  });
+
+  async function play(rel: string) {
+    const root = card.value;
+    if (!root) return;
+    selected.value = rel;
+    auditionError.value = null;
+    loadingWave.value = true;
+    try {
+      const w = await api.auditionSample(root, rel, WAVE_POINTS);
+      if (selected.value !== rel) return; // another one was picked meanwhile
+      wave.value = w;
+      playing.value = true;
+      startPolling();
+    } catch (e) {
+      if (selected.value === rel) {
+        wave.value = null;
+        auditionError.value = String(e);
+      }
+    } finally {
+      if (selected.value === rel) loadingWave.value = false;
+    }
+  }
+
+  function startPolling() {
+    if (poll) return;
+    poll = setInterval(async () => {
+      try {
+        const p = await api.playbackPosition();
+        position.value = p;
+        if (p === null && !loadingWave.value) {
+          playing.value = false;
+          stopPolling();
+        }
+      } catch {
+        position.value = null;
+      }
+    }, 50);
+  }
+
+  function stopPolling() {
+    if (poll) clearInterval(poll);
+    poll = null;
+    position.value = null;
+  }
+
+  function stop() {
+    playing.value = false;
+    stopPolling();
+    api.stopPlayback();
+  }
+
+  return {
+    card, files, byRel, roots, folders, listedFor, listing, error, used, metas, expanded, query, cursor, selected, wave, loadingWave,
+    auditionError, playing, position, searching, rows, cursorRow, cursorFolder,
+    detect, list, isUsed, pick, toggle, move, right, left, activate, play, stop,
+  };
+});

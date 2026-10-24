@@ -20,6 +20,7 @@ import {
   HeartPulse,
   KeyboardMusic,
   Link,
+  ListMusic,
   RotateCcw,
   Scissors,
   Shuffle,
@@ -49,6 +50,7 @@ export type ToolId =
   | "project_inspector"
   | "rename_fix"
   | "card_health"
+  | "samples"
   | "clean_up"
   | "convert_48k";
 
@@ -207,6 +209,14 @@ export const TOOLS: Tool[] = [
     group: "SD Card · Inspect",
     status: "available",
     icon: HeartPulse,
+  },
+  {
+    id: "samples",
+    title: "Samples",
+    description: "Every sample on the card, yours and the factory library's: browse the folders or search by name, and listen with the arrow keys. WAV, AIFF and FLAC.",
+    group: "SD Card · Inspect",
+    status: "available",
+    icon: ListMusic,
   },
   {
     id: "sd_report",

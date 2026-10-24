@@ -25,6 +25,8 @@ enum Cmd {
     /// Move the playhead of the sound being played to the offset (seconds). The samples are the
     /// fallback, started from there, when nothing plays any more.
     Seek(u16, u32, Vec<f32>, bool, f64),
+    /// One sample to audition (browsing samples): channels, sample rate, samples. Switches quickly.
+    Audition(u16, u32, Vec<f32>),
     Stop,
 }
 
@@ -42,6 +44,10 @@ const FADE: Duration = Duration::from_millis(40);
 /// fades over `SWITCH_OUT`, so the new instrument is heard on top of the old before it is gone.
 const SWITCH_IN: Duration = Duration::from_millis(150);
 const SWITCH_OUT: Duration = Duration::from_millis(900);
+/// Auditioning one sample after another (Samples, the Slice grid): the new one starts at full
+/// volume so its attack is heard as it is, the old one is cut short behind a fade just long
+/// enough not to click.
+const AUDITION_OUT: Duration = Duration::from_millis(25);
 /// Fade-out applied by Stop: long enough to be heard as a fade, not a cut.
 const STOP_FADE: Duration = Duration::from_millis(300);
 /// Moving the playhead inside the sound being played: a sample-accurate crossfade between the old
@@ -212,6 +218,15 @@ fn start(handle: &OutputStreamHandle, channels: u16, rate: u32, samples: Vec<f32
     Ok(Playing { sink, control })
 }
 
+/// 0 → 1 over `length` (1 at once for a zero length).
+fn ramp(t: Duration, length: Duration) -> f32 {
+    if length.is_zero() {
+        1.0
+    } else {
+        (t.as_secs_f32() / length.as_secs_f32()).min(1.0)
+    }
+}
+
 /// Ramps `new` up over `fade_in` and `old` down over `fade_out`, both playing meanwhile, then
 /// stops `old`. Blocks the audio thread for the longer of the two.
 fn crossfade(old: Option<Playing>, new: Option<&Playing>, fade_in: Duration, fade_out: Duration) {
@@ -220,10 +235,10 @@ fn crossfade(old: Option<Playing>, new: Option<&Playing>, fade_in: Duration, fad
     loop {
         let t = started.elapsed();
         if let Some(n) = new {
-            n.sink.set_volume((t.as_secs_f32() / fade_in.as_secs_f32()).min(1.0));
+            n.sink.set_volume(ramp(t, fade_in));
         }
         if let Some(o) = &old {
-            o.sink.set_volume((1.0 - t.as_secs_f32() / fade_out.as_secs_f32()).max(0.0));
+            o.sink.set_volume(1.0 - ramp(t, fade_out));
         }
         if t >= total {
             break;
@@ -271,27 +286,29 @@ impl Player {
                     while let Ok(next) = rx.try_recv() {
                         cmd = next;
                     }
-                    let (channels, rate, samples, looped, offset) = match cmd {
+                    // `quick`: auditioning samples one after another (see AUDITION_OUT).
+                    let (channels, rate, samples, looped, offset, quick) = match cmd {
                         Cmd::Stop => {
                             *shared.lock().unwrap() = None;
                             crossfade(current.take().filter(|p| !p.done()), None, Duration::ZERO, STOP_FADE);
                             continue;
                         }
                         Cmd::Play(path) => match load(&path) {
-                            Ok((ch, rate, samples)) => (ch, rate, samples, false, 0.0),
+                            Ok((ch, rate, samples)) => (ch, rate, samples, false, 0.0, true),
                             Err(e) => {
                                 eprintln!("tontools: {e}");
                                 continue;
                             }
                         },
-                        Cmd::PlayBuffer(ch, rate, samples, looped, offset) => (ch, rate, samples, looped, offset),
+                        Cmd::PlayBuffer(ch, rate, samples, looped, offset) => (ch, rate, samples, looped, offset, false),
+                        Cmd::Audition(ch, rate, samples) => (ch, rate, samples, false, 0.0, true),
                         Cmd::Seek(ch, rate, samples, looped, offset) => match &current {
                             // Same sound still playing: jump inside it, no new sink.
                             Some(p) if !p.done() && p.control.looped == looped && p.control.rate == rate => {
                                 p.control.seek(offset);
                                 continue;
                             }
-                            _ => (ch, rate, samples, looped, offset),
+                            _ => (ch, rate, samples, looped, offset, false),
                         },
                     };
                     if stream.is_none() {
@@ -305,12 +322,16 @@ impl Player {
                     }
                     let handle = &stream.as_ref().unwrap().1;
                     let old = current.take().filter(|p| !p.done());
-                    let volume = if old.is_some() { 0.0 } else { 1.0 };
+                    let volume = if old.is_some() && !quick { 0.0 } else { 1.0 };
                     match start(handle, channels, rate, samples, looped, offset, volume) {
                         Ok(p) => {
                             *shared.lock().unwrap() = Some(p.control.clone());
                             if old.is_some() {
-                                crossfade(old, Some(&p), SWITCH_IN, SWITCH_OUT);
+                                if quick {
+                                    crossfade(old, Some(&p), Duration::ZERO, AUDITION_OUT);
+                                } else {
+                                    crossfade(old, Some(&p), SWITCH_IN, SWITCH_OUT);
+                                }
                             }
                             current = Some(p);
                         }
@@ -329,6 +350,11 @@ impl Player {
     /// Plays an in-memory buffer from `offset_secs`, forever when `looped` (until the next command).
     pub fn play_buffer(&self, channels: u16, sample_rate: u32, samples: Vec<f32>, looped: bool, offset_secs: f64) {
         let _ = self.tx.lock().unwrap().send(Cmd::PlayBuffer(channels, sample_rate, samples, looped, offset_secs));
+    }
+
+    /// Plays one sample to audition from its start: replaces the sound playing almost at once.
+    pub fn audition(&self, channels: u16, sample_rate: u32, samples: Vec<f32>) {
+        let _ = self.tx.lock().unwrap().send(Cmd::Audition(channels, sample_rate, samples));
     }
 
     /// Moves the playhead of the sound being played to `offset_secs` with a sample-accurate
@@ -361,6 +387,14 @@ mod tests {
     fn ramp(frames: usize) -> Vec<f32> {
         // Stereo, left = frame index, right = negative frame index, easy to read back.
         (0..frames).flat_map(|f| [f as f32, -(f as f32)]).collect()
+    }
+
+    #[test]
+    fn ramps_over_their_length_and_a_zero_length_is_immediate() {
+        assert_eq!(super::ramp(Duration::ZERO, Duration::ZERO), 1.0, "audition: the new sample at full volume at once");
+        assert_eq!(super::ramp(Duration::from_millis(10), Duration::from_millis(40)), 0.25);
+        assert_eq!(super::ramp(Duration::from_millis(80), Duration::from_millis(40)), 1.0);
+        assert!(AUDITION_OUT < SWITCH_OUT / 10, "auditioning switches far faster than the preview");
     }
 
     #[test]

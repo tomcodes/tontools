@@ -2,9 +2,11 @@ pub mod audio;
 pub mod backup;
 pub mod commands;
 pub mod convert;
+pub mod decode;
 pub mod elmulti;
 pub mod generate;
 pub mod health;
+pub mod library;
 pub mod loop_finder;
 pub mod midi;
 pub mod notes;
@@ -64,6 +66,10 @@ pub fn run() {
             commands::rename_project,
             commands::active_project,
             commands::start_card_check,
+            commands::list_card_samples,
+            commands::sample_metas,
+            commands::used_samples,
+            commands::audition_sample,
             commands::scan_junk,
             commands::delete_junk,
             commands::plan_convert_48k,

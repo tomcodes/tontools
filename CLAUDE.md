@@ -25,7 +25,7 @@ roadmap: kept in the registry but hidden from Home (`SHOW_PLANNED = false` in `H
 out as "Coming soon"). Home is built from `src/tools.ts` (`TOOLS`): to add a feature, add an entry there and a view branch in
 `App.vue`. There are no tool tabs: the top bar shows "Tontools / <group> / <tool>" and the brand goes back to Home.
 Groups (`TOOL_GROUPS`, each with a one-line `hint` under its title): **Multi-samples** (Generate → Slice → Edit /
-Preview → Thin Out, `step` shown as "Step n"), **SD Card · Inspect** (read only: Health Check, Storage Report, Projects),
+Preview → Thin Out, `step` shown as "Step n"), **SD Card · Inspect** (read only: Health Check, Samples, Storage Report, Projects),
 **SD Card · Fix** (write to the card: Clean Up, Convert to 48 kHz, Rename & Relink), **SD Card · Backup** (Backup,
 Restore). A tool that changes the card has `writes: true`: Home badges it "Writes to the card" and dims it with
 "Card is write-protected" while `card.readOnly`. The Health Check is a diagnosis only: its findings link to the tool
@@ -175,6 +175,23 @@ none), drawn in the Lucide style.
    `.elmulti` slot and no preset (paths compared case-insensitively, exFAT), largest first; the UI stresses that "unused" means
    "never loaded", not "junk". It writes nothing.
 
+6b. **Samples** (`SamplesView`, `stores/samples.ts`, `library.rs`, `decode.rs`) — browse and audition every audio
+   file of the card like Ableton Live's browser: one tree on the left, folders and files mixed in natural name order
+   (`Intl.Collator` numeric, case-insensitive: "Kick 2" before "Kick 10"), a highlighted row (`cursor`), the
+   last-played sample's waveform and details on the right (and the highlighted folder's count and size). Files of `User/` and the factory library in `Elektron/` (`library::ROOTS`), WAV / AIFF / FLAC, junk skipped.
+   `list_card_samples(card)` only walks the folders (the front builds the folder tree, in `shallowRef`s);
+   `sample_metas(card, rels)` reads headers for the files shown, 200 at a time, once each; `used_samples(card)` runs
+   in the background (project sample tables, every `.elmulti` slot and preset in both folders, lower-case paths) for
+   the used / unused badge. `audition_sample(card, rel, points)` decodes with `symphonia` 0.6 (`decode.rs`; it also
+   reads the odd WAV layouts hound refuses), plays through the `Player`'s `audition` (quick switch: the new sample at full volume at once, the old one faded
+   out in 25 ms, `AUDITION_OUT`; the Preview keeps its slow 150 / 900 ms crossfade) and returns a (min, max)
+   peak envelope drawn as an SVG with the playhead (`playback_position`, polled every 50 ms). Longer than ~50 M
+   samples (≈ 9 min of 48 kHz stereo) is refused. Paths are card-relative and checked (`library::resolve`: no `..`,
+   no absolute path). Keys: ↑ / ↓ move the highlight and a file plays as soon as it is highlighted, → unfolds a folder
+   (or steps into it), ← folds it (or goes up to the parent), Enter / Space unfold, play or stop, Esc stops; leaving
+   the tool stops the sound. Search (≥ 2 characters) replaces the tree with a flat list matching the whole path,
+   500 results at most, navigated with the same keys.
+
 7a. **Clean Up** (`CleanUpView`, `stores/cleanup.ts`) — `scan_junk(card)` (`health::find_junk`: a walk of `User/`
    only, the same junk / `.asd` files the check reports) lists them on opening; `delete_junk(card, paths)` removes
    only files that still qualify as junk / `.asd` and sit under `User/`, after a native confirmation.
@@ -292,15 +309,17 @@ src-tauri/src/
   project.rs     Tonverk project decoding (samples, multi-samples)
   health.rs      card health check + unused audio + junk deletion
   convert.rs     48 kHz conversion of unused WAV files (rubato)
+  library.rs     Samples: every audio file of the card, headers, used flags, audition
+  decode.rs      WAV / AIFF / FLAC decoding for auditioning (symphonia)
   loop_finder.rs stub
   notes.rs       note names
 src/
   api.ts         invoke/listen wrappers
   types.ts       TS mirrors
   nav.ts         current screen (Home or a tool), openTool / goHome
-  stores/        card.ts (the app's SD card), cleanup.ts, convert.ts, generate.ts, slice.ts, edit.ts, backup.ts, storage.ts, project.ts, health.ts, preview.ts, thin.ts (Pinia)
+  stores/        card.ts (the app's SD card), cleanup.ts, convert.ts, samples.ts, generate.ts, slice.ts, edit.ts, backup.ts, storage.ts, project.ts, health.ts, preview.ts, thin.ts (Pinia)
   tools.ts       tool registry (Home cards + tabs)
-  views/         HomeView, GenerateView, SliceView, EditView, BackupView, StorageView, ProjectView, HealthView, CleanUpView, ConvertView, PreviewView, ThinView
+  views/         HomeView, GenerateView, SliceView, EditView, BackupView, StorageView, ProjectView, HealthView, SamplesView, CleanUpView, ConvertView, PreviewView, ThinView
   components/    DropZone, SlotGrid, VelocityBar, SampleEditor, AboutDialog, Treemap, StorageTree, CardPicker, NoCard, SdCardIcon
 ```
 
@@ -318,6 +337,8 @@ src/
 - thin: levels follow the built-in ladder, nearest-zone picking (step 12 and 3 on a step-2 source), layer grouping
   (20→4 = thresholds 0/5/10/15, samples 2/7/12/17), end-to-end on a synthetic folder (only kept samples copied and
   renamed, existing / nested destination refused, missing sample refused)
+- samples: User + factory listed without junk, headers read and paths off the card refused, used by .elmulti and factory
+  preset, envelope of a loaded sample; decode: WAV header and samples, peaks over both channels
 - convert: pitch, length, level and layout kept (16-bit, 24-bit, float; 44.1 and 96 kHz), truncated copy caught, only unused
   files planned (used and wavetable skipped), in place through the work folder, cancel leaves the card untouched,
   unreadable reference blocks the run, interrupted work folder refused

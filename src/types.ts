@@ -348,6 +348,35 @@ export interface HealthReport {
   warnings: number;
 }
 
+// ---- Samples: the card's audio files (src-tauri/src/library.rs, decode.rs) ----
+
+export interface SampleFile {
+  /** Relative to the card root, `/`-separated. */
+  rel: string;
+  size: number;
+}
+
+export interface AudioMeta {
+  sample_rate: number;
+  channels: number;
+  bits_per_sample: number | null;
+  frames: number | null;
+}
+
+export interface SampleMeta {
+  rel: string;
+  meta: AudioMeta | null;
+  error: string | null;
+}
+
+export interface Waveform {
+  channels: number;
+  sample_rate: number;
+  frames: number;
+  /** (min, max) per column, over all channels. */
+  peaks: [number, number][];
+}
+
 /** A file Clean Up offers to delete (`health::find_junk`). */
 export interface JunkFile {
   /** Relative to the card root. */
