@@ -1,11 +1,16 @@
 import { defineStore } from "pinia";
 import { computed, ref, watch } from "vue";
 import { api } from "../api";
-import type { ElmultiEntry, PreviewResult, PreviewSequence, RenderProgress, SdCard, TemplateInfo } from "../types";
+import type { ElmultiEntry, PreviewResult, PreviewSequence, RenderProgress, TemplateInfo } from "../types";
+import { cardPath, useCardStore } from "./card";
 
 export const usePreviewStore = defineStore("preview", () => {
-  const cards = ref<SdCard[]>([]);
+  const card = useCardStore();
+  /** The card's Multi-sampled Instruments folder, listed by default. */
+  const cardFolder = computed(() => (card.root ? cardPath(card.root, "User", "Multi-sampled Instruments") : null));
   const folder = ref<string | null>(null);
+  /** The list follows the app's card until another folder is chosen by hand. */
+  const followsCard = ref(true);
   const multis = ref<ElmultiEntry[]>([]);
   const templates = ref<TemplateInfo[]>([]);
   const selected = ref<string | null>(null);
@@ -65,15 +70,16 @@ export const usePreviewStore = defineStore("preview", () => {
   async function init() {
     await ensureListeners();
     if (!templates.value.length) templates.value = await api.listPreviewTemplates().catch(() => []);
-    try {
-      cards.value = await api.detectSdCards();
-      if (!folder.value && cards.value.length === 1) await setFolder(cards.value[0].user_dir + "/Multi-sampled Instruments");
-    } catch (e) {
-      error.value = String(e);
-    }
+    await card.init();
+    if (followsCard.value && cardFolder.value && folder.value !== cardFolder.value) await setFolder(cardFolder.value);
   }
 
+  watch(cardFolder, (f) => {
+    if (followsCard.value && f && f !== folder.value) void setFolder(f);
+  });
+
   async function setFolder(dir: string) {
+    followsCard.value = dir === cardFolder.value;
     folder.value = dir;
     error.value = null;
     try {
@@ -195,5 +201,5 @@ export const usePreviewStore = defineStore("preview", () => {
     }
   }
 
-  return { cards, folder, multis, templates, selected, template, bpm, releaseSecs, looped, result, rendering, playing, position, error, filter, progress, percent, sequence, visibleMultis, selectedEntry, missingSlots, init, setFolder, openFile, select, setTemplate, play, replay, seek, stop, pause, exportWav };
+  return { cardFolder, followsCard, folder, multis, templates, selected, template, bpm, releaseSecs, looped, result, rendering, playing, position, error, filter, progress, percent, sequence, visibleMultis, selectedEntry, missingSlots, init, setFolder, openFile, select, setTemplate, play, replay, seek, stop, pause, exportWav };
 });

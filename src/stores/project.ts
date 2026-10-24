@@ -1,11 +1,13 @@
 import { defineStore } from "pinia";
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { api } from "../api";
-import type { ProjectInfo, SdCard } from "../types";
+import type { ProjectInfo } from "../types";
+import { useCardStore } from "./card";
 
 export const useProjectStore = defineStore("project", () => {
-  const cards = ref<SdCard[]>([]);
-  const userDir = ref<string | null>(null);
+  const cardStore = useCardStore();
+  /** Root of the card whose projects are listed: the app's card (top bar). */
+  const card = computed(() => cardStore.root);
   const projects = ref<string[]>([]);
   /** Name of the project loaded on the Tonverk, from the card's system database. */
   const activeName = ref<string | null>(null);
@@ -20,27 +22,26 @@ export const useProjectStore = defineStore("project", () => {
   const unusedByMappings = computed(() => info.value?.samples.filter((s) => s.slot_uses === 0) ?? []);
 
   async function detect() {
-    try {
-      cards.value = await api.detectSdCards();
-      if (!userDir.value && cards.value.length === 1) await setUserDir(cards.value[0].user_dir);
-    } catch (e) {
-      error.value = String(e);
-    }
-  }
-
-  async function setUserDir(dir: string) {
-    userDir.value = dir;
-    selected.value = null;
-    info.value = null;
-    error.value = null;
+    await cardStore.init();
     await refreshList();
   }
 
+  watch(card, () => {
+    selected.value = null;
+    info.value = null;
+    error.value = null;
+    void refreshList();
+  });
+
   async function refreshList() {
-    if (!userDir.value) return;
+    if (!card.value) {
+      projects.value = [];
+      activeName.value = null;
+      return;
+    }
     try {
-      projects.value = await api.listProjects(userDir.value);
-      activeName.value = await api.activeProject(userDir.value);
+      projects.value = await api.listProjects(card.value);
+      activeName.value = await api.activeProject(card.value);
     } catch (e) {
       projects.value = [];
       error.value = String(e);
@@ -92,5 +93,5 @@ export const useProjectStore = defineStore("project", () => {
     }
   }
 
-  return { cards, userDir, projects, activeName, selected, info, loading, error, openMapping, missing, unusedByMappings, isActive, selectedIsActive, detect, setUserDir, open, duplicate, rename };
+  return { card, projects, activeName, selected, info, loading, error, openMapping, missing, unusedByMappings, isActive, selectedIsActive, detect, open, duplicate, rename };
 });

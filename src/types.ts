@@ -124,7 +124,6 @@ export interface LoadedElMulti {
 // SD card backup (src-tauri/src/backup.rs)
 export interface SdCard {
   root: string;
-  user_dir: string;
   label: string;
 }
 
@@ -166,7 +165,6 @@ export interface BackupSummary {
 export type BackupDone = ({ kind: "finished" } & BackupSummary) | { kind: "failed"; message: string };
 
 export interface BackupSettings {
-  source: string | null;
   dest: string | null;
 }
 
@@ -289,6 +287,8 @@ export type IssueKind =
   | "missing_mapping_source"
   | "missing_elmulti_sample"
   | "unreadable_elmulti"
+  | "missing_preset_sample"
+  | "unreadable_preset"
   | "unreadable_project"
   | "unflushed_project_log"
   | "unreadable_wav"
@@ -328,9 +328,10 @@ export interface HealthProgress {
 export type HealthDone = ({ kind: "finished" } & HealthReport) | { kind: "failed"; message: string };
 
 export interface HealthReport {
-  user_dir: string;
+  card_root: string;
   projects: number;
   elmultis: number;
+  presets: number;
   audio_files: number;
   issues: Issue[];
   by_kind: KindCount[];

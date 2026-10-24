@@ -16,6 +16,7 @@ pub mod sst;
 pub mod storage;
 pub mod templates;
 pub mod thin;
+pub mod tvpst;
 pub mod wav;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -45,10 +46,12 @@ pub fn run() {
             commands::save_last_params,
             commands::load_last_params,
             commands::detect_sd_cards,
-            commands::validate_user_dir,
+            commands::validate_card,
             commands::scan_backup,
             commands::start_backup,
             commands::cancel_backup,
+            commands::load_card,
+            commands::save_card,
             commands::load_backup_settings,
             commands::save_backup_settings,
             commands::start_storage_scan,

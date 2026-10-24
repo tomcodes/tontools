@@ -1,7 +1,8 @@
 import { defineStore } from "pinia";
-import { computed, ref, shallowRef } from "vue";
+import { computed, ref, shallowRef, watch } from "vue";
 import { api } from "../api";
-import type { FileCategory, SdCard, StorageNode, StorageProgress, StorageReport } from "../types";
+import type { FileCategory, StorageNode, StorageProgress, StorageReport } from "../types";
+import { useCardStore } from "./card";
 
 export const CATEGORY_LABEL: Record<FileCategory, string> = {
   sample: "Samples",
@@ -20,8 +21,10 @@ export const CATEGORY_COLOR: Record<FileCategory, string> = {
 };
 
 export const useStorageStore = defineStore("storage", () => {
-  const cards = ref<SdCard[]>([]);
+  const card = useCardStore();
   const root = ref<string | null>(null);
+  /** The report follows the app's card until another folder is chosen by hand. */
+  const followsCard = ref(true);
   const report = shallowRef<StorageReport | null>(null);
   const scanning = ref(false);
   const progress = ref<StorageProgress | null>(null);
@@ -66,17 +69,27 @@ export const useStorageStore = defineStore("storage", () => {
     });
   }
 
+  /** On opening the view: scans the card when following it and nothing is shown for it yet. */
   async function detect() {
-    try {
-      cards.value = await api.detectSdCards();
-      if (!root.value && cards.value.length === 1) await setRoot(cards.value[0].user_dir);
-    } catch (e) {
-      error.value = String(e);
-    }
+    await card.init();
+    if (followsCard.value && card.root && (root.value !== card.root || (!report.value && !scanning.value))) await setRoot(card.root);
   }
 
-  /** Selects a folder and scans it right away. */
+  // Another card drops the report; the view scans the new one when it is opened (see detect).
+  watch(
+    () => card.root,
+    (r) => {
+      if (!followsCard.value || r === root.value) return;
+      root.value = r;
+      report.value = null;
+      path.value = [];
+      hovered.value = null;
+    },
+  );
+
+  /** Selects a folder (the card, or any folder on disk) and scans it right away. */
   async function setRoot(dir: string) {
+    followsCard.value = dir === card.root;
     root.value = dir;
     report.value = null;
     path.value = [];
@@ -112,5 +125,5 @@ export const useStorageStore = defineStore("storage", () => {
     hovered.value = null;
   }
 
-  return { cards, root, report, scanning, progress, percent, error, path, hovered, current, detect, setRoot, scan, zoomInto, zoomTo };
+  return { root, followsCard, report, scanning, progress, percent, error, path, hovered, current, detect, setRoot, scan, zoomInto, zoomTo };
 });

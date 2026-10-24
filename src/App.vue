@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { Info, Monitor, Moon, Sun, Wrench } from "lucide-vue-next";
 import HomeView from "./views/HomeView.vue";
 import GenerateView from "./views/GenerateView.vue";
@@ -12,6 +12,8 @@ import HealthView from "./views/HealthView.vue";
 import PreviewView from "./views/PreviewView.vue";
 import ThinView from "./views/ThinView.vue";
 import AboutDialog from "./components/AboutDialog.vue";
+import CardPicker from "./components/CardPicker.vue";
+import { useCardStore } from "./stores/card";
 import { TOOLS, type ToolId } from "./tools";
 import { applyTheme, nextTheme, theme } from "./theme";
 
@@ -19,6 +21,8 @@ type Screen = "home" | ToolId;
 const screen = ref<Screen>("home");
 const current = computed(() => TOOLS.find((t) => t.id === screen.value) ?? null);
 const about = ref(false);
+const card = useCardStore();
+onMounted(card.init);
 
 const THEME_ICON = { system: Monitor, dark: Moon, light: Sun } as const;
 const THEME_LABEL = { system: "Theme: system", dark: "Theme: dark", light: "Theme: light" } as const;
@@ -36,8 +40,9 @@ const THEME_LABEL = { system: "Theme: system", dark: "Theme: dark", light: "Them
         <span class="text-fg-dim mx-1.5">/</span>
         <span class="inline-flex items-center gap-1.5 text-fg"><component :is="current.icon" class="icon text-accent" />{{ current.title }}</span>
       </template>
+      <CardPicker />
       <button
-        class="ml-auto bg-transparent border-none px-2 py-1 text-fg-dim hover:bg-transparent hover:text-fg"
+        class="bg-transparent border-none px-2 py-1 text-fg-dim hover:bg-transparent hover:text-fg"
         :title="THEME_LABEL[theme] + ' · click to change'"
         @click="applyTheme(nextTheme())"
       >

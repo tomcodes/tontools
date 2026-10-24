@@ -1,17 +1,15 @@
 <script setup lang="ts">
-import { FolderOpen, HardDrive, RefreshCw, X } from "lucide-vue-next";
+import { FolderOpen, HardDrive, X } from "lucide-vue-next";
 import { onMounted } from "vue";
 import { ask, open } from "@tauri-apps/plugin-dialog";
 import { useBackupStore } from "../stores/backup";
+import { useCardStore } from "../stores/card";
+import NoCard from "../components/NoCard.vue";
 import { formatBytes, formatDuration } from "../format";
 
 const store = useBackupStore();
+const card = useCardStore();
 onMounted(store.detect);
-
-async function pickSource() {
-  const dir = await open({ directory: true, title: "Pick the User folder of the SD card" });
-  if (typeof dir === "string") store.setSource(dir);
-}
 
 /** Confirmation before every run, with what is about to happen; deletions get a stronger warning. */
 async function startWithConfirmation() {
@@ -44,30 +42,15 @@ async function pickDest() {
   <div class="flex-1 overflow-auto px-6 py-5">
     <div class="flex gap-5 items-start">
       <div class="flex flex-col gap-2.5 min-w-0 w-105 shrink-0">
-        <div class="panel flex flex-col gap-2.5">
-          <h3>SD Card · User folder</h3>
+        <NoCard v-if="!card.root" />
+        <div class="panel flex flex-col gap-2.5" v-else>
+          <h3>SD Card</h3>
           <div class="text-fg-dim">
             Only the <span class="tabular-nums">User</span> folder of the card is backed up: your projects, presets, multi-sampled
             instruments, drum sets and single samples. The factory <span class="tabular-nums">Elektron</span> folder and the hidden
             <span class="tabular-nums">.system</span> folder are left out.
           </div>
-          <div v-if="store.cards.length" class="flex flex-col gap-1.5">
-            <button
-              v-for="c in store.cards"
-              :key="c.root"
-              class="justify-start text-left"
-              :class="{ primary: store.source === c.user_dir }"
-              @click="store.setSource(c.user_dir)"
-            >
-              {{ c.label }} <span class="text-fg-dim tabular-nums">{{ c.user_dir }}</span>
-            </button>
-          </div>
-          <div v-else class="text-fg-dim">No Tonverk SD card detected. Plug it in and refresh, or locate the card's User folder by hand. Any other folder is refused.</div>
-          <div class="flex gap-2.5 items-center mt-2.5">
-            <button @click="store.detect()"><RefreshCw class="icon" />Refresh</button>
-            <button @click="pickSource"><FolderOpen class="icon" />Locate User folder…</button>
-          </div>
-          <div class="text-fg-dim tabular-nums truncate" v-if="store.source" :title="store.source">{{ store.source }}</div>
+          <div class="truncate" :title="card.root">{{ card.label }} <span class="text-fg-dim tabular-nums">{{ card.root }}</span></div>
         </div>
 
         <div class="panel flex flex-col gap-2.5">

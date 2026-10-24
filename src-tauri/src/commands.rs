@@ -167,10 +167,10 @@ pub fn detect_sd_cards() -> Vec<SdCard> {
     backup::detect_sd_cards()
 }
 
-/// Checks that `path` is the `User` folder of a Tonverk SD card.
+/// The root of the Tonverk SD card at `path` (the card root itself or its `User` folder).
 #[tauri::command]
-pub fn validate_user_dir(path: PathBuf) -> Result<(), String> {
-    backup::require_user_dir(&path)
+pub fn validate_card(path: PathBuf) -> Result<PathBuf, String> {
+    backup::card_root(&path)
 }
 
 #[tauri::command]
@@ -212,6 +212,17 @@ pub fn start_backup(
             format!("cannot spawn backup thread: {e}")
         })?;
     Ok(())
+}
+
+/// The card saved last time, if it is still there.
+#[tauri::command]
+pub fn load_card(app: AppHandle) -> Result<Option<PathBuf>, String> {
+    Ok(backup::load_card(&config_dir(&app)?))
+}
+
+#[tauri::command]
+pub fn save_card(app: AppHandle, root: Option<PathBuf>) -> Result<(), String> {
+    backup::save_card(&config_dir(&app)?, root.as_deref())
 }
 
 #[tauri::command]
@@ -266,10 +277,10 @@ pub fn start_storage_scan(app: AppHandle, root: PathBuf) -> Result<(), String> {
 
 use crate::project::{self, ProjectInfo};
 
-/// Project folders under `<user_dir>/Projects`.
+/// Project folders under `<card>/User/Projects`.
 #[tauri::command]
-pub fn list_projects(user_dir: PathBuf) -> Result<Vec<PathBuf>, String> {
-    project::list_projects(&user_dir)
+pub fn list_projects(card: PathBuf) -> Result<Vec<PathBuf>, String> {
+    project::list_projects(&card)
 }
 
 /// Samples and multi-samples referenced by a Tonverk project (read-only).
@@ -292,9 +303,8 @@ pub fn rename_project(dir: PathBuf, new_name: String) -> Result<PathBuf, String>
 
 /// Name of the project loaded on the device, from the card's `.system/active_project` database.
 #[tauri::command]
-pub fn active_project(user_dir: PathBuf) -> Option<String> {
-    let root = user_dir.parent()?;
-    project::active_project_name(root)
+pub fn active_project(card: PathBuf) -> Option<String> {
+    project::active_project_name(&backup::card_root(&card).ok()?)
 }
 
 use crate::health::{self, HealthProgress, HealthReport};
@@ -311,15 +321,15 @@ pub enum HealthDone {
     Failed { message: String },
 }
 
-/// One read-only pass over a card's User folder, in a thread: cross-checks projects, .elmulti and
+/// One read-only pass over a card, in a thread: cross-checks projects, .elmulti files, presets and
 /// audio files, reporting `health-progress` then `health-done`.
 #[tauri::command]
-pub fn start_card_check(app: AppHandle, user_dir: PathBuf) -> Result<(), String> {
-    crate::backup::require_user_dir(&user_dir)?;
+pub fn start_card_check(app: AppHandle, card: PathBuf) -> Result<(), String> {
+    backup::card_root(&card)?;
     std::thread::Builder::new()
         .name("health".into())
         .spawn(move || {
-            let result = health::check_with_progress(&user_dir, |p: &HealthProgress| {
+            let result = health::check_with_progress(&card, |p: &HealthProgress| {
                 let _ = app.emit(EVT_HEALTH_PROGRESS, p);
             });
             let done = match result {
@@ -334,8 +344,8 @@ pub fn start_card_check(app: AppHandle, user_dir: PathBuf) -> Result<(), String>
 
 /// Removes junk / .asd files (relative to the card root) under the User folder. Returns (removed, failures).
 #[tauri::command]
-pub fn delete_junk(user_dir: PathBuf, paths: Vec<String>) -> Result<(u32, Vec<String>), String> {
-    health::delete_junk(&user_dir, &paths)
+pub fn delete_junk(card: PathBuf, paths: Vec<String>) -> Result<(u32, Vec<String>), String> {
+    health::delete_junk(&card, &paths)
 }
 
 use crate::sampler::{self, RenderInfo, RenderProgress, Rendered, SlotCache};

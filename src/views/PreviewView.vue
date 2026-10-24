@@ -3,9 +3,11 @@ import { Download, FileMusic, FolderOpen, Play, RotateCcw, Square } from "lucide
 import { computed, onMounted, onUnmounted } from "vue";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { usePreviewStore } from "../stores/preview";
+import { useCardStore } from "../stores/card";
 import { formatDuration, noteName } from "../format";
 
 const store = usePreviewStore();
+const card = useCardStore();
 onMounted(store.init);
 onUnmounted(store.pause);
 
@@ -106,9 +108,9 @@ function onPointerUp() {
       <div class="flex flex-col gap-2.5 min-w-0 w-90 shrink-0">
         <div class="panel flex flex-col gap-2.5">
           <h3>Multi-samples</h3>
-          <div v-if="store.cards.length" class="flex flex-col gap-1.5">
-            <button v-for="c in store.cards" :key="c.root" class="justify-start text-left" :class="{ primary: store.folder?.startsWith(c.user_dir) }" @click="store.setFolder(c.user_dir + '/Multi-sampled Instruments')">
-              {{ c.label }} <span class="text-fg-dim tabular-nums">Multi-sampled Instruments</span>
+          <div v-if="store.cardFolder" class="flex flex-col gap-1.5">
+            <button class="justify-start text-left" :class="{ primary: store.followsCard }" @click="store.setFolder(store.cardFolder)" :title="store.cardFolder">
+              {{ card.label }} <span class="text-fg-dim tabular-nums">Multi-sampled Instruments</span>
             </button>
           </div>
           <div class="flex gap-2.5 items-center mt-2.5">

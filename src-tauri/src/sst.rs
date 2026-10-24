@@ -9,7 +9,8 @@
 //! blocks, Snappy or uncompressed, point deletions, and the `rocksdb.range_del` meta block when
 //! present. Unsupported: other compressions, the write-ahead log (`*.log`), checksums (ignored).
 
-use std::collections::BTreeMap;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap};
 use std::fs;
 use std::path::Path;
 
@@ -210,6 +211,41 @@ pub struct Database {
     pub unflushed_log: bool,
 }
 
+/// Drops the entries (given in key order) that a newer range deletion covers. One sweep: a range
+/// joins the active set when the keys reach its start and leaves it at its end, so the cost is
+/// O((entries + ranges) log ranges). The device's `.system/active_project` holds ~1 M keys and
+/// ~40 k ranges, too many to test every pair.
+fn drop_range_deleted(entries: impl Iterator<Item = Entry>, mut ranges: Vec<RangeDel>) -> Vec<Entry> {
+    ranges.sort_by(|a, b| a.start.cmp(&b.start));
+    let mut pending = ranges.into_iter().peekable();
+    let mut by_end: BinaryHeap<Reverse<(Vec<u8>, u64)>> = BinaryHeap::new();
+    let mut active_seqs: BTreeMap<u64, usize> = BTreeMap::new();
+    let mut kept = Vec::new();
+    for e in entries {
+        while let Some(r) = pending.next_if(|r| r.start <= e.key) {
+            *active_seqs.entry(r.seq).or_default() += 1;
+            by_end.push(Reverse((r.end, r.seq)));
+        }
+        while let Some(Reverse((end, seq))) = by_end.peek() {
+            if *end > e.key {
+                break;
+            }
+            let seq = *seq;
+            by_end.pop();
+            if let Some(n) = active_seqs.get_mut(&seq) {
+                *n -= 1;
+                if *n == 0 {
+                    active_seqs.remove(&seq);
+                }
+            }
+        }
+        if active_seqs.last_key_value().map_or(true, |(newest, _)| *newest <= e.seq) {
+            kept.push(e);
+        }
+    }
+    kept
+}
+
 pub fn open(dir: &Path) -> Result<Database, String> {
     if !dir.join("CURRENT").is_file() {
         return Err(format!("{} is not a RocksDB folder (no CURRENT file)", dir.display()));
@@ -244,9 +280,8 @@ pub fn open(dir: &Path) -> Result<Database, String> {
             }
         }
     }
-    let entries = latest
-        .into_values()
-        .filter(|e| !ranges.iter().any(|r| r.seq > e.seq && r.start.as_slice() <= e.key.as_slice() && e.key.as_slice() < r.end.as_slice()))
+    let entries = drop_range_deleted(latest.into_values(), ranges)
+        .into_iter()
         .filter_map(|e| e.value.map(|v| (e.key, v)))
         .collect();
     Ok(Database { entries, sst_files: ssts.len(), unflushed_log })
@@ -262,6 +297,39 @@ mod tests {
         assert_eq!(varint(&[0xe7, 0xc6, 0x01], &mut p).unwrap(), 25447);
         assert_eq!(p, 3);
         assert!(varint(&[0x80], &mut 0).is_err());
+    }
+
+    #[test]
+    fn range_deletion_sweep_matches_the_pairwise_rule() {
+        // Small pseudo-random keys and ranges (overlapping, nested, empty, same seq), checked against
+        // the definition: dropped when a range with a higher seq has start <= key < end.
+        let mut x: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut next = |m: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x % m
+        };
+        for _ in 0..200 {
+            let mut keys: Vec<Vec<u8>> = (0..40).map(|_| vec![next(30) as u8, next(4) as u8]).collect();
+            keys.sort();
+            keys.dedup();
+            let entries: Vec<Entry> = keys.into_iter().map(|key| Entry { key, seq: next(10), value: Some(vec![]) }).collect();
+            let ranges: Vec<RangeDel> = (0..next(12))
+                .map(|_| {
+                    let a = vec![next(30) as u8];
+                    let b = vec![next(30) as u8];
+                    RangeDel { start: a.clone().min(b.clone()), end: a.max(b), seq: next(10) }
+                })
+                .collect();
+            let expected: Vec<Vec<u8>> = entries
+                .iter()
+                .filter(|e| !ranges.iter().any(|r| r.seq > e.seq && r.start <= e.key && e.key < r.end))
+                .map(|e| e.key.clone())
+                .collect();
+            let got: Vec<Vec<u8>> = drop_range_deleted(entries.into_iter(), ranges).into_iter().map(|e| e.key).collect();
+            assert_eq!(got, expected);
+        }
     }
 
     #[test]

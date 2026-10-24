@@ -51,11 +51,14 @@ export const api = {
   playbackPosition: () => invoke<number | null>("playback_position"),
 
   detectSdCards: () => invoke<SdCard[]>("detect_sd_cards"),
-  validateUserDir: (path: string) => invoke<void>("validate_user_dir", { path }),
+  /** The card root of `path` (the root itself or its User folder); rejects anything else. */
+  validateCard: (path: string) => invoke<string>("validate_card", { path }),
   scanBackup: (source: string, dest: string) => invoke<BackupScan>("scan_backup", { source, dest }),
   startBackup: (source: string, dest: string, deleteExtras: boolean) =>
     invoke<void>("start_backup", { source, dest, deleteExtras }),
   cancelBackup: () => invoke<void>("cancel_backup"),
+  loadCard: () => invoke<string | null>("load_card"),
+  saveCard: (root: string | null) => invoke<void>("save_card", { root }),
   loadBackupSettings: () => invoke<BackupSettings>("load_backup_settings"),
   saveBackupSettings: (settings: BackupSettings) => invoke<void>("save_backup_settings", { settings }),
   onBackupProgress: (cb: (p: BackupProgress) => void): Promise<UnlistenFn> =>
@@ -69,18 +72,18 @@ export const api = {
   onStorageDone: (cb: (d: StorageDone) => void): Promise<UnlistenFn> =>
     listen<StorageDone>("storage-done", (e) => cb(e.payload)),
 
-  listProjects: (userDir: string) => invoke<string[]>("list_projects", { userDir }),
+  listProjects: (card: string) => invoke<string[]>("list_projects", { card }),
   inspectProject: (dir: string) => invoke<ProjectInfo>("inspect_project", { dir }),
   duplicateProject: (dir: string, newName: string) => invoke<string>("duplicate_project", { dir, newName }),
   renameProject: (dir: string, newName: string) => invoke<string>("rename_project", { dir, newName }),
-  activeProject: (userDir: string) => invoke<string | null>("active_project", { userDir }),
+  activeProject: (card: string) => invoke<string | null>("active_project", { card }),
 
-  startCardCheck: (userDir: string) => invoke<void>("start_card_check", { userDir }),
+  startCardCheck: (card: string) => invoke<void>("start_card_check", { card }),
   onHealthProgress: (cb: (p: HealthProgress) => void): Promise<UnlistenFn> =>
     listen<HealthProgress>("health-progress", (e) => cb(e.payload)),
   onHealthDone: (cb: (d: HealthDone) => void): Promise<UnlistenFn> =>
     listen<HealthDone>("health-done", (e) => cb(e.payload)),
-  deleteJunk: (userDir: string, paths: string[]) => invoke<[number, string[]]>("delete_junk", { userDir, paths }),
+  deleteJunk: (card: string, paths: string[]) => invoke<[number, string[]]>("delete_junk", { card, paths }),
 
   listElmultis: (dir: string) => invoke<ElmultiEntry[]>("list_elmultis", { dir }),
   listPreviewTemplates: () => invoke<TemplateInfo[]>("list_preview_templates"),

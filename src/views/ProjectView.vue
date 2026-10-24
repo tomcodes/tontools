@@ -1,18 +1,14 @@
 <script setup lang="ts">
-import { Copy, FolderOpen, Pencil, RefreshCw } from "lucide-vue-next";
+import { Copy, FolderOpen, Pencil } from "lucide-vue-next";
 import { computed, onMounted, ref } from "vue";
 import { open as pickDir } from "@tauri-apps/plugin-dialog";
 import { useProjectStore } from "../stores/project";
+import NoCard from "../components/NoCard.vue";
 import { formatBytes, noteName } from "../format";
 import type { ProjectMapping } from "../types";
 
 const store = useProjectStore();
 onMounted(store.detect);
-
-async function pickUserDir() {
-  const dir = await pickDir({ directory: true, title: "Pick the User folder of the SD card" });
-  if (typeof dir === "string") store.setUserDir(dir);
-}
 
 async function pickProject() {
   const dir = await pickDir({ directory: true, title: "Pick a project folder" });
@@ -92,26 +88,7 @@ function toggle(id: number) {
   <div class="flex-1 overflow-auto px-6 py-5">
     <div class="flex gap-5 items-start">
       <div class="flex flex-col gap-2.5 min-w-0 w-80 shrink-0">
-        <div class="panel flex flex-col gap-2.5">
-          <h3>SD Card · User folder</h3>
-          <div v-if="store.cards.length" class="flex flex-col gap-1.5">
-            <button
-              v-for="c in store.cards"
-              :key="c.root"
-              class="justify-start text-left"
-              :class="{ primary: store.userDir === c.user_dir }"
-              @click="store.setUserDir(c.user_dir)"
-            >
-              {{ c.label }} <span class="text-fg-dim tabular-nums">{{ c.user_dir }}</span>
-            </button>
-          </div>
-          <div v-else class="text-fg-dim">No Tonverk SD card detected. Plug it in and refresh, or locate the User folder by hand.</div>
-          <div class="flex gap-2.5 items-center mt-2.5">
-            <button @click="store.detect()"><RefreshCw class="icon" />Refresh</button>
-            <button @click="pickUserDir"><FolderOpen class="icon" />Locate User folder…</button>
-          </div>
-          <div class="text-fg-dim tabular-nums truncate" v-if="store.userDir" :title="store.userDir">{{ store.userDir }}</div>
-        </div>
+        <NoCard v-if="!store.card" />
 
         <div class="panel flex flex-col gap-2.5">
           <h3>Projects</h3>
@@ -126,8 +103,8 @@ function toggle(id: number) {
               {{ baseName(p) }} <span class="text-fg-dim" v-if="store.isActive(p)" title="Currently loaded on the Tonverk">· active</span>
             </button>
           </div>
-          <div v-else-if="store.userDir" class="text-fg-dim">No project found in this User folder.</div>
-          <div v-else class="text-fg-dim">Pick the User folder to list its projects.</div>
+          <div v-else-if="store.card" class="text-fg-dim">No project found on this card.</div>
+          <div v-else class="text-fg-dim">Pick the card in the top bar to list its projects, or open a project folder by hand.</div>
           <div class="flex gap-2.5 items-center mt-2.5">
             <button @click="pickProject"><FolderOpen class="icon" />Open project folder…</button>
           </div>

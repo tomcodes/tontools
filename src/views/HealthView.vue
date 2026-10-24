@@ -1,20 +1,18 @@
 <script setup lang="ts">
-import { FolderOpen, HeartPulse, RefreshCw, Trash2 } from "lucide-vue-next";
+import { HeartPulse, Trash2 } from "lucide-vue-next";
 import { onMounted } from "vue";
-import { ask, open } from "@tauri-apps/plugin-dialog";
+import { ask } from "@tauri-apps/plugin-dialog";
 import { KIND_HINT, KIND_LABEL, useHealthStore } from "../stores/health";
+import { useCardStore } from "../stores/card";
+import NoCard from "../components/NoCard.vue";
 import { formatBytes } from "../format";
 import type { IssueKind } from "../types";
 
 const store = useHealthStore();
+const card = useCardStore();
 onMounted(store.detect);
 
 const SHOWN = 300;
-
-async function pickUserDir() {
-  const dir = await open({ directory: true, title: "Pick the User folder of the SD card" });
-  if (typeof dir === "string") store.setUserDir(dir);
-}
 
 function toggle(kind: IssueKind) {
   store.openKind = store.openKind === kind ? null : kind;
@@ -38,27 +36,18 @@ const SEVERITY_CLASS: Record<string, string> = { error: "text-bad", warning: "te
   <div class="flex-1 overflow-auto px-6 py-5">
     <div class="flex gap-5 items-start">
       <div class="flex flex-col gap-2.5 min-w-0 w-80 shrink-0">
-        <div class="panel flex flex-col gap-2.5">
-          <h3>SD Card · User folder</h3>
-          <div v-if="store.cards.length" class="flex flex-col gap-1.5">
-            <button v-for="c in store.cards" :key="c.root" class="justify-start text-left" :class="{ primary: store.userDir === c.user_dir }" @click="store.setUserDir(c.user_dir)">
-              {{ c.label }} <span class="text-fg-dim tabular-nums">{{ c.user_dir }}</span>
-            </button>
-          </div>
-          <div v-else class="text-fg-dim">No Tonverk SD card detected. Plug it in and refresh, or locate the User folder by hand.</div>
+        <NoCard v-if="!store.card" />
+        <div class="panel flex flex-col gap-2.5" v-else>
+          <h3>Check</h3>
+          <div class="truncate" :title="store.card">{{ card.label }} <span class="text-fg-dim tabular-nums">{{ store.card }}</span></div>
           <div class="flex gap-2.5 items-center mt-2.5">
-            <button @click="store.detect()"><RefreshCw class="icon" />Refresh</button>
-            <button @click="pickUserDir"><FolderOpen class="icon" />Locate User folder…</button>
-          </div>
-          <div class="text-fg-dim tabular-nums truncate" v-if="store.userDir" :title="store.userDir">{{ store.userDir }}</div>
-          <div class="flex gap-2.5 items-center mt-2.5">
-            <button class="primary" :disabled="!store.userDir || store.checking" @click="store.check()">
+            <button class="primary" :disabled="!store.card || store.checking" @click="store.check()">
               <HeartPulse class="icon" />
               {{ store.checking ? "Checking…" : store.report ? "Check again" : "Check card" }}
             </button>
           </div>
           <div class="text-fg-dim">
-            Reads every project, every .elmulti and every audio file header under User. Nothing is written unless you delete junk below.
+            Reads every project, every .elmulti and every audio file header under User, and every preset (factory ones included). Nothing is written unless you delete junk below.
           </div>
         </div>
 
@@ -67,6 +56,7 @@ const SEVERITY_CLASS: Record<string, string> = { error: "text-bad", warning: "te
           <div class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-[3px]">
             <span class="text-fg-dim">Projects</span><span class="tabular-nums">{{ store.report.projects }}</span>
             <span class="text-fg-dim">Multi-samples</span><span class="tabular-nums">{{ store.report.elmultis }}</span>
+            <span class="text-fg-dim">Presets</span><span class="tabular-nums">{{ store.report.presets }}</span>
             <span class="text-fg-dim">Audio files</span><span class="tabular-nums">{{ store.report.audio_files }}</span>
           </div>
         </div>
@@ -135,7 +125,7 @@ const SEVERITY_CLASS: Record<string, string> = { error: "text-bad", warning: "te
           <div class="panel flex flex-col gap-2.5">
             <h3>Unused audio</h3>
             <div class="text-fg-dim">
-              Audio files under User that no project and no .elmulti references, largest first. Not junk: a sample library
+              Audio files under User that no project, .elmulti or preset references, largest first. Not junk: a sample library
               you browse from the Tonverk is "unused" until a project loads something from it.
             </div>
             <div class="list-box max-h-80 tabular-nums" v-if="store.report.unused.length">

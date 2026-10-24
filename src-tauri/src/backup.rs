@@ -28,8 +28,6 @@ pub fn is_junk(name: &str) -> bool {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SdCard {
     pub root: PathBuf,
-    /// `root/User`, the folder backed up by default.
-    pub user_dir: PathBuf,
     pub label: String,
 }
 
@@ -37,21 +35,19 @@ pub fn looks_like_sd_card(root: &Path) -> bool {
     root.join("Elektron").is_dir() && root.join("User").is_dir()
 }
 
-/// Only the `User` folder of a Tonverk SD card may be backed up: the folder must be named
-/// `User` and sit at the root of a card layout (next to `Elektron/`).
-pub fn require_user_dir(path: &Path) -> Result<(), String> {
+/// The root of the Tonverk SD card at `path`, the folder every card tool works from: the device
+/// stores its paths relative to it (`User/…`, `Elektron/…`, `/mnt/sdcard/…`). The card's `User`
+/// folder is accepted too and resolved to the root, so a path saved by an older version still works.
+pub fn card_root(path: &Path) -> Result<PathBuf, String> {
     if !path.is_dir() {
         return Err(format!("folder not found: {}", path.display()));
     }
-    let is_user = path.file_name().map(|n| n == "User").unwrap_or(false);
-    let on_card = path.parent().map(looks_like_sd_card).unwrap_or(false);
-    if is_user && on_card {
-        Ok(())
-    } else {
-        Err(format!(
-            "{} is not the User folder of a Tonverk SD card (expected a folder named User next to an Elektron folder)",
-            path.display()
-        ))
+    if looks_like_sd_card(path) {
+        return Ok(path.to_path_buf());
+    }
+    match path.parent() {
+        Some(parent) if path.file_name().map(|n| n == "User").unwrap_or(false) && looks_like_sd_card(parent) => Ok(parent.to_path_buf()),
+        _ => Err(format!("{} is not a Tonverk SD card (expected a folder holding Elektron and User)", path.display())),
     }
 }
 
@@ -63,7 +59,6 @@ pub fn detect_sd_cards() -> Vec<SdCard> {
         .map(|d| (d.mount_point().to_path_buf(), d.name().to_string_lossy().to_string()))
         .filter(|(root, _)| looks_like_sd_card(root))
         .map(|(root, name)| SdCard {
-            user_dir: root.join("User"),
             label: if name.is_empty() { root.display().to_string() } else { name },
             root,
         })
@@ -140,8 +135,9 @@ fn walk_files(root: &Path) -> impl Iterator<Item = walkdir::DirEntry> {
         .filter(|e| e.file_type().is_file())
 }
 
-pub fn scan(source: &Path, dest: &Path) -> Result<BackupScan, String> {
-    require_user_dir(source)?;
+/// Compares the `User` folder of `card` with its mirror in `dest`.
+pub fn scan(card: &Path, dest: &Path) -> Result<BackupScan, String> {
+    let source = &card_root(card)?.join("User");
     let mut out = BackupScan::default();
     for entry in walk_files(source) {
         let rel = entry.path().strip_prefix(source).unwrap().to_path_buf();
@@ -238,14 +234,14 @@ fn prune_empty_dirs(dest: &Path) {
 /// With `delete_extras`, files listed in `scan_result.extra` are removed from the mirror after the
 /// copy (skipped if the run was cancelled).
 pub fn run(
-    source: &Path,
+    card: &Path,
     dest: &Path,
     scan_result: &BackupScan,
     delete_extras: bool,
     cancel: &AtomicBool,
     mut on_progress: impl FnMut(&BackupProgress),
 ) -> Result<BackupSummary, String> {
-    require_user_dir(source)?;
+    let source = &card_root(card)?.join("User");
     if dest.starts_with(source) || source.starts_with(dest) {
         return Err("the backup folder must not be inside the source folder, nor the other way around".into());
     }
@@ -319,10 +315,10 @@ pub fn run(
     Ok(summary)
 }
 
-/// Last used locations, kept in `<app config dir>/backup.json`.
+/// Last backup folder, kept in `<app config dir>/backup.json`. The source is the app's card
+/// (see [`load_card`]); a `source` left by older versions is ignored here.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct BackupSettings {
-    pub source: Option<PathBuf>,
     pub dest: Option<PathBuf>,
 }
 
@@ -339,6 +335,34 @@ pub fn save_settings(dir: &Path, settings: &BackupSettings) -> Result<(), String
     fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let path = dir.join(SETTINGS_FILE);
     let text = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
+    fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))
+}
+
+/// The card every card tool works on, kept in `<app config dir>/card.json`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CardSettings {
+    pub root: Option<PathBuf>,
+}
+
+pub const CARD_FILE: &str = "card.json";
+
+/// The saved card, when it is still a card (mounted, or a copy still on disk). Until `card.json`
+/// exists, the card is taken from the `source` older versions saved in `backup.json`.
+pub fn load_card(dir: &Path) -> Option<PathBuf> {
+    let saved = match fs::read_to_string(dir.join(CARD_FILE)) {
+        Ok(text) => serde_json::from_str::<CardSettings>(&text).ok()?.root,
+        Err(_) => fs::read_to_string(dir.join(SETTINGS_FILE))
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .and_then(|v| v.get("source")?.as_str().map(PathBuf::from)),
+    };
+    card_root(&saved?).ok()
+}
+
+pub fn save_card(dir: &Path, root: Option<&Path>) -> Result<(), String> {
+    fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let path = dir.join(CARD_FILE);
+    let text = serde_json::to_string_pretty(&CardSettings { root: root.map(Path::to_path_buf) }).map_err(|e| e.to_string())?;
     fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
@@ -384,16 +408,30 @@ mod tests {
     }
 
     #[test]
-    fn only_accepts_the_user_folder_of_a_card() {
+    fn only_accepts_a_card_root_or_its_user_folder() {
         let (root, user) = card("userdir");
-        assert!(require_user_dir(&user).is_ok());
-        assert!(require_user_dir(&root).is_err(), "card root is refused");
+        assert_eq!(card_root(&root).unwrap(), root);
+        assert_eq!(card_root(&user).unwrap(), root, "the User folder resolves to the root");
         fs::create_dir_all(user.join("Projects")).unwrap();
-        assert!(require_user_dir(&user.join("Projects")).is_err(), "subfolder is refused");
+        assert!(card_root(&user.join("Projects")).is_err(), "subfolder is refused");
         let lone = tmp("lone").join("User");
         fs::create_dir_all(&lone).unwrap();
-        assert!(require_user_dir(&lone).is_err(), "a User folder outside a card layout is refused");
-        assert!(scan(&root, &tmp("x")).is_err());
+        assert!(card_root(&lone).is_err(), "a User folder outside a card layout is refused");
+        assert!(scan(&lone, &tmp("x")).is_err());
+        assert!(card_root(&root.join("missing")).is_err());
+    }
+
+    #[test]
+    fn backs_up_only_the_user_folder_from_the_card_root() {
+        let (root, user) = card("fromroot");
+        let dst = tmp("fromroot-dest");
+        write(&user.join("Projects/A/CURRENT"), "x");
+        write(&root.join("Elektron/factory.wav"), "factory");
+        let s = scan(&root, &dst).unwrap();
+        run(&root, &dst, &s, false, &AtomicBool::new(false), |_| {}).unwrap();
+        assert!(dst.join("Projects/A/CURRENT").is_file(), "same mirror layout as when the User folder is picked");
+        assert!(!dst.join("factory.wav").exists() && !dst.join("Elektron").exists());
+        assert_eq!(scan(&user, &dst).unwrap().unchanged_files, 1);
     }
 
     #[test]
@@ -477,9 +515,27 @@ mod tests {
     fn settings_round_trip_and_default_when_missing() {
         let d = tmp("settings");
         assert_eq!(load_settings(&d), BackupSettings::default());
-        let s = BackupSettings { source: Some(PathBuf::from("/media/card/User")), dest: Some(PathBuf::from("/home/me/Tonverk")) };
+        let s = BackupSettings { dest: Some(PathBuf::from("/home/me/Tonverk")) };
         save_settings(&d, &s).unwrap();
         assert_eq!(load_settings(&d), s);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn card_is_saved_and_taken_from_older_backup_settings() {
+        let d = tmp("card-settings");
+        let (root, user) = card("card-settings-card");
+        assert_eq!(load_card(&d), None);
+        let old = serde_json::json!({ "source": user, "dest": "/home/me/Tonverk" });
+        fs::write(d.join(SETTINGS_FILE), old.to_string()).unwrap();
+        assert_eq!(load_card(&d), Some(root.clone()), "the User folder an older version saved, resolved to the root");
+        assert_eq!(load_settings(&d).dest, Some(PathBuf::from("/home/me/Tonverk")));
+        save_card(&d, None).unwrap();
+        assert_eq!(load_card(&d), None, "card.json wins once written, even empty");
+        save_card(&d, Some(&root)).unwrap();
+        assert_eq!(load_card(&d), Some(root.clone()));
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(load_card(&d), None, "a card that is gone is not returned");
         let _ = fs::remove_dir_all(&d);
     }
 

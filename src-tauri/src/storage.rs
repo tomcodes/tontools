@@ -1,4 +1,4 @@
-//! Storage report: the size tree of a folder (by default the `User` folder of the Tonverk SD card),
+//! Storage report: the size tree of a folder (by default the root of the Tonverk SD card),
 //! for a WinDirStat-style treemap, plus totals per file category and the largest files.
 
 use std::collections::HashMap;
@@ -18,7 +18,8 @@ pub enum FileCategory {
     Sample,
     /// `.elmulti` mapping files.
     MultiSample,
-    /// Anything under a `Projects` folder (RocksDB files: `.sst`, `LOG`, `MANIFEST-*`, …).
+    /// Anything under a top-level `Projects` folder, or `User/Projects` when the card root is
+    /// scanned (RocksDB files: `.sst`, `LOG`, `MANIFEST-*`, …).
     Project,
     /// `.mid`.
     Midi,
@@ -35,7 +36,9 @@ impl FileCategory {
     ];
 
     pub fn of(rel: &Path) -> FileCategory {
-        if rel.components().next().map(|c| c.as_os_str() == "Projects").unwrap_or(false) {
+        let mut top = rel.components().map(|c| c.as_os_str());
+        let first = top.next();
+        if first == Some("Projects".as_ref()) || (first == Some("User".as_ref()) && top.next() == Some("Projects".as_ref())) {
             return FileCategory::Project;
         }
         let ext = rel.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase());
@@ -271,6 +274,8 @@ mod tests {
         assert_eq!(FileCategory::of(Path::new("Multi-sampled Instruments/K/K.elmulti")), FileCategory::MultiSample);
         assert_eq!(FileCategory::of(Path::new("Projects/X/000196.sst")), FileCategory::Project);
         assert_eq!(FileCategory::of(Path::new("Projects/X/LOG")), FileCategory::Project);
+        assert_eq!(FileCategory::of(Path::new("User/Projects/X/LOG")), FileCategory::Project, "scanned from the card root");
+        assert_eq!(FileCategory::of(Path::new("Elektron/Projects/x.wav")), FileCategory::Sample);
         assert_eq!(FileCategory::of(Path::new("Recordings/r.mid")), FileCategory::Midi);
         assert_eq!(FileCategory::of(Path::new("notes.txt")), FileCategory::Other);
     }

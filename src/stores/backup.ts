@@ -1,11 +1,13 @@
 import { defineStore } from "pinia";
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { api } from "../api";
-import type { BackupProgress, BackupScan, BackupSummary, SdCard } from "../types";
+import type { BackupProgress, BackupScan, BackupSummary } from "../types";
+import { useCardStore } from "./card";
 
 export const useBackupStore = defineStore("backup", () => {
-  const cards = ref<SdCard[]>([]);
-  const source = ref<string | null>(null);
+  const card = useCardStore();
+  /** The app's card (top bar): its User folder is what gets backed up. */
+  const source = computed(() => card.root);
   const dest = ref<string | null>(null);
   let settingsLoaded = false;
   const scan = ref<BackupScan | null>(null);
@@ -61,24 +63,15 @@ export const useBackupStore = defineStore("backup", () => {
   }
 
   function persist() {
-    api.saveBackupSettings({ source: source.value, dest: dest.value }).catch(() => {});
+    api.saveBackupSettings({ dest: dest.value }).catch(() => {});
   }
 
-  /** Restores the last used locations; the source is only kept if the card is still there. */
+  /** Restores the last backup folder. */
   async function restoreSettings() {
     if (settingsLoaded) return;
     settingsLoaded = true;
     try {
-      const s = await api.loadBackupSettings();
-      dest.value = s.dest;
-      if (s.source) {
-        try {
-          await api.validateUserDir(s.source);
-          source.value = s.source;
-        } catch {
-          /* card not mounted or moved: fall back to detection */
-        }
-      }
+      dest.value = (await api.loadBackupSettings()).dest;
     } catch {
       /* no settings yet */
     }
@@ -87,33 +80,15 @@ export const useBackupStore = defineStore("backup", () => {
   async function detect() {
     await ensureListeners();
     await restoreSettings();
-    try {
-      cards.value = await api.detectSdCards();
-      if (!source.value && cards.value.length === 1) {
-        source.value = cards.value[0].user_dir;
-        persist();
-      }
-      error.value = null;
-    } catch (e) {
-      error.value = String(e);
-    }
+    await card.init();
     await rescan();
   }
 
-  /** Accepts only the `User` folder of a Tonverk SD card (checked in Rust, also enforced on scan and run). */
-  async function setSource(path: string) {
-    try {
-      await api.validateUserDir(path);
-    } catch (e) {
-      error.value = String(e);
-      return;
-    }
-    source.value = path;
+  watch(source, () => {
     summary.value = null;
     error.value = null;
-    persist();
-    await rescan();
-  }
+    if (settingsLoaded) void rescan();
+  });
 
   function setDest(path: string) {
     dest.value = path;
@@ -160,5 +135,5 @@ export const useBackupStore = defineStore("backup", () => {
     api.cancelBackup();
   }
 
-  return { cards, source, dest, scan, scanning, running, progress, summary, error, deleteExtras, ready, hasWork, percent, etaSecs, detect, setSource, setDest, rescan, start, cancel };
+  return { source, dest, scan, scanning, running, progress, summary, error, deleteExtras, ready, hasWork, percent, etaSecs, detect, setDest, rescan, start, cancel };
 });

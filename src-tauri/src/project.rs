@@ -143,9 +143,9 @@ fn folder_facts(dir: &Path) -> (Option<u64>, Option<u64>, u64) {
     (created, last_saved, bytes)
 }
 
-/// Lists the project folders of a `User` folder (every directory under `Projects/`).
-pub fn list_projects(user_dir: &Path) -> Result<Vec<PathBuf>, String> {
-    let projects = user_dir.join("Projects");
+/// Lists the project folders of a card (every directory under `User/Projects/`).
+pub fn list_projects(card: &Path) -> Result<Vec<PathBuf>, String> {
+    let projects = crate::backup::card_root(card)?.join("User/Projects");
     if !projects.is_dir() {
         return Ok(Vec::new());
     }
@@ -608,13 +608,14 @@ pub mod tests {
     }
 
     #[test]
-    fn lists_projects_of_a_user_folder() {
+    fn lists_projects_of_a_card() {
         let root = synthetic_card("list");
         let user = root.join("User");
         fs::create_dir_all(user.join("Projects/NOT A DB")).unwrap();
-        let list = list_projects(&user).unwrap();
+        let list = list_projects(&root).unwrap();
         assert_eq!(list, vec![user.join("Projects/DEMO")]);
-        assert!(list_projects(&root.join("Elektron")).unwrap().is_empty());
+        assert_eq!(list_projects(&user).unwrap(), list, "the User folder resolves to the card root");
+        assert!(list_projects(&root.join("Elektron")).is_err(), "not a card");
     }
 
     #[test]

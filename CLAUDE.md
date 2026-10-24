@@ -24,8 +24,21 @@ The app opens on a **Home** screen listing the available tools as cards, grouped
 roadmap: kept in the registry but hidden from Home (`SHOW_PLANNED = false` in `HomeView.vue` shows them greyed
 out as "Coming soon"). Home is built from `src/tools.ts` (`TOOLS`): to add a feature, add an entry there and a view branch in
 `App.vue`. There are no tool tabs: the top bar shows "Tontools / <group> / <tool>" and the brand goes back to Home.
-An "About" button on the right opens `components/AboutDialog.vue` (version from the Tauri app API, author link,
+On the right of the top bar, `components/CardPicker.vue` shows the current SD card (see "The SD card" below), then
+the theme toggle; an "About" button opens `components/AboutDialog.vue` (version from the Tauri app API, author link,
 disclaimer). External links go through `tauri-plugin-opener` (`opener:default` capability).
+
+## The SD card
+
+One card for the whole app, held by `stores/card.ts` (`root`, `label`, detected `cards`): picked in the top bar
+(detected cards, "Locate card…", "Forget"), remembered in `<app config dir>/card.json` (`load_card` / `save_card`,
+re-validated at launch; before `card.json` exists the `source` older versions saved in `backup.json` is used). At
+launch the saved card is restored, else the only card plugged in is taken. A copy of the card on disk (same layout)
+is accepted like the card itself. Every card tool reads it instead of choosing its own: Backup (source), Health
+Check, Project Inspector, and by default Storage Report (card root) and Preview (`User/Multi-sampled Instruments`);
+those two follow the card until another folder is chosen by hand (`followsCard`). Without a card the card tools
+show `components/NoCard.vue` (Refresh / Locate card…). The SD card icon is `components/SdCardIcon.vue` (Lucide has
+none), drawn in the Lucide style.
 
 ## The three screens
 
@@ -90,19 +103,20 @@ disclaimer). External links go through `tauri-plugin-opener` (`opener:default` c
    bytes), `start_thin(path, options, parent, name)` (thread; `thin-progress` { done, total, file } then
    `thin-done`).
 
-4. **SD Card Backup** — mirrors a folder of the Tonverk SD card (by default `User/`) into one folder on disk.
+4. **SD Card Backup** — mirrors the `User/` folder of the Tonverk SD card into one folder on disk (the mirror holds
+   the contents of `User/`; `Elektron/` and `.system/` are left out).
    No history, no timestamped folders: the same destination is reused. A file is copied when its size differs
    or its mtime differs by more than 2 s (exFAT granularity); unchanged files are skipped. Files missing from
    the card are listed by the scan (`extra`) and **kept unless the user ticks the confirmation** for that run
-   (`delete_extras`), in which case they are removed after the copy and empty folders pruned. Only the `User`
-   folder of a card (named `User`, next to `Elektron/`) is accepted as source (`require_user_dir`). OS junk (`.DS_Store`, `._*`,
+   (`delete_extras`), in which case they are removed after the copy and empty folders pruned. Only a card is
+   accepted as source (`backup::card_root`, see Conventions). OS junk (`.DS_Store`, `._*`,
    `Thumbs.db`…) is skipped. Copies go through a `.tontools-part` temp name then rename, and keep the source
    mtime. Cards are detected among mounted volumes by `Elektron/` + `User/` at the root (`sysinfo`).
    `scan_backup` previews, `start_backup` runs in a thread (`backup-progress` / `backup-done`), `cancel_backup`
-   stops between files. The last source and backup folders are kept in `<app config dir>/backup.json`; the source
-   is restored only if it still validates (card mounted).
+   stops between files. The source is the app's card; the last backup folder is kept in
+   `<app config dir>/backup.json` (`{ dest }`).
 
-5. **Storage Report** — WinDirStat-style treemap of a folder (by default the card's `User` folder, any folder
+5. **Storage Report** — WinDirStat-style treemap of a folder (by default the card root, any folder
    accepted). `start_storage_scan(root)` (`storage.rs`, thread) walks the folder with `walkdir`, skipping the same OS
    junk as the backup, in two passes: a count of the entries, then the sizes. It emits `storage-progress`
    `{ phase, done, total }` ("Counting entries" with `total` 0, "Measuring files", then "Preparing the display" with
@@ -110,7 +124,7 @@ disclaimer). External links go through `tauri-plugin-opener` (`opener:default` c
    `storage-done` with `StorageReport { root, tree, total_bytes, file_count, dir_count, by_category, largest }`.
    `tree` is a `StorageNode { name, rel, size, is_dir, category, children }` with children sorted by descending
    size. Categories (`FileCategory`): `sample` (wav/aif/aiff/flac), `multi_sample` (.elmulti), `project` (anything
-   under a top-level `Projects/`), `midi`, `other`. `largest` = top 50 files. The squarified layout lives in
+   under a top-level `Projects/` or `User/Projects/`), `midi`, `other`. `largest` = top 50 files. The squarified layout lives in
    `components/Treemap.vue` (files coloured by category, folders nested up to 4 levels, click a folder to zoom,
    breadcrumb to go back up); the store keeps the zoom path and the hovered node in `shallowRef`s (the tree is big and
    never mutated, deep reactivity would cost seconds). Next to it, `components/StorageTree.vue`
@@ -120,8 +134,8 @@ disclaimer). External links go through `tauri-plugin-opener` (`opener:default` c
 
 6. **Project Inspector** — opens a Tonverk project (`User/Projects/<Name>/`, a RocksDB database) read-only and
    lists what it references. `src-tauri/src/sst.rs` parses the block-based SST files directly (footer, index with
-   delta-encoded handles, Snappy blocks via the `snap` crate, point and range deletions, newest sequence number
-   wins across files); the RocksDB C++ library is never linked. A non-empty write-ahead log (`*.log`) is not read
+   delta-encoded handles, Snappy blocks via the `snap` crate, point and range deletions applied in one sweep in key order — the card's `.system/active_project` holds ~1 M keys
+   and ~40 k ranges —, newest sequence number wins across files); the RocksDB C++ library is never linked. A non-empty write-ahead log (`*.log`) is not read
    and produces a warning. `project.rs` decodes the key tree (paths such as
    `/project/data/samples/<id>/data/data` = sample path relative to the card root, and
    `/project/data/sample_mappings/<m>/…` = the multi-samples embedded in the project with key zones, velocity
@@ -132,27 +146,36 @@ disclaimer). External links go through `tauri-plugin-opener` (`opener:default` c
    sits in `<card>/User/Projects/`, each sample is checked for existence on the card and weighed. Dates come from
    the folder, not the database: `IDENTITY` mtime = creation (written once), newest of `CURRENT` and `*.sst` =
    last save. A multi-sample loaded on several tracks is stored once per track; the view marks repeated names `×n`. Kits, presets and
-   sequencer data are not decoded. Commands: `list_projects(user_dir)`, `inspect_project(dir)`,
+   sequencer data are not decoded. Commands: `list_projects(card)`, `inspect_project(dir)`,
    `duplicate_project(dir, new_name)` (plain copy of the folder next to itself through a `.tontools-part` temp
    folder, mtimes kept; samples are shared, not copied), `rename_project(dir, new_name)` (folder rename),
-   `active_project(user_dir)`. Names are checked case-insensitively against sibling folders (exFAT). The card's
+   `active_project(card)`. Names are checked case-insensitively against sibling folders (exFAT). The card's
    `.system/active_project` is another RocksDB database (`ActiveDbV2`): its
    `/project/data/info/data/saved_project_name/some` is the project loaded on the device, which remembers it by
    name, so **renaming the active project is refused**; duplicating it is fine. Verified on
    firmware writing `ProjectV15`; another tag only warns.
 
-7. **Card Health Check** — one read-only pass over a card's `User` folder (`health.rs`; `start_card_check` runs it in
+7. **Card Health Check** — one read-only pass over a card (`health.rs`; `start_card_check` runs it in
    a thread and emits `health-progress` { phase, done, total } then `health-done`): reads every
-   project (`project::inspect`), every `.elmulti` (`elmulti::read`) and every WAV header (`wav::peek_format`, a
+   project (`project::inspect`), every `.elmulti` (`elmulti::read`), every preset (`.tvpst` under `User/` and the factory ones under
+   `Elektron/`, `tvpst::references`: TOML, files referenced by absolute `/mnt/sdcard/…` path, every such string taken as
+   a reference; checked on the 175 factory presets: One-Shot, Multi and Drum machines) and every WAV header (`wav::peek_format`, a
    tolerant RIFF walk because hound chokes on odd-sized chunks), and reports `Issue { kind, severity, path, detail,
    size }` grouped in `by_kind`. Kinds: `missing_project_sample`, `missing_mapping_source`, `missing_elmulti_sample`,
-   `unreadable_elmulti`, `unreadable_project`, `unflushed_project_log`, `unreadable_wav` (errors / warnings), `not48k`,
-   `junk_file`, `asd_file` (info). `unused` = audio files under `User/` referenced by no project sample table and no
-   `.elmulti` slot (paths compared case-insensitively, exFAT), largest first; the UI stresses that "unused" means
-   "never loaded", not "junk". The one write, `delete_junk(user_dir, paths)`, removes only files that still
+   `unreadable_elmulti`, `missing_preset_sample`, `unreadable_preset`, `unreadable_project`, `unflushed_project_log`, `unreadable_wav` (errors / warnings), `not48k`,
+   `junk_file`, `asd_file` (info). `unused` = audio files under `User/` referenced by no project sample table, no
+   `.elmulti` slot and no preset (paths compared case-insensitively, exFAT), largest first; the UI stresses that "unused" means
+   "never loaded", not "junk". The one write, `delete_junk(card, paths)`, removes only files that still
    qualify as junk / `.asd` and sit under `User/`, after a native confirmation.
 
 ## Conventions
+
+- **Card paths: always the card root** (the folder holding `Elektron/` and `User/`), never `User/`: the device
+  stores its paths relative to it (`User/…`, `Elektron/…`, `/mnt/sdcard/…`), and the factory library and
+  `.system/active_project` sit outside `User/`. Every card command takes the root and goes through
+  `backup::card_root(path)`, which also accepts the card's `User` folder and resolves it to the root (paths saved by
+  older versions, e.g. `backup.json`, keep working). `SdCard { root, label }`; the front gets the normalized root
+  back from `validate_card`.
 
 - Note names: 60 = C4, sharps written `#` (`C#4`), used as-is in file names.
 - Velocity layer threshold: 0.0 for the first layer, else `(prev_vel + cur_vel) / 2 / 127`
@@ -223,6 +246,7 @@ src-tauri/src/
   sampler.rs     offline multi-sample renderer (preview)
   templates.rs   preview note sequences
   thin.rs        Thin Out: lighter multi-sample from an existing .elmulti
+  tvpst.rs       Tonverk presets: files a .tvpst references
   elmulti.rs     Elektron format
   audio.rs       sample playback (rodio), stream opened per playback
   backup.rs      SD card detection + mirror backup
@@ -235,10 +259,10 @@ src-tauri/src/
 src/
   api.ts         invoke/listen wrappers
   types.ts       TS mirrors
-  stores/        generate.ts, slice.ts, edit.ts, backup.ts, storage.ts, project.ts, health.ts, preview.ts, thin.ts (Pinia)
+  stores/        card.ts (the app's SD card), generate.ts, slice.ts, edit.ts, backup.ts, storage.ts, project.ts, health.ts, preview.ts, thin.ts (Pinia)
   tools.ts       tool registry (Home cards + tabs)
   views/         HomeView, GenerateView, SliceView, EditView, BackupView, StorageView, ProjectView, HealthView, PreviewView, ThinView
-  components/    DropZone, SlotGrid, VelocityBar, SampleEditor, AboutDialog, Treemap, StorageTree
+  components/    DropZone, SlotGrid, VelocityBar, SampleEditor, AboutDialog, Treemap, StorageTree, CardPicker, NoCard, SdCardIcon
 ```
 
 ## Required tests (cargo)
@@ -247,7 +271,7 @@ src/
 - velocity thresholds 0.0 / 0.0944882 / 0.1574803
 - `.elmulti` read/write round trip on the example above (byte-identical output)
 - end-to-end slice on a synthetic WAV, refusal of a non-48 kHz file
-- backup: mirror then skip unchanged, extras kept unless `delete_extras`, cancel between files, refuse nested folders, only a card's `User` folder as source
+- backup: card saved in `card.json`, taken from an older `backup.json` source, dropped when gone; mirror then skip unchanged, extras kept unless `delete_extras`, cancel between files, refuse nested folders, only a card (root or its `User` folder) as source, mirror of `User/` from the root
 - storage: categories by extension / `Projects/`, size tree with descending children, totals and largest files, junk skipped,
   progress reported in two phases
 - project: synthetic SST written by the test helper `project::tests::write_sst`; samples and mappings decoded, deleted key dropped, missing file flagged, warning on unflushed log, refusal of non-project folders, duplicate next to the original, rename refused for the active project read from a synthetic `.system/active_project`
@@ -255,7 +279,7 @@ src/
 - thin: levels follow the built-in ladder, nearest-zone picking (step 12 and 3 on a step-2 source), layer grouping
   (20→4 = thresholds 0/5/10/15, samples 2/7/12/17), end-to-end on a synthetic folder (only kept samples copied and
   renamed, existing / nested destination refused, missing sample refused)
-- health: synthetic card with every issue kind, unused list order, junk deletion limited to junk under `User/`, odd-chunk WAV header
+- health: synthetic card with every issue kind (presets included), unused list order, junk deletion limited to junk under `User/`, odd-chunk WAV header
 
 ## Windows and macOS builds
 

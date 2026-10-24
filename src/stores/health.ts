@@ -1,13 +1,16 @@
 import { defineStore } from "pinia";
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { api } from "../api";
-import type { HealthProgress, HealthReport, IssueKind, SdCard } from "../types";
+import type { HealthProgress, HealthReport, IssueKind } from "../types";
+import { useCardStore } from "./card";
 
 export const KIND_LABEL: Record<IssueKind, string> = {
   missing_project_sample: "Samples missing from projects",
   missing_mapping_source: "Multi-sample source files gone",
   missing_elmulti_sample: "Samples missing from .elmulti files",
   unreadable_elmulti: "Unreadable .elmulti files",
+  missing_preset_sample: "Samples missing from presets",
+  unreadable_preset: "Unreadable presets",
   unreadable_project: "Unreadable projects",
   unflushed_project_log: "Projects with unwritten changes",
   unreadable_wav: "Unreadable WAV files",
@@ -21,6 +24,8 @@ export const KIND_HINT: Record<IssueKind, string> = {
   missing_mapping_source: "The project still holds its own copy of the multi-sample, so it plays, but the .elmulti it came from is gone.",
   missing_elmulti_sample: "The multi-sample references a file that is not next to it. Those key zones will be silent.",
   unreadable_elmulti: "The file could not be parsed. Open it in Edit or fix it by hand.",
+  missing_preset_sample: "The preset references this file by its full path on the card. Put it back at that exact place, or load the preset on the Tonverk, point it at the sample again and save it.",
+  unreadable_preset: "The .tvpst file could not be parsed.",
   unreadable_project: "The project database could not be read.",
   unflushed_project_log: "The device did not write out its last changes; the report may miss what they reference.",
   unreadable_wav: "Not a readable WAV file.",
@@ -30,8 +35,9 @@ export const KIND_HINT: Record<IssueKind, string> = {
 };
 
 export const useHealthStore = defineStore("health", () => {
-  const cards = ref<SdCard[]>([]);
-  const userDir = ref<string | null>(null);
+  const cardStore = useCardStore();
+  /** Root of the card being checked: the app's card (top bar). */
+  const card = computed(() => cardStore.root);
   const report = ref<HealthReport | null>(null);
   const checking = ref(false);
   const error = ref<string | null>(null);
@@ -74,23 +80,18 @@ export const useHealthStore = defineStore("health", () => {
 
   async function detect() {
     await ensureListeners();
-    try {
-      cards.value = await api.detectSdCards();
-      if (!userDir.value && cards.value.length === 1) userDir.value = cards.value[0].user_dir;
-    } catch (e) {
-      error.value = String(e);
-    }
+    await cardStore.init();
   }
 
-  function setUserDir(dir: string) {
-    userDir.value = dir;
+  /** A report is about one card: switching card drops it. */
+  watch(card, () => {
     report.value = null;
     error.value = null;
     deleteResult.value = null;
-  }
+  });
 
   async function check() {
-    if (!userDir.value || checking.value) return;
+    if (!card.value || checking.value) return;
     await ensureListeners();
     checking.value = true;
     error.value = null;
@@ -98,7 +99,7 @@ export const useHealthStore = defineStore("health", () => {
     progress.value = null;
     const done = new Promise<void>((resolve) => (finish = resolve));
     try {
-      await api.startCardCheck(userDir.value);
+      await api.startCardCheck(card.value);
       await done;
     } catch (e) {
       checking.value = false;
@@ -113,9 +114,9 @@ export const useHealthStore = defineStore("health", () => {
   }
 
   async function deleteJunk() {
-    if (!userDir.value || !junkPaths.value.length) return;
+    if (!card.value || !junkPaths.value.length) return;
     try {
-      const [removed, failures] = await api.deleteJunk(userDir.value, junkPaths.value);
+      const [removed, failures] = await api.deleteJunk(card.value, junkPaths.value);
       deleteResult.value = `${removed} file(s) deleted${failures.length ? `, ${failures.length} skipped: ${failures[0]}` : ""}.`;
       await check();
     } catch (e) {
@@ -123,5 +124,5 @@ export const useHealthStore = defineStore("health", () => {
     }
   }
 
-  return { cards, userDir, report, checking, error, openKind, deleteResult, progress, percent, junkPaths, junkBytes, detect, setUserDir, check, issuesOf, deleteJunk };
+  return { card, report, checking, error, openKind, deleteResult, progress, percent, junkPaths, junkBytes, detect, check, issuesOf, deleteJunk };
 });

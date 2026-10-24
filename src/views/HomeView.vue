@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { TOOLS, TOOL_GROUPS, type Tool, type ToolId } from "../tools";
+import { useCardStore } from "../stores/card";
+import SdCardIcon from "../components/SdCardIcon.vue";
 
 const emit = defineEmits<{ open: [id: ToolId] }>();
+const card = useCardStore();
 
 // Planned tools stay in the registry (it is the roadmap) but are hidden from the dashboard for now.
 // Flip to true to show them again as greyed-out "Coming soon" cards.
@@ -21,6 +24,13 @@ function open(tool: Tool) {
     <div>
       <h2 class="text-[22px] tracking-[.04em] mb-1">Tontools</h2>
       <div class="text-fg-dim">A toolbox for the Elektron Tonverk.</div>
+      <div class="flex items-center gap-1.5 text-fg-dim mt-3 min-w-0">
+        <SdCardIcon class="icon" :class="card.root ? 'text-accent' : 'text-warn'" />
+        <template v-if="card.root">
+          <span class="text-fg">{{ card.label }}</span><span class="tabular-nums truncate" :title="card.root">{{ card.root }}</span>
+        </template>
+        <template v-else>No SD card selected: the card tools need one. Pick it in the top bar.</template>
+      </div>
     </div>
 
     <section v-for="group in groups" :key="group">

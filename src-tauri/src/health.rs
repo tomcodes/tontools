@@ -1,9 +1,9 @@
-//! Card health check: one read-only pass over a card's `User` folder that cross-checks projects,
+//! Card health check: one read-only pass over a card (its `User` folder, plus the factory presets) that cross-checks projects,
 //! `.elmulti` files and audio files, and lists the audio files nothing references.
 //!
-//! References are gathered from two sources: every project's sample table (paths relative to the
-//! card root, see [`crate::project`]) and every `.elmulti` under `User/` (sample names relative to
-//! the file's folder). Paths are compared case-insensitively, the card being exFAT. The only write
+//! References are gathered from three sources: every project's sample table (paths relative to the
+//! card root, see [`crate::project`]), every `.elmulti` under `User/` (sample names relative to
+//! the file's folder) and every preset (`.tvpst`, absolute device paths, see [`crate::tvpst`]). Paths are compared case-insensitively, the card being exFAT. The only write
 //! this module offers is [`delete_junk`], which removes OS junk and Ableton `.asd` files on request.
 
 use std::collections::{BTreeMap, HashSet};
@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
-use crate::{backup, elmulti, project, wav};
+use crate::{backup, elmulti, project, tvpst, wav};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -25,6 +25,9 @@ pub enum IssueKind {
     /// An `.elmulti` points at a sample slot file that does not exist next to it.
     MissingElmultiSample,
     UnreadableElmulti,
+    /// A preset (`.tvpst`) references a file that is not on the card.
+    MissingPresetSample,
+    UnreadablePreset,
     UnreadableProject,
     /// A project has unsaved changes in its write-ahead log (the device did not flush it).
     UnflushedProjectLog,
@@ -49,7 +52,7 @@ pub enum Severity {
 impl IssueKind {
     pub fn severity(self) -> Severity {
         match self {
-            IssueKind::MissingProjectSample | IssueKind::MissingElmultiSample | IssueKind::UnreadableElmulti | IssueKind::UnreadableProject | IssueKind::UnreadableWav => Severity::Error,
+            IssueKind::MissingProjectSample | IssueKind::MissingElmultiSample | IssueKind::UnreadableElmulti | IssueKind::MissingPresetSample | IssueKind::UnreadablePreset | IssueKind::UnreadableProject | IssueKind::UnreadableWav => Severity::Error,
             IssueKind::MissingMappingSource | IssueKind::UnflushedProjectLog => Severity::Warning,
             IssueKind::Not48k | IssueKind::JunkFile | IssueKind::AsdFile => Severity::Info,
         }
@@ -82,13 +85,15 @@ pub struct KindCount {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HealthReport {
-    pub user_dir: PathBuf,
+    pub card_root: PathBuf,
     pub projects: u32,
     pub elmultis: u32,
+    /// `.tvpst` files under `User/` and the factory ones under `Elektron/`.
+    pub presets: u32,
     pub audio_files: u32,
     pub issues: Vec<Issue>,
     pub by_kind: Vec<KindCount>,
-    /// Audio files under `User/` that no project and no `.elmulti` references, largest first.
+    /// Audio files under `User/` that no project, `.elmulti` or preset references, largest first.
     pub unused: Vec<UnusedFile>,
     pub unused_bytes: u64,
     pub errors: u32,
@@ -120,18 +125,18 @@ fn ext_of(path: &Path) -> String {
     path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default()
 }
 
-pub fn check(user_dir: &Path) -> Result<HealthReport, String> {
-    check_with_progress(user_dir, |_| {})
+pub fn check(card: &Path) -> Result<HealthReport, String> {
+    check_with_progress(card, |_| {})
 }
 
-pub fn check_with_progress(user_dir: &Path, mut on_progress: impl FnMut(&HealthProgress)) -> Result<HealthReport, String> {
-    backup::require_user_dir(user_dir)?;
-    let root = user_dir.parent().ok_or("User folder has no parent")?.to_path_buf();
+pub fn check_with_progress(card: &Path, mut on_progress: impl FnMut(&HealthProgress)) -> Result<HealthReport, String> {
+    let root = backup::card_root(card)?;
+    let user_dir = &root.join("User");
     let mut issues: Vec<Issue> = Vec::new();
     let mut referenced: HashSet<String> = HashSet::new();
 
     // 1. Projects: referenced samples, missing files, sources, unflushed logs.
-    let projects = project::list_projects(user_dir)?;
+    let projects = project::list_projects(&root)?;
     for (n, dir) in projects.iter().enumerate() {
         on_progress(&HealthProgress { phase: "Reading projects".into(), done: n as u64, total: projects.len() as u64 });
         let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -175,9 +180,10 @@ pub fn check_with_progress(user_dir: &Path, mut on_progress: impl FnMut(&HealthP
         }
     }
 
-    // 2. Walk User/: audio files, .elmulti files, junk, .asd.
+    // 2. Walk User/: audio files, .elmulti and .tvpst files, junk, .asd.
     let mut audio: BTreeMap<String, (String, u64)> = BTreeMap::new(); // key → (rel, size)
     let mut elmultis: Vec<PathBuf> = Vec::new();
+    let mut presets: Vec<PathBuf> = Vec::new();
     on_progress(&HealthProgress { phase: "Listing files".into(), done: 0, total: 0 });
     let files: Vec<walkdir::DirEntry> = WalkDir::new(user_dir)
         .follow_links(false)
@@ -204,6 +210,8 @@ pub fn check_with_progress(user_dir: &Path, mut on_progress: impl FnMut(&HealthP
             issues.push(Issue { kind: IssueKind::AsdFile, severity: Severity::Info, path: rel_string(rel), detail: "Ableton Live analysis file".into(), size });
         } else if ext == "elmulti" {
             elmultis.push(path.to_path_buf());
+        } else if ext == "tvpst" {
+            presets.push(path.to_path_buf());
         } else if AUDIO_EXT.contains(&ext.as_str()) {
             audio.insert(rel_key(rel), (rel_string(rel), size));
             if ext == "wav" {
@@ -253,7 +261,34 @@ pub fn check_with_progress(user_dir: &Path, mut on_progress: impl FnMut(&HealthP
         }
     }
 
-    // 4. Unused audio: under User/, referenced by nothing.
+    // 4. Presets: absolute device paths. The factory presets sit in Elektron/, outside the walk.
+    presets.extend(
+        WalkDir::new(root.join("Elektron"))
+            .follow_links(false)
+            .into_iter()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_type().is_file() && ext_of(e.path()) == "tvpst" && !backup::is_junk(&e.file_name().to_string_lossy()))
+            .map(|e| e.into_path()),
+    );
+    for (n, path) in presets.iter().enumerate() {
+        on_progress(&HealthProgress { phase: "Reading presets".into(), done: n as u64, total: presets.len() as u64 });
+        let rel = rel_string(path.strip_prefix(&root).unwrap_or(path));
+        let folder = path.parent().unwrap_or(path);
+        match tvpst::references(path, folder.strip_prefix(&root).unwrap_or(folder)) {
+            Ok(refs) => {
+                for r in refs {
+                    let key = r.to_lowercase();
+                    referenced.insert(key.clone());
+                    if !audio.contains_key(&key) && !root.join(&r).is_file() {
+                        issues.push(Issue { kind: IssueKind::MissingPresetSample, severity: Severity::Error, path: r, detail: format!("referenced by preset {rel}"), size: 0 });
+                    }
+                }
+            }
+            Err(e) => issues.push(Issue { kind: IssueKind::UnreadablePreset, severity: Severity::Error, path: rel, detail: e, size: 0 }),
+        }
+    }
+
+    // 5. Unused audio: under User/, referenced by nothing.
     let mut unused: Vec<UnusedFile> = audio
         .iter()
         .filter(|(key, _)| !referenced.contains(*key))
@@ -270,9 +305,10 @@ pub fn check_with_progress(user_dir: &Path, mut on_progress: impl FnMut(&HealthP
         e.bytes += i.size;
     }
     Ok(HealthReport {
-        user_dir: user_dir.to_path_buf(),
+        card_root: root.clone(),
         projects: projects.len() as u32,
         elmultis: elmultis.len() as u32,
+        presets: presets.len() as u32,
         audio_files: audio.len() as u32,
         errors: issues.iter().filter(|i| i.severity == Severity::Error).count() as u32,
         warnings: issues.iter().filter(|i| i.severity == Severity::Warning).count() as u32,
@@ -286,10 +322,9 @@ pub fn check_with_progress(user_dir: &Path, mut on_progress: impl FnMut(&HealthP
 /// Deletes the junk and `.asd` files listed in `paths` (relative to the card root), and only
 /// files that still qualify as such, so a stale report can never delete a sample. Returns the
 /// number of files removed; failures are collected as messages.
-pub fn delete_junk(user_dir: &Path, paths: &[String]) -> Result<(u32, Vec<String>), String> {
-    backup::require_user_dir(user_dir)?;
-    let root = user_dir.parent().ok_or("User folder has no parent")?;
-    let user_key = rel_key(user_dir.strip_prefix(root).unwrap_or(user_dir));
+pub fn delete_junk(card: &Path, paths: &[String]) -> Result<(u32, Vec<String>), String> {
+    let root = &backup::card_root(card)?;
+    let user_key = "user";
     let mut removed = 0;
     let mut failures = Vec::new();
     for p in paths {
@@ -332,8 +367,9 @@ mod tests {
     }
 
     /// A card with: a project referencing one present and one missing sample and a vanished
-    /// source .elmulti; an .elmulti with one present and one missing slot; a 44.1 kHz WAV; an
-    /// unreferenced recording; junk and .asd files; a broken .elmulti; a corrupt WAV.
+    /// source .elmulti; an .elmulti with one present and one missing slot; presets referencing one
+    /// present and two missing samples, and a broken one; a factory preset whose sample is there; a 44.1 kHz WAV; an unreferenced
+    /// recording; junk and .asd files; a broken .elmulti; a corrupt WAV.
     fn card(name: &str) -> PathBuf {
         let root = tmp(name);
         fs::create_dir_all(root.join("Elektron")).unwrap();
@@ -352,6 +388,20 @@ mod tests {
         write(&user.join("Single Samples/.DS_Store"), b"junk");
         write(&user.join("Single Samples/._kick.wav"), b"junk");
         write(&user.join("Single Samples/kick.wav.asd"), b"asd");
+        write(
+            &user.join("Presets/Kick.tvpst"),
+            b"version = 2\n\n[parameters]\ngen_machine = '0'\ngen_oneshot_sample_slot = '/mnt/sdcard/User/Recordings/REC0001.wav'\n",
+        );
+        write(
+            &user.join("Presets/Pad.tvpst"),
+            b"version = 2\n\n[parameters]\ngen_machine = '1'\n\n[parameters.gen_multi_mapping_slot]\nversion = 0\nname = 'Demo'\n\n[[parameters.gen_multi_mapping_slot.key-zones]]\npitch = 62\nkey-center = 62.0\n\n[[parameters.gen_multi_mapping_slot.key-zones.velocity-layers]]\nvelocity = 0.0\n\n[[parameters.gen_multi_mapping_slot.key-zones.velocity-layers.sample-slots]]\nsample = '/mnt/sdcard/User/Multi-sampled Instruments/Demo/Demo_D4_v127.wav'\n\n[[parameters.gen_multi_mapping_slot.key-zones.velocity-layers.sample-slots]]\nsample = '/mnt/sdcard/User/Multi-sampled Instruments/Demo/Demo_F4_v127.wav'\n",
+        );
+        write(&user.join("Presets/Broken.tvpst"), b"version = [");
+        wav(&root.join("Elektron/Lib/Samples/snare.wav"), 48_000);
+        write(
+            &root.join("Elektron/Lib/4-Presets/001 KIT.tvpst"),
+            b"version = 2\n\n[parameters]\ngen_machine = '0'\ngen_oneshot_sample_slot = '/mnt/sdcard/Elektron/Lib/Samples/snare.wav'\n",
+        );
 
         let proj = user.join("Projects/DEMO");
         fs::create_dir_all(&proj).unwrap();
@@ -379,12 +429,15 @@ mod tests {
     #[test]
     fn finds_every_kind_of_problem_and_the_unused_audio() {
         let root = card("check");
-        let r = check(&root.join("User")).unwrap();
-        assert_eq!((r.projects, r.elmultis, r.audio_files), (1, 2, 6));
+        let r = check(&root).unwrap();
+        assert_eq!(r, check(&root.join("User")).unwrap(), "the User folder resolves to the card root");
+        assert_eq!((r.projects, r.elmultis, r.presets, r.audio_files), (1, 2, 4, 6));
         assert_eq!(kinds(&r, IssueKind::MissingProjectSample), ["Elektron/Lib/factory.wav", "User/Single Samples/gone.wav"]);
         assert_eq!(kinds(&r, IssueKind::MissingMappingSource), ["User/Multi-sampled Instruments/Vanished/Vanished.elmulti"]);
         assert_eq!(kinds(&r, IssueKind::MissingElmultiSample), ["User/Multi-sampled Instruments/Demo/Demo_E4_v127.wav"]);
         assert_eq!(kinds(&r, IssueKind::UnreadableElmulti), ["User/Multi-sampled Instruments/Broken/Broken.elmulti"]);
+        assert_eq!(kinds(&r, IssueKind::MissingPresetSample), ["User/Multi-sampled Instruments/Demo/Demo_F4_v127.wav", "User/Recordings/REC0001.wav"]);
+        assert_eq!(kinds(&r, IssueKind::UnreadablePreset), ["User/Presets/Broken.tvpst"]);
         assert_eq!(kinds(&r, IssueKind::Not48k), ["User/Single Samples/old_rate.wav"]);
         assert_eq!(kinds(&r, IssueKind::UnreadableWav), ["User/Single Samples/corrupt.wav"]);
         assert_eq!(kinds(&r, IssueKind::JunkFile), ["User/Single Samples/.DS_Store", "User/Single Samples/._kick.wav"]);
@@ -394,11 +447,11 @@ mod tests {
         let unused: Vec<&str> = r.unused.iter().map(|u| u.rel.as_str()).collect();
         assert_eq!(
             unused,
-            ["User/Multi-sampled Instruments/Demo/Demo_D4_v127.wav", "User/Recordings/REC0000.wav", "User/Single Samples/old_rate.wav", "User/Single Samples/corrupt.wav"],
-            "kick.wav is used by the project, Demo_C4 by the .elmulti; largest first, then by name"
+            ["User/Recordings/REC0000.wav", "User/Single Samples/old_rate.wav", "User/Single Samples/corrupt.wav"],
+            "kick.wav is used by the project, Demo_C4 by the .elmulti, Demo_D4 by a preset; largest first, then by name"
         );
         assert_eq!(r.unused_bytes, r.unused.iter().map(|u| u.size).sum::<u64>());
-        assert_eq!(r.errors, 5, "2 missing project samples, 1 missing .elmulti sample, 1 unreadable .elmulti, 1 unreadable WAV");
+        assert_eq!(r.errors, 8, "2 missing project samples, 1 missing .elmulti sample, 1 unreadable .elmulti, 2 missing preset samples, 1 unreadable preset, 1 unreadable WAV");
         assert_eq!(r.warnings, 1);
         assert_eq!(r.by_kind.iter().map(|k| k.count).sum::<u32>(), r.issues.len() as u32);
     }
@@ -424,7 +477,7 @@ mod tests {
         assert!(user.join("Single Samples/kick.wav").exists());
         assert!(user.join("Single Samples/._kick.wav").exists());
         assert!(!user.join("Single Samples/.DS_Store").exists());
-        assert!(delete_junk(&user.join("Single Samples"), &[]).is_err(), "only a card's User folder");
+        assert!(delete_junk(&user.join("Single Samples"), &[]).is_err(), "only a card");
     }
 
     #[test]
@@ -463,7 +516,7 @@ mod tests {
             assert!(p.done <= p.total.max(1));
         })
         .unwrap();
-        assert_eq!(phases, ["Reading projects", "Listing files", "Reading file headers", "Reading multi-samples"]);
+        assert_eq!(phases, ["Reading projects", "Listing files", "Reading file headers", "Reading multi-samples", "Reading presets"]);
         assert_eq!(r.audio_files, 6);
     }
 

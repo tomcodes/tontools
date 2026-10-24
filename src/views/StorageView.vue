@@ -1,13 +1,16 @@
 <script setup lang="ts">
-import { ChartPie, FolderOpen, LoaderCircle, RefreshCw } from "lucide-vue-next";
+import { ChartPie, FolderOpen, LoaderCircle } from "lucide-vue-next";
 import { computed, onMounted, reactive, watch } from "vue";
 import { open } from "@tauri-apps/plugin-dialog";
 import { CATEGORY_COLOR, CATEGORY_LABEL, useStorageStore } from "../stores/storage";
+import { useCardStore } from "../stores/card";
 import Treemap from "../components/Treemap.vue";
 import StorageTree from "../components/StorageTree.vue";
+import SdCardIcon from "../components/SdCardIcon.vue";
 import { formatBytes } from "../format";
 
 const store = useStorageStore();
+const card = useCardStore();
 onMounted(store.detect);
 
 async function pickRoot() {
@@ -34,20 +37,11 @@ watch(() => store.report, () => expanded.clear());
       <div class="flex flex-col gap-2.5 min-w-0 w-80 shrink-0">
         <div class="panel flex flex-col gap-2.5">
           <h3>Folder</h3>
-          <div class="text-fg-dim">Pick the SD card's User folder, or any folder on disk. The scan starts right away.</div>
-          <div v-if="store.cards.length" class="flex flex-col gap-1.5">
-            <button
-              v-for="c in store.cards"
-              :key="c.root"
-              class="justify-start text-left"
-              :class="{ primary: store.root === c.user_dir }"
-              @click="store.setRoot(c.user_dir)"
-            >
-              {{ c.label }} <span class="text-fg-dim tabular-nums">{{ c.user_dir }}</span>
+          <div class="text-fg-dim">The SD card picked in the top bar, or any folder on disk. The scan starts right away.</div>
+          <div class="flex gap-2.5 items-center flex-wrap">
+            <button v-if="card.root" :class="{ primary: store.followsCard && store.root === card.root }" @click="store.setRoot(card.root)" :title="card.root">
+              <SdCardIcon class="icon" />{{ card.label }}
             </button>
-          </div>
-          <div class="flex gap-2.5 items-center mt-2.5">
-            <button @click="store.detect()"><RefreshCw class="icon" />Refresh</button>
             <button @click="pickRoot"><FolderOpen class="icon" />Choose folder…</button>
           </div>
           <div class="text-fg-dim tabular-nums truncate" v-if="store.root" :title="store.root">{{ store.root }}</div>
