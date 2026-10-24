@@ -9,7 +9,8 @@ import { formatDuration, noteName } from "../format";
 const store = usePreviewStore();
 const card = useCardStore();
 onMounted(store.init);
-onUnmounted(store.pause);
+// Leaving the Preview stops the sound.
+onUnmounted(store.stop);
 
 async function pickFolder() {
   const dir = await open({ directory: true, title: "Folder holding .elmulti files" });

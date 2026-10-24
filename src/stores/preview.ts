@@ -52,6 +52,8 @@ export const usePreviewStore = defineStore("preview", () => {
     await api.onPreviewDone((d) => {
       rendering.value = false;
       progress.value = null;
+      // The render thread starts playback when it is done: stopped meanwhile (Stop, or the view was left), silence it.
+      if (!playing.value) api.stopPlayback();
       if (d.kind === "finished") result.value = d;
       else {
         result.value = null;
@@ -188,11 +190,6 @@ export const usePreviewStore = defineStore("preview", () => {
     api.stopPlayback();
   }
 
-  /** Stops polling without stopping the sound (the view unmounts, the audio keeps going). */
-  function pause() {
-    stopPolling();
-  }
-
   async function exportWav(path: string) {
     try {
       await api.exportPreview(path);
@@ -201,5 +198,5 @@ export const usePreviewStore = defineStore("preview", () => {
     }
   }
 
-  return { cardFolder, followsCard, folder, multis, templates, selected, template, bpm, releaseSecs, looped, result, rendering, playing, position, error, filter, progress, percent, sequence, visibleMultis, selectedEntry, missingSlots, init, setFolder, openFile, select, setTemplate, play, replay, seek, stop, pause, exportWav };
+  return { cardFolder, followsCard, folder, multis, templates, selected, template, bpm, releaseSecs, looped, result, rendering, playing, position, error, filter, progress, percent, sequence, visibleMultis, selectedEntry, missingSlots, init, setFolder, openFile, select, setTemplate, play, replay, seek, stop, exportWav };
 });
