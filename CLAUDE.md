@@ -203,7 +203,7 @@ none), drawn in the Lucide style.
    tempos such as "120bpm" beat one-shot words, which beat instrument names; `source: name`, shown as a guess).
    `audition_sample(…, looped: null)` starts the sample following its own hint; the front corrects it live
    (`set_audition_loop`) when a multi-sample loops it. Level 3, analysing the audio (tail level, bar-length fit), is not
-   done. Note: Convert to 48 kHz drops these metadata chunks (to fix); leaving
+   done. Files converted by an older Convert to 48 kHz lost these chunks (the current one keeps them); leaving
    the tool stops the sound. Search (≥ 2 characters) replaces the tree with a flat list matching the whole path,
    500 results at most, navigated with the same keys.
 
@@ -223,7 +223,10 @@ none), drawn in the Lucide style.
    (original → `.tontools-48k/originals/…`, copy → original name, two renames), delete the work folder (kept with
    the originals if a swap failed; a later run refuses while it holds originals). Resampling: `rubato`
    `FftFixedInOut`, streamed in blocks, output delay compensated, length = round(frames × 48000 / rate); channels,
-   bit depth and format kept, TPDF dither at ≤ 16 bits, metadata chunks dropped. Checked against ffmpeg's soxr:
+   bit depth and format kept, TPDF dither at ≤ 16 bits. Metadata chunks are carried over after the audio
+   (`wav::metadata_chunks` / `wav::append_chunks`, every chunk but `fmt `, `data`, `fact` and padding): sample
+   positions rescaled to 48 kHz (`smpl` period and loops, `cue ` points, `adtl`/`ltxt` lengths, `bext`
+   TimeReference), the rest (`acid`, `inst`, `LIST`/`INFO`, `iXML`…) copied as is. Checked against ffmpeg's soxr:
    −78 dB or better below 18 kHz, differences only above 20 kHz (anti-aliasing cutoff).
 
 ## Conventions
@@ -359,7 +362,8 @@ src/
   preset, envelope of a loaded sample; decode: WAV header and samples, peaks over both channels
 - convert: pitch, length, level and layout kept (16-bit, 24-bit, float; 44.1 and 96 kHz), truncated copy caught, only unused
   files planned (used and wavetable skipped), in place through the work folder, cancel leaves the card untouched,
-  unreadable reference blocks the run, interrupted work folder refused
+  unreadable reference blocks the run, interrupted work folder refused, metadata chunks carried over in order with
+  smpl / cue / ltxt positions rescaled and acid / INFO copied as is
 - health: synthetic card with every issue kind (presets included), Clean Up finds the same junk as the check, unused list order, junk deletion limited to junk under `User/`, odd-chunk WAV header
 
 ## Windows and macOS builds

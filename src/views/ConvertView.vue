@@ -34,7 +34,7 @@ async function convert() {
       `1. Each file is converted into a work folder on the card (${formatBytes(p.needed_bytes)}); the originals are not touched.\n` +
       `2. Every copy is read back and checked.\n` +
       `3. Only then do the copies replace the originals, under the same names, and the work folder is deleted.\n\n` +
-      `Channels and bit depth are kept. Metadata chunks (loop markers, cue points) are not carried over. ` +
+      `Channels and bit depth are kept, and so is the metadata (loop points, cue markers, ACID, tags), its positions rescaled to 48 kHz. ` +
       `Back up the card first: once the conversion succeeds, the originals are gone.`,
     { title: "Convert to 48 kHz", kind: "warning", okLabel: `Convert ${n} file(s)`, cancelLabel: "Cancel" },
   );

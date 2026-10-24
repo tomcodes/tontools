@@ -14,8 +14,10 @@
 //!
 //! Resampling is `rubato`'s synchronous FFT resampler (fixed ratio, built-in anti-aliasing filter),
 //! streamed block by block so a long recording is never held in memory. Channel count, bit depth
-//! and sample format are kept; 8- and 16-bit output gets TPDF dither. Metadata chunks (`smpl`,
-//! `cue `, `LIST`…) are not carried over.
+//! and sample format are kept; 8- and 16-bit output gets TPDF dither. The source's metadata chunks
+//! are carried over, after the audio ([`carry_metadata`]): positions counted in samples (`smpl` loops,
+//! `cue ` markers, `adtl` region lengths, `bext` time reference) are rescaled to 48 kHz, the others
+//! (`acid`, `inst`, `LIST`/`INFO`, `iXML`…) copied as they are.
 
 use std::collections::HashSet;
 use std::fs;
@@ -26,7 +28,7 @@ use std::sync::Arc;
 use rubato::{FftFixedInOut, Resampler};
 use serde::{Deserialize, Serialize};
 
-use crate::{backup, health};
+use crate::{backup, health, wav};
 
 pub const TARGET_RATE: u32 = 48_000;
 /// Work folder at the card root, outside `User/` so the device and the other tools never see it.
@@ -251,7 +253,74 @@ fn convert_file(src: &Path, dst: &Path) -> Result<Converted, String> {
         }
     }
     writer.finalize().map_err(|e| format!("cannot write: {e}"))?;
+    carry_metadata(src, dst, spec.sample_rate)?;
     Ok(Converted { in_frames, peak_in, peak_out })
+}
+
+/// A sample position at the source rate, at 48 kHz.
+fn rescale(v: u32, rate: u32) -> u32 {
+    ((v as f64 * TARGET_RATE as f64 / rate as f64).round() as u64).min(u32::MAX as u64) as u32
+}
+
+fn rescale_at(data: &mut [u8], offset: usize, rate: u32) {
+    if let Some(b) = data.get_mut(offset..offset + 4) {
+        let v = u32::from_le_bytes(b.try_into().unwrap());
+        b.copy_from_slice(&rescale(v, rate).to_le_bytes());
+    }
+}
+
+/// Fixes the positions a metadata chunk counts in samples of the source rate.
+fn rescale_chunk(c: &mut wav::Chunk, rate: u32) {
+    let d = &mut c.data;
+    match &c.id {
+        // smpl: sample period (ns) at 8, loop count at 28, then 24-byte loops with start / end at +8 / +12.
+        b"smpl" if d.len() >= 36 => {
+            d[8..12].copy_from_slice(&((1e9 / TARGET_RATE as f64).round() as u32).to_le_bytes());
+            let loops = u32::from_le_bytes(d[28..32].try_into().unwrap()) as usize;
+            for i in 0..loops {
+                let base = 36 + 24 * i;
+                rescale_at(d, base + 8, rate);
+                rescale_at(d, base + 12, rate);
+            }
+        }
+        // cue : count, then 24-byte points with the position at +4 and the sample offset at +20.
+        b"cue " if d.len() >= 4 => {
+            let points = u32::from_le_bytes(d[0..4].try_into().unwrap()) as usize;
+            for i in 0..points {
+                let base = 4 + 24 * i;
+                rescale_at(d, base + 4, rate);
+                rescale_at(d, base + 20, rate);
+            }
+        }
+        // LIST/adtl: sub-chunks; `ltxt` holds a region length (u32) after its cue id.
+        b"LIST" if d.len() >= 4 && &d[0..4] == b"adtl" => {
+            let mut pos = 4;
+            while pos + 8 <= d.len() {
+                let size = u32::from_le_bytes(d[pos + 4..pos + 8].try_into().unwrap()) as usize;
+                if &d[pos..pos + 4] == b"ltxt" && size >= 8 {
+                    rescale_at(d, pos + 12, rate);
+                }
+                pos += 8 + size + (size & 1);
+            }
+        }
+        // bext: TimeReference, a u64 sample count since midnight, at 338.
+        b"bext" if d.len() >= 346 => {
+            let t = u64::from_le_bytes(d[338..346].try_into().unwrap());
+            let scaled = (t as f64 * TARGET_RATE as f64 / rate as f64).round() as u64;
+            d[338..346].copy_from_slice(&scaled.to_le_bytes());
+        }
+        _ => {}
+    }
+}
+
+/// Copies the metadata chunks of `src` to the end of the 48 kHz copy `dst`, rescaled.
+fn carry_metadata(src: &Path, dst: &Path, rate: u32) -> Result<(), String> {
+    // A source hound could convert but whose chunks this walk cannot read keeps its audio anyway.
+    let mut chunks = wav::metadata_chunks(src).unwrap_or_default();
+    for c in &mut chunks {
+        rescale_chunk(c, rate);
+    }
+    wav::append_chunks(dst, &chunks)
 }
 
 /// Reads the copy back: 48 kHz, same layout as `original`, expected length, every sample
@@ -394,7 +463,6 @@ pub fn run(card: &Path, cancel: &AtomicBool, mut on_progress: impl FnMut(&Conver
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wav;
 
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("tontools-convert-{name}-{}", std::process::id()));
@@ -456,6 +524,57 @@ mod tests {
             let wrong = ConvertCandidate { channels: channels + 1, ..c };
             assert!(verify(&wrong, &dst, &conv).is_err(), "a layout mismatch is caught");
         }
+    }
+
+    fn chunk(id: &[u8; 4], data: Vec<u8>) -> wav::Chunk {
+        wav::Chunk { id: *id, data }
+    }
+
+    fn u32_at(d: &[u8], at: usize) -> u32 {
+        u32::from_le_bytes(d[at..at + 4].try_into().unwrap())
+    }
+
+    #[test]
+    fn carries_the_metadata_over_rescaled() {
+        let d = tmp("meta");
+        let (src, dst) = (d.join("in.wav"), d.join("out.wav"));
+        sine(&src, 44_100, 1, 16, false, 440.0, 1.0);
+        let mut smpl = vec![0u8; 36 + 24];
+        smpl[8..12].copy_from_slice(&22_676u32.to_le_bytes());
+        smpl[28..32].copy_from_slice(&1u32.to_le_bytes());
+        smpl[36 + 8..36 + 12].copy_from_slice(&4_410u32.to_le_bytes());
+        smpl[36 + 12..36 + 16].copy_from_slice(&44_099u32.to_le_bytes());
+        let mut cue = vec![0u8; 4 + 24];
+        cue[0..4].copy_from_slice(&1u32.to_le_bytes());
+        cue[4 + 4..4 + 8].copy_from_slice(&22_050u32.to_le_bytes());
+        cue[4 + 20..4 + 24].copy_from_slice(&22_050u32.to_le_bytes());
+        let mut adtl = b"adtl".to_vec();
+        adtl.extend_from_slice(b"ltxt");
+        adtl.extend_from_slice(&20u32.to_le_bytes());
+        let mut ltxt = vec![0u8; 20];
+        ltxt[4..8].copy_from_slice(&11_025u32.to_le_bytes());
+        adtl.extend_from_slice(&ltxt);
+        let acid = {
+            let mut a = 0u32.to_le_bytes().to_vec(); // looped
+            a.resize(24, 7);
+            a
+        };
+        let info = b"INFOINAM\x05\0\0\0Kick\0\0".to_vec(); // odd sub-chunk, padded
+        wav::append_chunks(&src, &[chunk(b"smpl", smpl), chunk(b"cue ", cue), chunk(b"LIST", adtl), chunk(b"acid", acid.clone()), chunk(b"LIST", info.clone()), chunk(b"iXML", vec![1, 2, 3])]).unwrap();
+        assert_eq!(wav::metadata_chunks(&src).unwrap().len(), 6, "the test file holds its chunks");
+
+        convert_file(&src, &dst).unwrap();
+        assert_eq!(hound::WavReader::open(&dst).unwrap().spec().sample_rate, 48_000, "hound still reads the copy");
+        let out = wav::metadata_chunks(&dst).unwrap();
+        let ids: Vec<&[u8]> = out.iter().map(|c| &c.id[..]).collect();
+        assert_eq!(ids, [&b"smpl"[..], b"cue ", b"LIST", b"acid", b"LIST", b"iXML"], "every chunk, in order");
+        assert_eq!(u32_at(&out[0].data, 8), 20_833, "sample period of 48 kHz");
+        assert_eq!((u32_at(&out[0].data, 36 + 8), u32_at(&out[0].data, 36 + 12)), (4_800, 47_999), "loop points rescaled");
+        assert_eq!((u32_at(&out[1].data, 4 + 4), u32_at(&out[1].data, 4 + 20)), (24_000, 24_000), "cue point rescaled");
+        assert_eq!(u32_at(&out[2].data, 4 + 8 + 4), 12_000, "region length rescaled");
+        assert_eq!(out[3].data, acid, "acid copied as is");
+        assert_eq!(out[4].data, info, "INFO copied as is");
+        assert!(crate::loop_hint::from_metadata(&dst).unwrap().looped, "the loop detection still sees it");
     }
 
     #[test]

@@ -110,6 +110,75 @@ pub fn write_24bit(path: &Path, sample_rate: u32, channels: u16, samples: &[f32]
     w.finalize().map_err(|e| format!("cannot finalize {}: {e}", path.display()))
 }
 
+/// A RIFF chunk read whole: id and content (without the pad byte).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Chunk {
+    pub id: [u8; 4],
+    pub data: Vec<u8>,
+}
+
+/// Chunks a rewrite of the audio makes stale or rebuilds itself.
+const NOT_METADATA: &[&[u8; 4]] = &[b"fmt ", b"data", b"fact", b"JUNK", b"junk", b"PAD ", b"FLLR", b"ds64"];
+
+/// The metadata chunks of a WAV file (`smpl`, `cue `, `acid`, `LIST`, `bext`, `inst`…), in file
+/// order: every chunk but the format, the audio and padding. The audio is skipped, not read.
+pub fn metadata_chunks(path: &Path) -> Result<Vec<Chunk>, String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).map_err(|e| format!("cannot open: {e}"))?;
+    let len = f.metadata().map_err(|e| e.to_string())?.len();
+    let mut head = [0u8; 12];
+    f.read_exact(&mut head).map_err(|e| format!("cannot read: {e}"))?;
+    if &head[0..4] != b"RIFF" || &head[8..12] != b"WAVE" {
+        return Err("not a RIFF/WAVE file".into());
+    }
+    let mut out = Vec::new();
+    let mut pos = 12u64;
+    while pos + 8 <= len {
+        f.seek(SeekFrom::Start(pos)).map_err(|e| e.to_string())?;
+        let mut h = [0u8; 8];
+        f.read_exact(&mut h).map_err(|e| format!("cannot read: {e}"))?;
+        let id: [u8; 4] = h[0..4].try_into().unwrap();
+        let size = u32::from_le_bytes(h[4..8].try_into().unwrap()) as u64;
+        if pos + 8 + size > len {
+            break; // truncated last chunk: keep what came before
+        }
+        if !NOT_METADATA.contains(&&id) {
+            let mut data = vec![0u8; size as usize];
+            f.read_exact(&mut data).map_err(|e| format!("cannot read: {e}"))?;
+            out.push(Chunk { id, data });
+        }
+        pos += 8 + size + (size & 1);
+    }
+    Ok(out)
+}
+
+/// Appends chunks at the end of a WAV file (pad bytes included) and fixes the RIFF size.
+pub fn append_chunks(path: &Path, chunks: &[Chunk]) -> Result<(), String> {
+    use std::io::{Seek, SeekFrom, Write};
+    if chunks.is_empty() {
+        return Ok(());
+    }
+    let mut f = std::fs::OpenOptions::new().read(true).write(true).open(path).map_err(|e| format!("cannot open: {e}"))?;
+    let mut len = f.seek(SeekFrom::End(0)).map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    if len & 1 == 1 {
+        bytes.push(0); // the pad byte the last chunk is owed
+    }
+    for c in chunks {
+        bytes.extend_from_slice(&c.id);
+        bytes.extend_from_slice(&(c.data.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&c.data);
+        if c.data.len() & 1 == 1 {
+            bytes.push(0);
+        }
+    }
+    f.write_all(&bytes).map_err(|e| format!("cannot write: {e}"))?;
+    len += bytes.len() as u64;
+    let riff = u32::try_from(len - 8).map_err(|_| "file too big for RIFF".to_string())?;
+    f.seek(SeekFrom::Start(4)).map_err(|e| e.to_string())?;
+    f.write_all(&riff.to_le_bytes()).map_err(|e| format!("cannot write: {e}"))
+}
+
 /// Format read from the RIFF header alone, without hound. Hound (3.x) fails on files whose
 /// chunks have an odd size without the pad byte being accounted for (seen on `inst` chunks of
 /// commercial libraries), so the health check uses this lighter, more tolerant walk.
