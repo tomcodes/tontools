@@ -107,6 +107,7 @@ export const api = {
   usedSamples: (card: string) => invoke<string[]>("used_samples", { card }),
   auditionSample: (card: string, rel: string, points: number, looped: boolean) => invoke<Waveform>("audition_sample", { card, rel, points, looped }),
   seekAudition: (rel: string, secs: number, looped: boolean) => invoke<void>("seek_audition", { rel, secs, looped }),
+  stopAudition: () => invoke<void>("stop_audition"),
   setAuditionLoop: (looped: boolean) => invoke<void>("set_audition_loop", { looped }),
   scanJunk: (card: string) => invoke<JunkFile[]>("scan_junk", { card }),
   deleteJunk: (card: string, paths: string[]) => invoke<[number, string[]]>("delete_junk", { card, paths }),

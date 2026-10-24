@@ -200,13 +200,16 @@ export const useSamplesStore = defineStore("samples", () => {
 
   const isUsed = (rel: string) => (used.value ? used.value.has(rel.toLowerCase()) : null);
 
-  /** Highlights a row; a file is auditioned at once (Ableton's preview). */
+  /** Highlights a row. As in Ableton Live's browser, any move stops the preview, and a file is
+   * auditioned at once. */
   function pick(key: string) {
     cursor.value = key;
     if (byRel.value.has(key)) void play(key);
+    else stop();
   }
 
   function toggle(rel: string) {
+    stop();
     if (expanded.has(rel)) expanded.delete(rel);
     else expanded.add(rel);
   }
@@ -224,6 +227,7 @@ export const useSamplesStore = defineStore("samples", () => {
   function right() {
     const row = cursorRow.value;
     if (!row || row.kind !== "folder" || !row.node) return;
+    stop();
     if (!expanded.has(row.key)) expanded.add(row.key);
     else if (row.node.entries.length) move(1);
   }
@@ -232,6 +236,7 @@ export const useSamplesStore = defineStore("samples", () => {
   function left() {
     const row = cursorRow.value;
     if (!row) return;
+    stop();
     if (row.kind === "folder" && expanded.has(row.key)) expanded.delete(row.key);
     else if (!searching.value && parentOf(row.key)) cursor.value = parentOf(row.key);
   }
@@ -269,7 +274,8 @@ export const useSamplesStore = defineStore("samples", () => {
       graceUntil = Date.now() + 300;
       startPolling();
     } catch (e) {
-      if (selected.value === rel) {
+      // "superseded": the user moved on while it decoded, it was not played; nothing to show.
+      if (selected.value === rel && !String(e).includes("superseded")) {
         wave.value = null;
         auditionError.value = String(e);
       }
@@ -317,10 +323,12 @@ export const useSamplesStore = defineStore("samples", () => {
     position.value = null;
   }
 
+  /** Stops the sound, and any sample still decoding so it does not start afterwards. */
   function stop() {
     playing.value = false;
+    loadingWave.value = false;
     stopPolling();
-    api.stopPlayback();
+    api.stopAudition().catch(() => {});
   }
 
   return {

@@ -479,13 +479,20 @@ pub async fn used_samples(card: PathBuf) -> Result<Vec<String>, String> {
 #[derive(Default)]
 pub struct AuditionState {
     last: std::sync::Mutex<Option<(String, u16, u32, Vec<f32>)>>,
+    /// Bumped by every audition and by `stop_audition`: a decode that finishes after a newer
+    /// request (the user moved on in the browser) is not played.
+    generation: std::sync::atomic::AtomicU64,
 }
 
 /// Decodes a sample of the card (WAV, AIFF, FLAC), plays it, and returns its waveform.
 #[tauri::command]
 pub async fn audition_sample(player: State<'_, Player>, state: State<'_, AuditionState>, card: PathBuf, rel: String, points: usize, looped: bool) -> Result<Waveform, String> {
     let key = rel.clone();
+    let mine = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
     let (decoded, wave) = blocking(move || library::load(&card, &rel, points)).await??;
+    if state.generation.load(Ordering::SeqCst) != mine {
+        return Err("superseded".into());
+    }
     *state.last.lock().unwrap() = Some((key, decoded.channels, decoded.sample_rate, decoded.samples.clone()));
     player.audition(decoded.channels, decoded.sample_rate, decoded.samples, looped);
     Ok(wave)
@@ -501,6 +508,13 @@ pub fn seek_audition(player: State<'_, Player>, state: State<'_, AuditionState>,
     let secs = secs.max(0.0).min(frames.saturating_sub(1) as f64 / *rate as f64);
     player.seek_buffer(*channels, *rate, samples.clone(), looped, secs);
     Ok(())
+}
+
+/// Stops the audition, and any audition still decoding (moving in the browser stops the preview).
+#[tauri::command]
+pub fn stop_audition(player: State<'_, Player>, state: State<'_, AuditionState>) {
+    state.generation.fetch_add(1, Ordering::SeqCst);
+    player.stop();
 }
 
 /// Switches looping of the sample being auditioned on or off, without restarting it.
