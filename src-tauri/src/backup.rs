@@ -56,13 +56,18 @@ pub fn card_root(path: &Path) -> Result<PathBuf, String> {
 /// table (`ST_RDONLY` on Linux and macOS, `FILE_READ_ONLY_VOLUME` on Windows); false when no mounted
 /// volume holds `path`.
 pub fn is_read_only(path: &Path) -> bool {
+    on_volume_of(path, |d| d.is_read_only()).unwrap_or(false)
+}
+
+/// Free space on the volume holding `path`, `None` when no mounted volume holds it.
+pub fn available_space(path: &Path) -> Option<u64> {
+    on_volume_of(path, |d| d.available_space())
+}
+
+/// Reads one property of the mounted volume holding `path` (the deepest mount point containing it).
+fn on_volume_of<T>(path: &Path, read: impl Fn(&sysinfo::Disk) -> T) -> Option<T> {
     let disks = sysinfo::Disks::new_with_refreshed_list();
-    disks
-        .iter()
-        .filter(|d| path.starts_with(d.mount_point()))
-        .max_by_key(|d| d.mount_point().as_os_str().len())
-        .map(|d| d.is_read_only())
-        .unwrap_or(false)
+    disks.iter().filter(|d| path.starts_with(d.mount_point())).max_by_key(|d| d.mount_point().as_os_str().len()).map(read)
 }
 
 /// Refuses up front a write to a read-only volume, with a message that says how to fix it.

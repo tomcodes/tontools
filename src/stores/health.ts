@@ -1,7 +1,7 @@
 import { defineStore } from "pinia";
 import { computed, ref, watch } from "vue";
 import { api } from "../api";
-import type { HealthProgress, HealthReport, IssueKind } from "../types";
+import type { ConvertPlan, ConvertProgress, ConvertSummary, HealthProgress, HealthReport, IssueKind } from "../types";
 import { useCardStore } from "./card";
 
 export const KIND_LABEL: Record<IssueKind, string> = {
@@ -29,7 +29,7 @@ export const KIND_HINT: Record<IssueKind, string> = {
   unreadable_project: "The project database could not be read.",
   unflushed_project_log: "The device did not write out its last changes; the report may miss what they reference.",
   unreadable_wav: "Not a readable WAV file.",
-  not48k: "Information only: sample libraries are often 44.1 kHz and play fine. Tontools' Slice needs 48 kHz renders.",
+  not48k: "The Tonverk prefers 48 kHz (these play, resampled on the fly). The ones nothing uses can be converted in place with Convert to 48 kHz.",
   junk_file: ".DS_Store, ._* and friends. Harmless for the Tonverk, safe to delete.",
   asd_file: "Analysis files Ableton Live writes next to samples. Safe to delete.",
 };
@@ -46,6 +46,16 @@ export const useHealthStore = defineStore("health", () => {
   const deleteResult = ref<{ text: string; failed: boolean } | null>(null);
   const progress = ref<HealthProgress | null>(null);
   let listening = false;
+  /** 48 kHz conversion of the unused WAV files: plan, run, outcome. */
+  const convertPlan = ref<ConvertPlan | null>(null);
+  const planning = ref(false);
+  const converting = ref(false);
+  const convertProgress = ref<ConvertProgress | null>(null);
+  const convertResult = ref<ConvertSummary | null>(null);
+  const convertPercent = computed(() => {
+    const p = convertProgress.value;
+    return p && p.total ? Math.min(100, Math.round((p.done / p.total) * 100)) : 0;
+  });
   /** Resolves the pending check(), so deleteJunk can await the re-check. */
   let finish: (() => void) | null = null;
 
@@ -74,6 +84,52 @@ export const useHealthStore = defineStore("health", () => {
       finish?.();
       finish = null;
     });
+    await api.onConvertProgress((p) => (convertProgress.value = p));
+    await api.onConvertDone(async (d) => {
+      converting.value = false;
+      convertProgress.value = null;
+      convertPlan.value = null;
+      if (d.kind === "failed") {
+        error.value = d.message;
+        return;
+      }
+      await check(); // the converted files leave the "Not 48 kHz" list
+      convertResult.value = d;
+    });
+  }
+
+  /** Lists what a conversion would do and checks the free space, without writing anything. */
+  async function prepareConvert() {
+    if (!card.value || planning.value) return;
+    planning.value = true;
+    convertResult.value = null;
+    error.value = null;
+    try {
+      convertPlan.value = await api.planConvert48k(card.value);
+    } catch (e) {
+      error.value = String(e);
+    } finally {
+      planning.value = false;
+    }
+  }
+
+  async function startConvert() {
+    if (!card.value || converting.value) return;
+    await ensureListeners();
+    converting.value = true;
+    convertProgress.value = null;
+    convertResult.value = null;
+    error.value = null;
+    try {
+      await api.startConvert48k(card.value);
+    } catch (e) {
+      converting.value = false;
+      error.value = String(e);
+    }
+  }
+
+  function cancelConvert() {
+    api.cancelConvert48k();
   }
 
   const junkPaths = computed(() => report.value?.issues.filter((i) => i.kind === "junk_file" || i.kind === "asd_file").map((i) => i.path) ?? []);
@@ -86,6 +142,8 @@ export const useHealthStore = defineStore("health", () => {
 
   /** A report is about one card: switching card drops it. */
   watch(card, () => {
+    convertPlan.value = null;
+    convertResult.value = null;
     report.value = null;
     error.value = null;
     deleteResult.value = null;
@@ -98,6 +156,8 @@ export const useHealthStore = defineStore("health", () => {
     checking.value = true;
     error.value = null;
     deleteResult.value = null;
+    convertPlan.value = null; // a new report makes the plan stale
+    convertResult.value = null;
     progress.value = null;
     const done = new Promise<void>((resolve) => (finish = resolve));
     try {
@@ -129,5 +189,5 @@ export const useHealthStore = defineStore("health", () => {
     }
   }
 
-  return { card, report, checking, error, openKind, deleteResult, progress, percent, junkPaths, junkBytes, detect, check, issuesOf, deleteJunk };
+  return { convertPlan, planning, converting, convertProgress, convertResult, convertPercent, prepareConvert, startConvert, cancelConvert, card, report, checking, error, openKind, deleteResult, progress, percent, junkPaths, junkBytes, detect, check, issuesOf, deleteJunk };
 });

@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { HeartPulse, Trash2 } from "lucide-vue-next";
-import { onMounted } from "vue";
+import { AudioWaveform, HeartPulse, ScanSearch, Square, Trash2 } from "lucide-vue-next";
+import { computed, onMounted } from "vue";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { KIND_HINT, KIND_LABEL, useHealthStore } from "../stores/health";
 import { useCardStore } from "../stores/card";
@@ -27,6 +27,41 @@ async function deleteJunk() {
     cancelLabel: "Cancel",
   });
   if (ok) await store.deleteJunk();
+}
+
+/** A card-relative path split for display: the file name on its own line, its folder below. */
+const fileName = (rel: string) => rel.split("/").pop() ?? rel;
+const folderOf = (rel: string) => rel.split("/").slice(0, -1).join("/");
+
+const not48k = computed(() => store.report?.by_kind.find((k) => k.kind === "not48k")?.count ?? 0);
+/** Files left as they are, counted by reason (the text before any ": detail"). */
+const skippedByReason = computed(() => {
+  const counts = new Map<string, number>();
+  for (const s of store.convertPlan?.skipped ?? []) {
+    const reason = s.reason.split(":")[0];
+    counts.set(reason, (counts.get(reason) ?? 0) + 1);
+  }
+  return [...counts.entries()];
+});
+const canConvert = computed(() => {
+  const p = store.convertPlan;
+  return !!p && p.candidates.length > 0 && p.enough_space && !p.read_only && !p.blockers.length;
+});
+
+async function convert() {
+  const p = store.convertPlan;
+  if (!p) return;
+  const n = p.candidates.length;
+  const ok = await ask(
+    `Convert ${n} WAV file(s) (${formatBytes(p.total_bytes)}) to 48 kHz on the card?\n\n` +
+      `1. Each file is converted into a work folder on the card (${formatBytes(p.needed_bytes)}); the originals are not touched.\n` +
+      `2. Every copy is read back and checked.\n` +
+      `3. Only then do the copies replace the originals, under the same names, and the work folder is deleted.\n\n` +
+      `Channels and bit depth are kept. Metadata chunks (loop markers, cue points) are not carried over. ` +
+      `Back up the card first: once the conversion succeeds, the originals are gone.`,
+    { title: "Convert to 48 kHz", kind: "warning", okLabel: `Convert ${n} file(s)`, cancelLabel: "Cancel" },
+  );
+  if (ok) await store.startConvert();
 }
 
 const SEVERITY_CLASS: Record<string, string> = { error: "text-bad", warning: "text-warn", info: "text-fg-dim" };
@@ -69,6 +104,75 @@ const SEVERITY_CLASS: Record<string, string> = { error: "text-bad", warning: "te
             <button :disabled="card.readOnly" @click="deleteJunk"><Trash2 class="icon" />Delete junk files…</button>
           </div>
           <div class="msg" :class="store.deleteResult.failed ? 'msg-err' : 'msg-ok'" v-if="store.deleteResult">{{ store.deleteResult.text }}</div>
+        </div>
+
+        <div class="panel flex flex-col gap-2.5" v-if="store.report && (not48k || store.convertResult)">
+          <h3>Convert to 48 kHz</h3>
+          <div class="text-fg-dim" v-if="not48k">
+            {{ not48k }} WAV file(s) are not at 48 kHz. Those nothing uses (no project, .elmulti or preset) can be converted in
+            place. The others and the wavetables are left as they are, so no project, preset or multi-sample ever changes.
+          </div>
+
+          <template v-if="store.converting">
+            <div class="progress"><div class="bar" :style="{ width: store.convertPercent + '%' }"></div></div>
+            <div class="text-fg-dim tabular-nums">
+              <template v-if="store.convertProgress">
+                {{ store.convertProgress.phase }}<template v-if="store.convertProgress.total">: {{ store.convertProgress.done }} / {{ store.convertProgress.total }} · {{ store.convertPercent }}%</template>
+              </template>
+              <template v-else>Preparing…</template>
+            </div>
+            <div class="flex flex-col gap-0.5 min-w-0" v-if="store.convertProgress?.file" :title="store.convertProgress.file">
+              <span class="break-all">{{ fileName(store.convertProgress.file) }}</span>
+              <span class="text-fg-dim text-[12px] break-all">{{ folderOf(store.convertProgress.file) }}</span>
+            </div>
+            <div class="flex gap-2.5 items-center">
+              <button
+                :disabled="!['Converting', 'Checking the copies'].includes(store.convertProgress?.phase ?? 'Converting')"
+                title="Possible until the originals start being replaced; the card is then left as it was"
+                @click="store.cancelConvert()"
+              >
+                <Square class="icon" />Cancel
+              </button>
+            </div>
+          </template>
+
+          <template v-else-if="store.convertPlan">
+            <div class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-[3px] tabular-nums">
+              <span class="text-fg-dim">To convert</span><span>{{ store.convertPlan.candidates.length }} · {{ formatBytes(store.convertPlan.total_bytes) }}</span>
+              <span class="text-fg-dim">Left as is</span><span>{{ store.convertPlan.skipped.length }}</span>
+              <span class="text-fg-dim">Space needed</span>
+              <span :class="{ 'text-bad': !store.convertPlan.enough_space }">
+                {{ formatBytes(store.convertPlan.needed_bytes) }}<template v-if="store.convertPlan.available_bytes !== null"> · {{ formatBytes(store.convertPlan.available_bytes) }} free</template>
+              </span>
+            </div>
+            <div class="text-fg-dim" v-for="[reason, n] in skippedByReason" :key="reason">{{ n }} {{ reason }}</div>
+            <div class="msg msg-err" v-if="store.convertPlan.blockers.length">
+              {{ store.convertPlan.blockers.length }} project(s), .elmulti or preset file(s) cannot be fully read (see Findings), so it is not
+              certain which samples are unused. Fix them first.
+            </div>
+            <div class="msg msg-warn" v-if="store.convertPlan.read_only">The card is mounted read-only. Unlock the SD card (the switch on its side) or remount the disk read-write, then check again.</div>
+            <div class="msg msg-err" v-if="!store.convertPlan.enough_space">Not enough free space on the card for the converted copies. Free some space, then prepare again.</div>
+            <div class="flex gap-2.5 items-center mt-2.5">
+              <button class="primary" :disabled="!canConvert" @click="convert"><AudioWaveform class="icon" />Convert {{ store.convertPlan.candidates.length }} file(s)…</button>
+            </div>
+          </template>
+
+          <div class="flex gap-2.5 items-center mt-2.5" v-else-if="not48k">
+            <button :disabled="store.planning || store.checking" @click="store.prepareConvert()">
+              <ScanSearch class="icon" />{{ store.planning ? "Preparing…" : "Prepare conversion…" }}
+            </button>
+          </div>
+
+          <template v-if="store.convertResult">
+            <div class="msg msg-warn" v-if="store.convertResult.cancelled">Cancelled before any original was replaced: the card is as it was.</div>
+            <div class="msg msg-ok" v-else-if="store.convertResult.converted">
+              {{ store.convertResult.converted }} file(s) converted to 48 kHz ({{ formatBytes(store.convertResult.bytes_before) }} → {{ formatBytes(store.convertResult.bytes_after) }}).
+            </div>
+            <div class="msg msg-warn" v-if="store.convertResult.failed.length">
+              {{ store.convertResult.failed.length }} file(s) left untouched: {{ store.convertResult.failed[0].rel }}: {{ store.convertResult.failed[0].reason }}<template v-if="store.convertResult.failed.length > 1"> (and {{ store.convertResult.failed.length - 1 }} more)</template>
+            </div>
+            <div class="msg msg-err" v-if="store.convertResult.originals_kept_in">Some files could not be swapped in. The originals moved so far are kept in {{ store.convertResult.originals_kept_in }}.</div>
+          </template>
         </div>
       </div>
 

@@ -348,6 +348,53 @@ export interface HealthReport {
   warnings: number;
 }
 
+// ---- 48 kHz conversion of unused WAV files (src-tauri/src/convert.rs) ----
+
+export interface ConvertCandidate {
+  rel: string;
+  sample_rate: number;
+  channels: number;
+  bits_per_sample: number;
+  size: number;
+  new_size: number;
+}
+
+export interface ConvertSkip {
+  rel: string;
+  reason: string;
+}
+
+export interface ConvertPlan {
+  card_root: string;
+  candidates: ConvertCandidate[];
+  skipped: ConvertSkip[];
+  total_bytes: number;
+  needed_bytes: number;
+  available_bytes: number | null;
+  enough_space: boolean;
+  read_only: boolean;
+  /** Unreadable projects / .elmulti / presets: "unused" cannot be trusted, the run is refused. */
+  blockers: string[];
+}
+
+export interface ConvertProgress {
+  phase: string;
+  done: number;
+  total: number;
+  file: string;
+}
+
+export interface ConvertSummary {
+  converted: number;
+  bytes_before: number;
+  bytes_after: number;
+  failed: ConvertSkip[];
+  cancelled: boolean;
+  originals_kept_in: string | null;
+}
+
+export type ConvertDone = ({ kind: "finished" } & ConvertSummary) | { kind: "failed"; message: string };
+
 // ---- Multi-sample preview (src-tauri/src/sampler.rs, templates.rs) ----
 
 export interface NoteEvent {

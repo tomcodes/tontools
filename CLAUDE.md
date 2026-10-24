@@ -168,6 +168,21 @@ none), drawn in the Lucide style.
    "never loaded", not "junk". The one write, `delete_junk(card, paths)`, removes only files that still
    qualify as junk / `.asd` and sit under `User/`, after a native confirmation.
 
+7b. **Convert to 48 kHz** (in the Health Check, `convert.rs`) — rewrites in place the WAV files that are not at 48 kHz
+   **and that nothing uses** (in the health check's `unused` list: no project, `.elmulti` or preset), so no project,
+   preset or multi-sample ever changes (their loop / trim points count samples). Skipped and listed: used files, files
+   under a `Wavetables` folder (fixed-length cycles), files hound cannot read. Refused while any project, `.elmulti`
+   or preset is unreadable or has an unflushed log (`blockers`: "unused" cannot be trusted), on a read-only card,
+   or without room. `plan_convert_48k(card)` → `ConvertPlan` (candidates, skipped, needed vs available bytes:
+   copies + 128 KiB per file + 64 MiB). `start_convert_48k(card)` (thread; `convert-progress` { phase, done, total,
+   file } then `convert-done`; `cancel_convert_48k` until the swap starts) runs four phases: convert into
+   `<card>/.tontools-48k/new/…` (originals untouched), read every copy back (format, frame count, peak), swap
+   (original → `.tontools-48k/originals/…`, copy → original name, two renames), delete the work folder (kept with
+   the originals if a swap failed; a later run refuses while it holds originals). Resampling: `rubato`
+   `FftFixedInOut`, streamed in blocks, output delay compensated, length = round(frames × 48000 / rate); channels,
+   bit depth and format kept, TPDF dither at ≤ 16 bits, metadata chunks dropped. Checked against ffmpeg's soxr:
+   −78 dB or better below 18 kHz, differences only above 20 kHz (anti-aliasing cutoff).
+
 ## Conventions
 
 - **Card paths: always the card root** (the folder holding `Elektron/` and `User/`), never `User/`: the device
@@ -265,6 +280,7 @@ src-tauri/src/
   sst.rs         read-only RocksDB SST reader (snap)
   project.rs     Tonverk project decoding (samples, multi-samples)
   health.rs      card health check + unused audio + junk deletion
+  convert.rs     48 kHz conversion of unused WAV files (rubato)
   loop_finder.rs stub
   notes.rs       note names
 src/
@@ -290,6 +306,9 @@ src/
 - thin: levels follow the built-in ladder, nearest-zone picking (step 12 and 3 on a step-2 source), layer grouping
   (20→4 = thresholds 0/5/10/15, samples 2/7/12/17), end-to-end on a synthetic folder (only kept samples copied and
   renamed, existing / nested destination refused, missing sample refused)
+- convert: pitch, length, level and layout kept (16-bit, 24-bit, float; 44.1 and 96 kHz), truncated copy caught, only unused
+  files planned (used and wavetable skipped), in place through the work folder, cancel leaves the card untouched,
+  unreadable reference blocks the run, interrupted work folder refused
 - health: synthetic card with every issue kind (presets included), unused list order, junk deletion limited to junk under `User/`, odd-chunk WAV header
 
 ## Windows and macOS builds

@@ -9,6 +9,9 @@ import type {
   GeneratedFiles,
   HealthDone,
   HealthProgress,
+  ConvertDone,
+  ConvertPlan,
+  ConvertProgress,
   ProjectProgress,
   Plan,
   PlanParams,
@@ -80,6 +83,13 @@ export const api = {
   renameProject: (dir: string, newName: string) => invoke<string>("rename_project", { dir, newName }),
   activeProject: (card: string) => invoke<string | null>("active_project", { card }),
 
+  planConvert48k: (card: string) => invoke<ConvertPlan>("plan_convert_48k", { card }),
+  startConvert48k: (card: string) => invoke<void>("start_convert_48k", { card }),
+  cancelConvert48k: () => invoke<void>("cancel_convert_48k"),
+  onConvertProgress: (cb: (p: ConvertProgress) => void): Promise<UnlistenFn> =>
+    listen<ConvertProgress>("convert-progress", (e) => cb(e.payload)),
+  onConvertDone: (cb: (d: ConvertDone) => void): Promise<UnlistenFn> =>
+    listen<ConvertDone>("convert-done", (e) => cb(e.payload)),
   onProjectProgress: (cb: (p: ProjectProgress) => void): Promise<UnlistenFn> =>
     listen<ProjectProgress>("project-progress", (e) => cb(e.payload)),
   startCardCheck: (card: string) => invoke<void>("start_card_check", { card }),

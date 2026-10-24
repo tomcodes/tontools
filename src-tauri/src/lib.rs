@@ -1,6 +1,7 @@
 pub mod audio;
 pub mod backup;
 pub mod commands;
+pub mod convert;
 pub mod elmulti;
 pub mod generate;
 pub mod health;
@@ -26,6 +27,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(audio::Player::spawn())
         .manage(backup::BackupControl::default())
+        .manage(convert::ConvertControl::default())
         .manage(commands::PreviewState::default())
         .invoke_handler(tauri::generate_handler![
             commands::default_params,
@@ -63,6 +65,9 @@ pub fn run() {
             commands::active_project,
             commands::start_card_check,
             commands::delete_junk,
+            commands::plan_convert_48k,
+            commands::start_convert_48k,
+            commands::cancel_convert_48k,
             commands::list_elmultis,
             commands::list_preview_templates,
             commands::preview_sequence,

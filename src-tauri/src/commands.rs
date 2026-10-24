@@ -387,6 +387,61 @@ pub async fn delete_junk(card: PathBuf, paths: Vec<String>) -> Result<(u32, Vec<
     blocking(move || health::delete_junk(&card, &paths)).await?
 }
 
+use crate::convert::{self, ConvertControl, ConvertPlan, ConvertProgress, ConvertSummary};
+
+/// Emitted while unused WAV files are converted to 48 kHz (payload: `ConvertProgress`).
+pub const EVT_CONVERT_PROGRESS: &str = "convert-progress";
+/// Emitted once at the end (payload: `ConvertDone`).
+pub const EVT_CONVERT_DONE: &str = "convert-done";
+
+#[derive(Clone, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ConvertDone {
+    Finished(ConvertSummary),
+    Failed { message: String },
+}
+
+/// What a 48 kHz conversion of the card's unused WAV files would do, and whether there is room.
+#[tauri::command]
+pub async fn plan_convert_48k(card: PathBuf) -> Result<ConvertPlan, String> {
+    blocking(move || convert::plan(&card)).await?
+}
+
+/// Converts the unused WAV files to 48 kHz, in a thread: copies, checks, then swaps them in.
+#[tauri::command]
+pub fn start_convert_48k(app: AppHandle, control: State<'_, ConvertControl>, card: PathBuf) -> Result<(), String> {
+    if control.running.swap(true, Ordering::SeqCst) {
+        return Err("a conversion is already running".into());
+    }
+    control.cancel.store(false, Ordering::SeqCst);
+    let control = control.inner().clone();
+    let worker = control.clone();
+    std::thread::Builder::new()
+        .name("convert".into())
+        .spawn(move || {
+            let result = convert::run(&card, &worker.cancel, |p: &ConvertProgress| {
+                let _ = app.emit(EVT_CONVERT_PROGRESS, p);
+            });
+            worker.running.store(false, Ordering::SeqCst);
+            let done = match result {
+                Ok(s) => ConvertDone::Finished(s),
+                Err(message) => ConvertDone::Failed { message },
+            };
+            let _ = app.emit(EVT_CONVERT_DONE, done);
+        })
+        .map(|_| ())
+        .map_err(|e| {
+            control.running.store(false, Ordering::SeqCst);
+            format!("cannot spawn conversion thread: {e}")
+        })
+}
+
+/// Stops the conversion before the originals are replaced (nothing on the card changes then).
+#[tauri::command]
+pub fn cancel_convert_48k(control: State<'_, ConvertControl>) {
+    control.cancel.store(true, Ordering::SeqCst);
+}
+
 use crate::sampler::{self, RenderInfo, RenderProgress, Rendered, SlotCache};
 use crate::templates::{self, NoteEvent, TemplateInfo};
 
