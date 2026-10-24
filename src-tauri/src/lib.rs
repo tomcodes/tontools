@@ -31,6 +31,7 @@ pub fn run() {
         .manage(backup::BackupControl::default())
         .manage(convert::ConvertControl::default())
         .manage(commands::PreviewState::default())
+        .manage(commands::AuditionState::default())
         .invoke_handler(tauri::generate_handler![
             commands::default_params,
             commands::compute_plan,
@@ -71,6 +72,7 @@ pub fn run() {
             commands::sample_metas,
             commands::used_samples,
             commands::audition_sample,
+            commands::seek_audition,
             commands::scan_junk,
             commands::delete_junk,
             commands::plan_convert_48k,

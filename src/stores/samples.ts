@@ -99,6 +99,8 @@ export const useSamplesStore = defineStore("samples", () => {
   /** Seconds into the sample being played, polled; null when silent. */
   const position = ref<number | null>(null);
   let poll: ReturnType<typeof setInterval> | null = null;
+  /** Until then a silent playhead is not taken as the end: the audio thread may not have started the sound yet. */
+  let graceUntil = 0;
 
   const searching = computed(() => query.value.trim().length >= 2);
 
@@ -261,6 +263,7 @@ export const useSamplesStore = defineStore("samples", () => {
       if (selected.value !== rel) return; // another one was picked meanwhile
       wave.value = w;
       playing.value = true;
+      graceUntil = Date.now() + 300;
       startPolling();
     } catch (e) {
       if (selected.value === rel) {
@@ -278,7 +281,7 @@ export const useSamplesStore = defineStore("samples", () => {
       try {
         const p = await api.playbackPosition();
         position.value = p;
-        if (p === null && !loadingWave.value) {
+        if (p === null && !loadingWave.value && Date.now() > graceUntil) {
           playing.value = false;
           stopPolling();
         }
@@ -286,6 +289,23 @@ export const useSamplesStore = defineStore("samples", () => {
         position.value = null;
       }
     }, 50);
+  }
+
+  /** Plays the sample shown from `fraction` (0..1) of its length: a click in the waveform. */
+  async function seek(fraction: number) {
+    const w = wave.value;
+    const rel = selected.value;
+    if (!w || !rel || loadingWave.value) return;
+    const secs = (Math.min(1, Math.max(0, fraction)) * w.frames) / w.sample_rate;
+    try {
+      await api.seekAudition(rel, secs);
+      position.value = secs;
+      playing.value = true;
+      graceUntil = Date.now() + 300;
+      startPolling();
+    } catch (e) {
+      auditionError.value = String(e);
+    }
   }
 
   function stopPolling() {
@@ -303,6 +323,6 @@ export const useSamplesStore = defineStore("samples", () => {
   return {
     card, files, byRel, roots, folders, listedFor, listing, error, used, metas, expanded, query, cursor, selected, wave, loadingWave,
     auditionError, playing, position, searching, rows, cursorRow, cursorFolder,
-    detect, list, isUsed, pick, toggle, move, right, left, activate, play, stop,
+    detect, list, isUsed, pick, toggle, move, right, left, activate, play, seek, stop,
   };
 });

@@ -31,6 +31,15 @@ const playheadX = computed(() => {
   return Math.min(1, (store.position * w.sample_rate) / w.frames) * w.peaks.length;
 });
 
+/** Mouse position over the waveform as a fraction of its width, for the "play from here" line. */
+const hover = ref<number | null>(null);
+const fractionOf = (e: MouseEvent) => {
+  const box = (e.currentTarget as Element).getBoundingClientRect();
+  return box.width ? (e.clientX - box.left) / box.width : 0;
+};
+const onWaveHover = (e: MouseEvent) => (hover.value = fractionOf(e));
+const onWaveClick = (e: MouseEvent) => void store.seek(fractionOf(e));
+
 function clickRow(key: string, kind: "folder" | "file") {
   if (kind === "folder") {
     store.cursor = key;
@@ -162,8 +171,17 @@ onUnmounted(() => {
           </div>
           <div class="h-32 bg-bg-3 rounded relative flex items-center justify-center">
             <LoaderCircle v-if="store.loadingWave" class="icon animate-spin text-fg-dim" />
-            <svg v-else-if="store.wave" class="w-full h-full text-accent" :viewBox="`0 0 ${store.wave.peaks.length} 100`" preserveAspectRatio="none">
+            <svg
+              v-else-if="store.wave"
+              class="w-full h-full text-accent cursor-pointer"
+              :viewBox="`0 0 ${store.wave.peaks.length} 100`"
+              preserveAspectRatio="none"
+              @click="onWaveClick"
+              @mousemove="onWaveHover"
+              @mouseleave="hover = null"
+            >
               <path :d="wavePath" stroke="currentColor" stroke-width="1" fill="none" vector-effect="non-scaling-stroke" />
+              <line v-if="hover !== null" :x1="hover * store.wave.peaks.length" :x2="hover * store.wave.peaks.length" y1="0" y2="100" class="text-fg-dim" stroke="currentColor" stroke-width="1" stroke-dasharray="3 3" vector-effect="non-scaling-stroke" />
               <line v-if="playheadX !== null" :x1="playheadX" :x2="playheadX" y1="0" y2="100" class="text-fg" stroke="currentColor" stroke-width="1.5" vector-effect="non-scaling-stroke" />
             </svg>
             <span v-else-if="store.auditionError" class="text-bad px-3 text-center">{{ store.auditionError }}</span>

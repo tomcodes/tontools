@@ -474,12 +474,33 @@ pub async fn used_samples(card: PathBuf) -> Result<Vec<String>, String> {
     blocking(move || library::used(&card)).await?
 }
 
+/// The sample auditioned last in the Samples tool, kept so a click in its waveform can move the
+/// playhead: (path relative to the card, channels, sample rate, samples).
+#[derive(Default)]
+pub struct AuditionState {
+    last: std::sync::Mutex<Option<(String, u16, u32, Vec<f32>)>>,
+}
+
 /// Decodes a sample of the card (WAV, AIFF, FLAC), plays it, and returns its waveform.
 #[tauri::command]
-pub async fn audition_sample(player: State<'_, Player>, card: PathBuf, rel: String, points: usize) -> Result<Waveform, String> {
+pub async fn audition_sample(player: State<'_, Player>, state: State<'_, AuditionState>, card: PathBuf, rel: String, points: usize) -> Result<Waveform, String> {
+    let key = rel.clone();
     let (decoded, wave) = blocking(move || library::load(&card, &rel, points)).await??;
+    *state.last.lock().unwrap() = Some((key, decoded.channels, decoded.sample_rate, decoded.samples.clone()));
     player.audition(decoded.channels, decoded.sample_rate, decoded.samples);
     Ok(wave)
+}
+
+/// Plays the sample auditioned last from `secs` (clamped to its length): jumps inside it while it
+/// plays, restarts it from there once it has ended.
+#[tauri::command]
+pub fn seek_audition(player: State<'_, Player>, state: State<'_, AuditionState>, rel: String, secs: f64) -> Result<(), String> {
+    let last = state.last.lock().unwrap();
+    let (_, channels, rate, samples) = last.as_ref().filter(|(k, ..)| *k == rel).ok_or("this sample is not loaded any more: play it again")?;
+    let frames = samples.len() / (*channels).max(1) as usize;
+    let secs = secs.max(0.0).min(frames.saturating_sub(1) as f64 / *rate as f64);
+    player.seek_buffer(*channels, *rate, samples.clone(), false, secs);
+    Ok(())
 }
 
 use crate::sampler::{self, RenderInfo, RenderProgress, Rendered, SlotCache};

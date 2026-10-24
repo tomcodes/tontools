@@ -187,7 +187,9 @@ none), drawn in the Lucide style.
    the used / unused badge. `audition_sample(card, rel, points)` decodes with `symphonia` 0.6 (`decode.rs`; it also
    reads the odd WAV layouts hound refuses), plays through the `Player`'s `audition` (quick switch: the new sample at full volume at once, the old one faded
    out in 25 ms, `AUDITION_OUT`; the Preview keeps its slow 150 / 900 ms crossfade) and returns a (min, max)
-   peak envelope drawn as an SVG with the playhead (`playback_position`, polled every 50 ms). Longer than ~50 M
+   peak envelope drawn as an SVG with the playhead (`playback_position`, polled every 50 ms). A click in the
+   waveform plays from there: `seek_audition(rel, secs)` uses the last decoded sample kept in the managed
+   `AuditionState` and `Player::seek_buffer` (12 ms crossfade inside the sound, or a restart from there once it ended). Longer than ~50 M
    samples (≈ 9 min of 48 kHz stereo) is refused. Paths are card-relative and checked (`library::resolve`: no `..`,
    no absolute path). Keys: ↑ / ↓ move the highlight and a file plays as soon as it is highlighted, → unfolds a folder
    (or steps into it), ← folds it (or goes up to the parent), Enter / Space unfold, play or stop, Esc stops; leaving
