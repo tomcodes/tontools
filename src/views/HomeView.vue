@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { PencilLine } from "lucide-vue-next";
 import { TOOLS, TOOL_GROUPS, type Tool, type ToolId } from "../tools";
 import { useCardStore } from "../stores/card";
 import SdCardIcon from "../components/SdCardIcon.vue";
@@ -12,7 +13,10 @@ const SHOW_PLANNED = false;
 
 const byGroup = (group: string): Tool[] =>
   TOOLS.filter((t) => t.group === group && (SHOW_PLANNED || t.status === "available"));
-const groups = TOOL_GROUPS.filter((g) => byGroup(g).length > 0);
+const groups = TOOL_GROUPS.filter((g) => byGroup(g.name).length > 0);
+
+/** A tool that writes to the card, while the card is write-protected: still opens, dimmed with the reason. */
+const blocked = (tool: Tool) => !!tool.writes && card.readOnly;
 
 function open(tool: Tool) {
   if (tool.status === "available") emit("open", tool.id);
@@ -34,22 +38,29 @@ function open(tool: Tool) {
       </div>
     </div>
 
-    <section v-for="group in groups" :key="group">
-      <h3 class="tracking-[.08em] mb-2.5">{{ group }}</h3>
+    <section v-for="group in groups" :key="group.name">
+      <h3 class="tracking-[.08em] mb-0.5">{{ group.name }}</h3>
+      <div class="text-fg-dim text-[13px] mb-2.5">{{ group.hint }}</div>
       <div class="grid grid-cols-[repeat(auto-fill,minmax(280px,1fr))] gap-3">
         <button
-          v-for="tool in byGroup(group)"
+          v-for="tool in byGroup(group.name)"
           :key="tool.id"
           class="flex flex-col items-stretch justify-start gap-2 text-left px-4 py-3.5 rounded-lg bg-bg-2 border border-line hover:bg-bg-3 hover:border-accent disabled:opacity-55 disabled:hover:bg-bg-2 disabled:hover:border-line"
+          :class="{ 'opacity-55': blocked(tool) }"
           :disabled="tool.status === 'planned'"
+          :title="blocked(tool) ? 'The card is write-protected: this tool cannot change it' : undefined"
           @click="open(tool)"
         >
           <div class="flex items-center gap-2">
             <component :is="tool.icon" class="w-5 h-5 shrink-0" :class="tool.status === 'planned' ? 'text-fg-dim' : 'text-accent'" />
             <span class="font-semibold text-[15px] flex-1">{{ tool.title }}</span>
+            <span v-if="tool.step" class="text-[11px] text-fg-dim border border-line rounded-full px-2 py-px tabular-nums">Step {{ tool.step }}</span>
             <span v-if="tool.status === 'planned'" class="text-[11px] text-warn border border-warn rounded-full px-2 py-px">Coming soon</span>
           </div>
           <div class="text-fg-dim text-[13px] leading-[1.4]">{{ tool.description }}</div>
+          <div v-if="tool.writes" class="flex items-center gap-1.5 text-[12px]" :class="blocked(tool) ? 'text-warn' : 'text-fg-dim'">
+            <PencilLine class="w-3.5 h-3.5 shrink-0" />{{ blocked(tool) ? "Card is write-protected" : "Writes to the card" }}
+          </div>
         </button>
       </div>
     </section>

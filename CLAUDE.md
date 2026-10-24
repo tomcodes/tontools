@@ -24,6 +24,14 @@ The app opens on a **Home** screen listing the available tools as cards, grouped
 roadmap: kept in the registry but hidden from Home (`SHOW_PLANNED = false` in `HomeView.vue` shows them greyed
 out as "Coming soon"). Home is built from `src/tools.ts` (`TOOLS`): to add a feature, add an entry there and a view branch in
 `App.vue`. There are no tool tabs: the top bar shows "Tontools / <group> / <tool>" and the brand goes back to Home.
+Groups (`TOOL_GROUPS`, each with a one-line `hint` under its title): **Multi-samples** (Generate → Slice → Edit /
+Preview → Thin Out, `step` shown as "Step n"), **SD Card · Inspect** (read only: Health Check, Storage Report, Projects),
+**SD Card · Fix** (write to the card: Clean Up, Convert to 48 kHz, Rename & Relink), **SD Card · Backup** (Backup,
+Restore). A tool that changes the card has `writes: true`: Home badges it "Writes to the card" and dims it with
+"Card is write-protected" while `card.readOnly`. The Health Check is a diagnosis only: its findings link to the tool
+that fixes them (junk / `.asd` → Clean Up, not 48 kHz → Convert to 48 kHz) through `src/nav.ts` (`screen`,
+`openTool`, `goHome`, shared with `App.vue`), and a tool that changed the card calls `health.markStale()` so the
+report asks to be run again.
 On the right of the top bar, `components/CardPicker.vue` shows the current SD card (see "The SD card" below), then
 the theme toggle; an "About" button opens `components/AboutDialog.vue` (version from the Tauri app API, author link,
 disclaimer). External links go through `tauri-plugin-opener` (`opener:default` capability).
@@ -165,10 +173,13 @@ none), drawn in the Lucide style.
    `unreadable_elmulti`, `missing_preset_sample`, `unreadable_preset`, `unreadable_project`, `unflushed_project_log`, `unreadable_wav` (errors / warnings), `not48k`,
    `junk_file`, `asd_file` (info). `unused` = audio files under `User/` referenced by no project sample table, no
    `.elmulti` slot and no preset (paths compared case-insensitively, exFAT), largest first; the UI stresses that "unused" means
-   "never loaded", not "junk". The one write, `delete_junk(card, paths)`, removes only files that still
-   qualify as junk / `.asd` and sit under `User/`, after a native confirmation.
+   "never loaded", not "junk". It writes nothing.
 
-7b. **Convert to 48 kHz** (in the Health Check, `convert.rs`) — rewrites in place the WAV files that are not at 48 kHz
+7a. **Clean Up** (`CleanUpView`, `stores/cleanup.ts`) — `scan_junk(card)` (`health::find_junk`: a walk of `User/`
+   only, the same junk / `.asd` files the check reports) lists them on opening; `delete_junk(card, paths)` removes
+   only files that still qualify as junk / `.asd` and sit under `User/`, after a native confirmation.
+
+7b. **Convert to 48 kHz** (`ConvertView`, `stores/convert.ts`, `convert.rs`; planned on opening) — rewrites in place the WAV files that are not at 48 kHz
    **and that nothing uses** (in the health check's `unused` list: no project, `.elmulti` or preset), so no project,
    preset or multi-sample ever changes (their loop / trim points count samples). Skipped and listed: used files, files
    under a `Wavetables` folder (fixed-length cycles), files hound cannot read. Refused while any project, `.elmulti`
@@ -286,9 +297,10 @@ src-tauri/src/
 src/
   api.ts         invoke/listen wrappers
   types.ts       TS mirrors
-  stores/        card.ts (the app's SD card), generate.ts, slice.ts, edit.ts, backup.ts, storage.ts, project.ts, health.ts, preview.ts, thin.ts (Pinia)
+  nav.ts         current screen (Home or a tool), openTool / goHome
+  stores/        card.ts (the app's SD card), cleanup.ts, convert.ts, generate.ts, slice.ts, edit.ts, backup.ts, storage.ts, project.ts, health.ts, preview.ts, thin.ts (Pinia)
   tools.ts       tool registry (Home cards + tabs)
-  views/         HomeView, GenerateView, SliceView, EditView, BackupView, StorageView, ProjectView, HealthView, PreviewView, ThinView
+  views/         HomeView, GenerateView, SliceView, EditView, BackupView, StorageView, ProjectView, HealthView, CleanUpView, ConvertView, PreviewView, ThinView
   components/    DropZone, SlotGrid, VelocityBar, SampleEditor, AboutDialog, Treemap, StorageTree, CardPicker, NoCard, SdCardIcon
 ```
 
@@ -309,7 +321,7 @@ src/
 - convert: pitch, length, level and layout kept (16-bit, 24-bit, float; 44.1 and 96 kHz), truncated copy caught, only unused
   files planned (used and wavetable skipped), in place through the work folder, cancel leaves the card untouched,
   unreadable reference blocks the run, interrupted work folder refused
-- health: synthetic card with every issue kind (presets included), unused list order, junk deletion limited to junk under `User/`, odd-chunk WAV header
+- health: synthetic card with every issue kind (presets included), Clean Up finds the same junk as the check, unused list order, junk deletion limited to junk under `User/`, odd-chunk WAV header
 
 ## Windows and macOS builds
 

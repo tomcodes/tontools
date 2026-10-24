@@ -64,6 +64,7 @@ pub fn run() {
             commands::rename_project,
             commands::active_project,
             commands::start_card_check,
+            commands::scan_junk,
             commands::delete_junk,
             commands::plan_convert_48k,
             commands::start_convert_48k,

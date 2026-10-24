@@ -12,6 +12,7 @@ import type {
   ConvertDone,
   ConvertPlan,
   ConvertProgress,
+  JunkFile,
   ProjectProgress,
   Plan,
   PlanParams,
@@ -97,6 +98,7 @@ export const api = {
     listen<HealthProgress>("health-progress", (e) => cb(e.payload)),
   onHealthDone: (cb: (d: HealthDone) => void): Promise<UnlistenFn> =>
     listen<HealthDone>("health-done", (e) => cb(e.payload)),
+  scanJunk: (card: string) => invoke<JunkFile[]>("scan_junk", { card }),
   deleteJunk: (card: string, paths: string[]) => invoke<[number, string[]]>("delete_junk", { card, paths }),
 
   listElmultis: (dir: string) => invoke<ElmultiEntry[]>("list_elmultis", { dir }),

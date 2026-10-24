@@ -381,6 +381,12 @@ pub fn start_card_check(app: AppHandle, card: PathBuf) -> Result<(), String> {
         .map_err(|e| format!("cannot spawn health thread: {e}"))
 }
 
+/// The junk and .asd files under the card's User folder, for Clean Up.
+#[tauri::command]
+pub async fn scan_junk(card: PathBuf) -> Result<Vec<health::JunkFile>, String> {
+    blocking(move || health::find_junk(&card)).await?
+}
+
 /// Removes junk / .asd files (relative to the card root) under the User folder. Returns (removed, failures).
 #[tauri::command]
 pub async fn delete_junk(card: PathBuf, paths: Vec<String>) -> Result<(u32, Vec<String>), String> {

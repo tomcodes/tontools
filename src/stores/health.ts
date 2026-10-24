@@ -1,7 +1,7 @@
 import { defineStore } from "pinia";
 import { computed, ref, watch } from "vue";
 import { api } from "../api";
-import type { ConvertPlan, ConvertProgress, ConvertSummary, HealthProgress, HealthReport, IssueKind } from "../types";
+import type { HealthProgress, HealthReport, IssueKind } from "../types";
 import { useCardStore } from "./card";
 
 export const KIND_LABEL: Record<IssueKind, string> = {
@@ -39,25 +39,13 @@ export const useHealthStore = defineStore("health", () => {
   /** Root of the card being checked: the app's card (top bar). */
   const card = computed(() => cardStore.root);
   const report = ref<HealthReport | null>(null);
+  /** Clean Up or Convert to 48 kHz changed the card since this report: it asks to check again. */
+  const stale = ref(false);
   const checking = ref(false);
   const error = ref<string | null>(null);
   const openKind = ref<IssueKind | null>(null);
-  /** Outcome of the last junk deletion, shown after the re-check. */
-  const deleteResult = ref<{ text: string; failed: boolean } | null>(null);
   const progress = ref<HealthProgress | null>(null);
   let listening = false;
-  /** 48 kHz conversion of the unused WAV files: plan, run, outcome. */
-  const convertPlan = ref<ConvertPlan | null>(null);
-  const planning = ref(false);
-  const converting = ref(false);
-  const convertProgress = ref<ConvertProgress | null>(null);
-  const convertResult = ref<ConvertSummary | null>(null);
-  const convertPercent = computed(() => {
-    const p = convertProgress.value;
-    return p && p.total ? Math.min(100, Math.round((p.done / p.total) * 100)) : 0;
-  });
-  /** Resolves the pending check(), so deleteJunk can await the re-check. */
-  let finish: (() => void) | null = null;
 
   const percent = computed(() => {
     const p = progress.value;
@@ -76,64 +64,14 @@ export const useHealthStore = defineStore("health", () => {
       progress.value = null;
       if (d.kind === "finished") {
         report.value = d;
+        stale.value = false;
         openKind.value = null;
       } else {
         report.value = null;
         error.value = d.message;
       }
-      finish?.();
-      finish = null;
-    });
-    await api.onConvertProgress((p) => (convertProgress.value = p));
-    await api.onConvertDone(async (d) => {
-      converting.value = false;
-      convertProgress.value = null;
-      convertPlan.value = null;
-      if (d.kind === "failed") {
-        error.value = d.message;
-        return;
-      }
-      await check(); // the converted files leave the "Not 48 kHz" list
-      convertResult.value = d;
     });
   }
-
-  /** Lists what a conversion would do and checks the free space, without writing anything. */
-  async function prepareConvert() {
-    if (!card.value || planning.value) return;
-    planning.value = true;
-    convertResult.value = null;
-    error.value = null;
-    try {
-      convertPlan.value = await api.planConvert48k(card.value);
-    } catch (e) {
-      error.value = String(e);
-    } finally {
-      planning.value = false;
-    }
-  }
-
-  async function startConvert() {
-    if (!card.value || converting.value) return;
-    await ensureListeners();
-    converting.value = true;
-    convertProgress.value = null;
-    convertResult.value = null;
-    error.value = null;
-    try {
-      await api.startConvert48k(card.value);
-    } catch (e) {
-      converting.value = false;
-      error.value = String(e);
-    }
-  }
-
-  function cancelConvert() {
-    api.cancelConvert48k();
-  }
-
-  const junkPaths = computed(() => report.value?.issues.filter((i) => i.kind === "junk_file" || i.kind === "asd_file").map((i) => i.path) ?? []);
-  const junkBytes = computed(() => report.value?.issues.filter((i) => i.kind === "junk_file" || i.kind === "asd_file").reduce((s, i) => s + i.size, 0) ?? 0);
 
   async function detect() {
     await ensureListeners();
@@ -142,11 +80,9 @@ export const useHealthStore = defineStore("health", () => {
 
   /** A report is about one card: switching card drops it. */
   watch(card, () => {
-    convertPlan.value = null;
-    convertResult.value = null;
     report.value = null;
+    stale.value = false;
     error.value = null;
-    deleteResult.value = null;
   });
 
   async function check() {
@@ -155,39 +91,24 @@ export const useHealthStore = defineStore("health", () => {
     void cardStore.refreshReadOnly();
     checking.value = true;
     error.value = null;
-    deleteResult.value = null;
-    convertPlan.value = null; // a new report makes the plan stale
-    convertResult.value = null;
     progress.value = null;
-    const done = new Promise<void>((resolve) => (finish = resolve));
     try {
       await api.startCardCheck(card.value);
-      await done;
     } catch (e) {
       checking.value = false;
       report.value = null;
       error.value = String(e);
-      finish = null;
     }
+  }
+
+  /** Called by the tools that change the card. */
+  function markStale() {
+    if (report.value) stale.value = true;
   }
 
   function issuesOf(kind: IssueKind) {
     return report.value?.issues.filter((i) => i.kind === kind) ?? [];
   }
 
-  async function deleteJunk() {
-    if (!card.value || !junkPaths.value.length) return;
-    try {
-      const [removed, failures] = await api.deleteJunk(card.value, junkPaths.value);
-      await check(); // clears the previous outcome, so it is set afterwards
-      deleteResult.value = {
-        text: `${removed} file(s) deleted${failures.length ? `, ${failures.length} could not be: ${failures[0]}` : ""}.`,
-        failed: failures.length > 0,
-      };
-    } catch (e) {
-      error.value = String(e);
-    }
-  }
-
-  return { convertPlan, planning, converting, convertProgress, convertResult, convertPercent, prepareConvert, startConvert, cancelConvert, card, report, checking, error, openKind, deleteResult, progress, percent, junkPaths, junkBytes, detect, check, issuesOf, deleteJunk };
+  return { card, report, stale, checking, error, openKind, progress, percent, detect, check, markStale, issuesOf };
 });

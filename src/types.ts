@@ -348,6 +348,14 @@ export interface HealthReport {
   warnings: number;
 }
 
+/** A file Clean Up offers to delete (`health::find_junk`). */
+export interface JunkFile {
+  /** Relative to the card root. */
+  rel: string;
+  size: number;
+  kind: IssueKind;
+}
+
 // ---- 48 kHz conversion of unused WAV files (src-tauri/src/convert.rs) ----
 
 export interface ConvertCandidate {

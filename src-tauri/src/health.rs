@@ -319,6 +319,41 @@ pub fn check_with_progress(card: &Path, mut on_progress: impl FnMut(&HealthProgr
     })
 }
 
+/// A file Clean Up offers to delete.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JunkFile {
+    /// Relative to the card root.
+    pub rel: String,
+    pub size: u64,
+    /// `JunkFile` (left by a computer) or `AsdFile` (Ableton analysis).
+    pub kind: IssueKind,
+}
+
+/// The junk and `.asd` files under the card's `User` folder, the same ones the health check
+/// reports, without reading anything else. Sorted by path.
+pub fn find_junk(card: &Path) -> Result<Vec<JunkFile>, String> {
+    let root = backup::card_root(card)?;
+    let mut out: Vec<JunkFile> = WalkDir::new(root.join("User"))
+        .follow_links(false)
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_file())
+        .filter_map(|e| {
+            let kind = if backup::is_junk(&e.file_name().to_string_lossy()) {
+                IssueKind::JunkFile
+            } else if ext_of(e.path()) == "asd" {
+                IssueKind::AsdFile
+            } else {
+                return None;
+            };
+            let rel = rel_string(e.path().strip_prefix(&root).unwrap_or(e.path()));
+            Some(JunkFile { rel, size: e.metadata().map(|m| m.len()).unwrap_or(0), kind })
+        })
+        .collect();
+    out.sort_by(|a, b| a.rel.cmp(&b.rel));
+    Ok(out)
+}
+
 /// Deletes the junk and `.asd` files listed in `paths` (relative to the card root), and only
 /// files that still qualify as such, so a stale report can never delete a sample. Returns the
 /// number of files removed; failures are collected as messages.
@@ -455,6 +490,20 @@ mod tests {
         assert_eq!(r.errors, 8, "2 missing project samples, 1 missing .elmulti sample, 1 unreadable .elmulti, 2 missing preset samples, 1 unreadable preset, 1 unreadable WAV");
         assert_eq!(r.warnings, 1);
         assert_eq!(r.by_kind.iter().map(|k| k.count).sum::<u32>(), r.issues.len() as u32);
+    }
+
+    #[test]
+    fn finds_the_same_junk_as_the_check() {
+        let root = card("findjunk");
+        let found = find_junk(&root).unwrap();
+        let rels: Vec<&str> = found.iter().map(|j| j.rel.as_str()).collect();
+        assert_eq!(rels, ["User/Single Samples/.DS_Store", "User/Single Samples/._kick.wav", "User/Single Samples/kick.wav.asd"]);
+        assert_eq!(found[2].kind, IssueKind::AsdFile);
+        let r = check(&root).unwrap();
+        let mut from_check: Vec<String> = r.issues.iter().filter(|i| matches!(i.kind, IssueKind::JunkFile | IssueKind::AsdFile)).map(|i| i.path.clone()).collect();
+        from_check.sort();
+        assert_eq!(from_check, rels);
+        assert!(find_junk(&root.join("User/Single Samples")).is_err(), "only a card");
     }
 
     #[test]

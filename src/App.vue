@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
+import { goHome, openTool, screen } from "./nav";
 import { Info, Monitor, Moon, Sun, Wrench } from "lucide-vue-next";
 import HomeView from "./views/HomeView.vue";
 import GenerateView from "./views/GenerateView.vue";
@@ -11,14 +12,14 @@ import ProjectView from "./views/ProjectView.vue";
 import HealthView from "./views/HealthView.vue";
 import PreviewView from "./views/PreviewView.vue";
 import ThinView from "./views/ThinView.vue";
+import CleanUpView from "./views/CleanUpView.vue";
+import ConvertView from "./views/ConvertView.vue";
 import AboutDialog from "./components/AboutDialog.vue";
 import CardPicker from "./components/CardPicker.vue";
 import { useCardStore } from "./stores/card";
-import { TOOLS, type ToolId } from "./tools";
+import { TOOLS } from "./tools";
 import { applyTheme, nextTheme, theme } from "./theme";
 
-type Screen = "home" | ToolId;
-const screen = ref<Screen>("home");
 const current = computed(() => TOOLS.find((t) => t.id === screen.value) ?? null);
 const about = ref(false);
 const card = useCardStore();
@@ -31,7 +32,7 @@ const THEME_LABEL = { system: "Theme: system", dark: "Theme: dark", light: "Them
 <template>
   <div class="flex flex-col h-full">
     <nav class="flex items-center gap-0.5 px-3 pt-2 pb-2 bg-bg-2 border-b border-line">
-      <button class="bg-transparent border-none px-1.5 py-1 font-semibold tracking-[.04em] text-fg hover:bg-transparent hover:text-accent" @click="screen = 'home'">
+      <button class="bg-transparent border-none px-1.5 py-1 font-semibold tracking-[.04em] text-fg hover:bg-transparent hover:text-accent" @click="goHome">
         <Wrench class="icon" />Tontools
       </button>
       <template v-if="current">
@@ -51,7 +52,7 @@ const THEME_LABEL = { system: "Theme: system", dark: "Theme: dark", light: "Them
       <button class="bg-transparent border-none px-2 py-1 text-fg-dim hover:bg-transparent hover:text-fg" @click="about = true"><Info class="icon" />About</button>
     </nav>
     <AboutDialog v-if="about" @close="about = false" />
-    <HomeView v-if="screen === 'home'" @open="screen = $event" />
+    <HomeView v-if="screen === 'home'" @open="openTool" />
     <GenerateView v-else-if="screen === 'generate'" />
     <SliceView v-else-if="screen === 'slice'" />
     <EditView v-else-if="screen === 'edit'" />
@@ -61,5 +62,7 @@ const THEME_LABEL = { system: "Theme: system", dark: "Theme: dark", light: "Them
     <HealthView v-else-if="screen === 'card_health'" />
     <PreviewView v-else-if="screen === 'multi_preview'" />
     <ThinView v-else-if="screen === 'thin_out'" />
+    <CleanUpView v-else-if="screen === 'clean_up'" />
+    <ConvertView v-else-if="screen === 'convert_48k'" />
   </div>
 </template>
