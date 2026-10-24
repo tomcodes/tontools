@@ -468,10 +468,10 @@ pub async fn sample_metas(card: PathBuf, rels: Vec<String>) -> Result<Vec<Sample
     blocking(move || library::metas(&card, &rels)).await?
 }
 
-/// Lower-case card-relative paths of the samples a project, a .elmulti or a preset uses.
+/// Which samples a project, a .elmulti or a preset uses, and which ones they loop.
 #[tauri::command]
-pub async fn used_samples(card: PathBuf) -> Result<Vec<String>, String> {
-    blocking(move || library::used(&card)).await?
+pub async fn used_samples(card: PathBuf) -> Result<library::Usage, String> {
+    blocking(move || library::usage(&card)).await?
 }
 
 /// The sample auditioned last in the Samples tool, kept so a click in its waveform can move the
@@ -486,7 +486,8 @@ pub struct AuditionState {
 
 /// Decodes a sample of the card (WAV, AIFF, FLAC), plays it, and returns its waveform.
 #[tauri::command]
-pub async fn audition_sample(player: State<'_, Player>, state: State<'_, AuditionState>, card: PathBuf, rel: String, points: usize, looped: bool) -> Result<Waveform, String> {
+/// `looped`: forced on or off by the user, or `None` to follow the file's loop hint.
+pub async fn audition_sample(player: State<'_, Player>, state: State<'_, AuditionState>, card: PathBuf, rel: String, points: usize, looped: Option<bool>) -> Result<Waveform, String> {
     let key = rel.clone();
     let mine = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
     let (decoded, wave) = blocking(move || library::load(&card, &rel, points)).await??;
@@ -494,6 +495,7 @@ pub async fn audition_sample(player: State<'_, Player>, state: State<'_, Auditio
         return Err("superseded".into());
     }
     *state.last.lock().unwrap() = Some((key, decoded.channels, decoded.sample_rate, decoded.samples.clone()));
+    let looped = looped.unwrap_or_else(|| wave.loop_hint.as_ref().is_some_and(|h| h.looped));
     player.audition(decoded.channels, decoded.sample_rate, decoded.samples, looped);
     Ok(wave)
 }

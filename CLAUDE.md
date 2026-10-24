@@ -195,7 +195,15 @@ none), drawn in the Lucide style.
    no absolute path). As in Live, any move in the browser stops the preview (`stop_audition`, which also bumps
    `AuditionState.generation` so a sample still decoding is never played once the user moved on). Keys: ↑ / ↓ move the
    highlight and a file plays as soon as it is highlighted, → unfolds a folder
-   (or steps into it), ← folds it (or goes up to the parent), Enter / Space unfold, play or stop, L or the Loop button repeats the sample (`set_audition_loop`, applied to the sound playing without a restart: `Control.looped` is read at every wrap), Esc stops; leaving
+   (or steps into it), ← folds it (or goes up to the parent), Enter / Space unfold, play or stop, L or the Loop button repeats the sample (`set_audition_loop`, applied to the sound playing without a restart: `Control.looped` is read at every wrap), Esc stops. **Auto loop** (`loop_hint.rs`): unless the user forced it (Loop button / L, for the
+   session; "back to auto" returns to the automatic choice), the preview loops when the first clue found says so: the
+   file's metadata (WAV `acid` one-shot flag, WAV `smpl` loops, AIFF `INST` sustain loop; read by walking the chunk
+   headers, `source: metadata`), then a `.elmulti` or project playing it with `loop-mode = Forward` (`Usage.looped`,
+   from the background `used_samples` pass), then its name (file name, then folders from the nearest: loop words and
+   tempos such as "120bpm" beat one-shot words, which beat instrument names; `source: name`, shown as a guess).
+   `audition_sample(…, looped: null)` starts the sample following its own hint; the front corrects it live
+   (`set_audition_loop`) when a multi-sample loops it. Level 3, analysing the audio (tail level, bar-length fit), is not
+   done. Note: Convert to 48 kHz drops these metadata chunks (to fix); leaving
    the tool stops the sound. Search (≥ 2 characters) replaces the tree with a flat list matching the whole path,
    500 results at most, navigated with the same keys.
 
@@ -318,6 +326,7 @@ src-tauri/src/
   convert.rs     48 kHz conversion of unused WAV files (rubato)
   library.rs     Samples: every audio file of the card, headers, used flags, audition
   decode.rs      WAV / AIFF / FLAC decoding for auditioning (symphonia)
+  loop_hint.rs   loop or one-shot: acid / smpl / INST chunks, then the name
   loop_finder.rs stub
   notes.rs       note names
 src/
@@ -344,6 +353,8 @@ src/
 - thin: levels follow the built-in ladder, nearest-zone picking (step 12 and 3 on a step-2 source), layer grouping
   (20→4 = thresholds 0/5/10/15, samples 2/7/12/17), end-to-end on a synthetic folder (only kept samples copied and
   renamed, existing / nested destination refused, missing sample refused)
+- loop_hint: name then folders, loop words beat one-shot words beat instruments, tempos, no false hit on notes /
+  velocities or words inside words; acid (after an odd-sized data chunk), smpl and AIFF INST read
 - samples: User + factory listed without junk, headers read and paths off the card refused, used by .elmulti and factory
   preset, envelope of a loaded sample; decode: WAV header and samples, peaks over both channels
 - convert: pitch, length, level and layout kept (16-bit, 24-bit, float; 44.1 and 96 kHz), truncated copy caught, only unused

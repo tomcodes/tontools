@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
 use crate::decode::{self, AudioMeta};
+use crate::loop_hint::{self, LoopHint};
 use crate::{backup, elmulti, project, tvpst};
 
 /// Folders listed, in this order: the user's files, then the factory library.
@@ -40,6 +41,17 @@ pub struct Waveform {
     pub frames: u64,
     /// (min, max) per column, over all channels.
     pub peaks: Vec<[f32; 2]>,
+    /// Loop or one-shot, from the file's metadata or its name (see [`crate::loop_hint`]).
+    pub loop_hint: Option<LoopHint>,
+}
+
+/// What the card's projects, `.elmulti` files and presets do with its samples, as lower-case
+/// card-relative paths (the card is exFAT).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Usage {
+    pub used: Vec<String>,
+    /// Played with `loop-mode = Forward` by a `.elmulti` or a project's multi-sample.
+    pub looped: Vec<String>,
 }
 
 fn ext_of(path: &Path) -> String {
@@ -94,15 +106,23 @@ pub fn metas(card: &Path, rels: &[String]) -> Result<Vec<SampleMeta>, String> {
         .collect())
 }
 
-/// Audio files referenced by a project's sample table, a `.elmulti` slot or a preset, as
-/// lower-case card-relative paths (the card is exFAT). `.elmulti` files and presets are read in
-/// both listed folders, so factory samples used by the factory library count as used.
-pub fn used(card: &Path) -> Result<Vec<String>, String> {
+/// Audio files referenced by a project's sample table, a `.elmulti` slot or a preset, and those
+/// played looped. `.elmulti` files and presets are read in both listed folders, so factory samples
+/// used by the factory library count as used.
+pub fn usage(card: &Path) -> Result<Usage, String> {
     let root = backup::card_root(card)?;
     let mut set: HashSet<String> = HashSet::new();
+    let mut looped: HashSet<String> = HashSet::new();
     for dir in project::list_projects(&root)? {
         if let Ok(info) = project::inspect(&dir) {
             set.extend(info.samples.iter().map(|s| s.path.to_lowercase()));
+            for slot in info.mappings.iter().flat_map(|m| &m.key_zones).flat_map(|z| &z.velocity_layers).flat_map(|l| &l.sample_slots) {
+                if slot.loop_mode.as_deref() == Some("Forward") {
+                    if let Some(s) = info.samples.iter().find(|s| Some(s.id) == slot.sample_id) {
+                        looped.insert(s.path.to_lowercase());
+                    }
+                }
+            }
         }
     }
     for e in walk(&root) {
@@ -112,7 +132,11 @@ pub fn used(card: &Path) -> Result<Vec<String>, String> {
             "elmulti" => {
                 if let Ok(multi) = elmulti::read(e.path()) {
                     for slot in multi.key_zones.iter().flat_map(|z| &z.velocity_layers).flat_map(|l| &l.sample_slots) {
-                        set.insert(rel_string(&folder_rel.join(&slot.sample), Path::new("")).to_lowercase());
+                        let key = rel_string(&folder_rel.join(&slot.sample), Path::new("")).to_lowercase();
+                        if slot.loop_mode == Some(elmulti::LoopMode::Forward) {
+                            looped.insert(key.clone());
+                        }
+                        set.insert(key);
                     }
                 }
             }
@@ -124,9 +148,12 @@ pub fn used(card: &Path) -> Result<Vec<String>, String> {
             _ => {}
         }
     }
-    let mut out: Vec<String> = set.into_iter().collect();
-    out.sort();
-    Ok(out)
+    let sorted = |s: HashSet<String>| {
+        let mut v: Vec<String> = s.into_iter().collect();
+        v.sort();
+        v
+    };
+    Ok(Usage { used: sorted(set), looped: sorted(looped) })
 }
 
 /// Decodes one file of the card for playback, with its peak envelope over `points` columns.
@@ -138,7 +165,13 @@ pub fn load(card: &Path, rel: &str, points: usize) -> Result<(decode::Decoded, W
         return Err(format!("too long to audition ({} min)", m.frames.unwrap_or(0) / m.sample_rate.max(1) as u64 / 60));
     }
     let d = decode::decode(&path)?;
-    let wave = Waveform { channels: d.channels, sample_rate: d.sample_rate, frames: (d.samples.len() / d.channels.max(1) as usize) as u64, peaks: decode::peaks(&d, points) };
+    let wave = Waveform {
+        channels: d.channels,
+        sample_rate: d.sample_rate,
+        frames: (d.samples.len() / d.channels.max(1) as usize) as u64,
+        peaks: decode::peaks(&d, points),
+        loop_hint: loop_hint::detect(&path, rel),
+    };
     Ok((d, wave))
 }
 
@@ -158,7 +191,7 @@ mod tests {
         fs::write(user.join("Single Samples/notes.txt"), b"x").unwrap();
         fs::write(
             user.join("Multi-sampled Instruments/K/K.elmulti"),
-            "version = 0\nname = 'K'\n\n[[key-zones]]\npitch = 60\nkey-center = 60.0\n\n[[key-zones.velocity-layers]]\nvelocity = 0.0\nstrategy = 'Forward'\n\n[[key-zones.velocity-layers.sample-slots]]\nsample = 'K_C4.wav'\n",
+            "version = 0\nname = 'K'\n\n[[key-zones]]\npitch = 60\nkey-center = 60.0\n\n[[key-zones.velocity-layers]]\nvelocity = 0.0\nstrategy = 'Forward'\n\n[[key-zones.velocity-layers.sample-slots]]\nsample = 'K_C4.wav'\nloop-mode = 'Forward'\n",
         )
         .unwrap();
         wav::write_24bit(&root.join("Elektron/Lib/factory.WAV").tap_dir(), 48_000, 1, &[0.0; 100]).unwrap();
@@ -202,10 +235,12 @@ mod tests {
     #[test]
     fn flags_samples_used_by_multi_samples_and_presets() {
         let root = card("used");
-        let u = used(&root).unwrap();
+        let usage = usage(&root).unwrap();
+        let u = &usage.used;
         assert!(u.contains(&"user/multi-sampled instruments/k/k_c4.wav".to_string()));
         assert!(u.contains(&"elektron/lib/factory.wav".to_string()), "factory preset counts");
         assert!(!u.iter().any(|r| r.contains("loose")));
+        assert_eq!(usage.looped, ["user/multi-sampled instruments/k/k_c4.wav"], "played with loop-mode Forward");
     }
 
     #[test]

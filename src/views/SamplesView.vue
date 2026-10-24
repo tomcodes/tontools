@@ -18,6 +18,12 @@ function seconds(rel: string): number | null {
 }
 const rootLabel = (name: string) => (name === "Elektron" ? "Elektron (factory library)" : name);
 
+const loopTitle = computed(() =>
+  store.loopOverride !== null
+    ? `Loop forced ${store.loopOverride ? "on" : "off"} (L). Back to auto from the details below.`
+    : `Loop chosen automatically${store.loopHint ? `: ${store.loopHint.reason}` : ""}. Click (or L) to force it.`,
+);
+
 const selectedFile = computed(() => (store.selected ? store.byRel.get(store.selected) ?? null : null));
 const selectedMeta = computed(() => (store.selected ? store.metas.get(store.selected)?.meta ?? null : null));
 
@@ -93,7 +99,7 @@ function onKey(e: KeyboardEvent) {
     case "L":
       if (typing) return;
       handled();
-      store.looped = !store.looped;
+      store.toggleLoop();
       break;
   }
 }
@@ -170,8 +176,8 @@ onUnmounted(() => {
             <button class="shrink-0" @click="store.playing ? store.stop() : store.play(store.selected!)">
               <Square v-if="store.playing" class="icon" /><Play v-else class="icon" />{{ store.playing ? "Stop" : "Play" }}
             </button>
-            <button class="shrink-0" :class="{ primary: store.looped }" :aria-pressed="store.looped" title="Repeat the sample (L)" @click="store.looped = !store.looped">
-              <Repeat class="icon" />Loop
+            <button class="shrink-0" :class="{ primary: store.looped }" :aria-pressed="store.looped" :title="loopTitle" @click="store.toggleLoop()">
+              <Repeat class="icon" />Loop<span v-if="store.loopOverride === null" class="text-[10px] uppercase tracking-[.06em] opacity-75">auto</span>
             </button>
             <div class="flex flex-col min-w-0 flex-1" :title="store.selected">
               <span class="break-all">{{ fileName(store.selected) }}</span>
@@ -205,6 +211,17 @@ onUnmounted(() => {
               </span>
             </template>
             <template v-if="selectedFile"><span class="text-fg-dim">Size</span><span>{{ formatBytes(selectedFile.size) }}</span></template>
+            <span class="text-fg-dim">Loop</span>
+            <span>
+              <template v-if="store.loopOverride !== null">
+                forced {{ store.loopOverride ? "on" : "off" }} ·
+                <a href="#" class="text-accent no-underline hover:underline" @click.prevent="store.autoLoop()">back to auto</a>
+              </template>
+              <template v-else-if="store.loopHint">
+                {{ store.loopHint.looped ? "on" : "off" }}: {{ store.loopHint.reason }}<span class="text-fg-dim" v-if="store.loopHint.source === 'name'"> (a guess)</span>
+              </template>
+              <template v-else-if="store.wave">off: no clue in the file or its name</template>
+            </span>
             <span class="text-fg-dim">Used</span>
             <span>
               <template v-if="store.isUsed(store.selected) === true">by a project, a .elmulti or a preset</template>

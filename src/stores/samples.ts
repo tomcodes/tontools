@@ -1,7 +1,7 @@
 import { defineStore } from "pinia";
 import { computed, reactive, ref, shallowRef, triggerRef, watch } from "vue";
 import { api } from "../api";
-import type { SampleFile, SampleMeta, Waveform } from "../types";
+import type { LoopHint, SampleFile, SampleMeta, Waveform } from "../types";
 import { useCardStore } from "./card";
 
 /** A folder of the card: its sub-folders and files mixed in name order, and the number of files below it. */
@@ -82,6 +82,8 @@ export const useSamplesStore = defineStore("samples", () => {
   const error = ref<string | null>(null);
   /** Lower-case paths used by a project, a .elmulti or a preset; null until read. */
   const used = shallowRef<Set<string> | null>(null);
+  /** Lower-case paths a .elmulti or a project plays with loop-mode Forward. */
+  const loopedByCard = shallowRef(new Set<string>());
   /** Headers read so far, by path. */
   const metas = shallowRef(new Map<string, SampleMeta>());
 
@@ -97,8 +99,8 @@ export const useSamplesStore = defineStore("samples", () => {
   const auditionError = ref<string | null>(null);
   const playing = ref(false);
   /** Repeat the sample being auditioned; switching it applies to the sound playing, no restart. */
-  const looped = ref(false);
-  watch(looped, (on) => api.setAuditionLoop(on).catch(() => {}));
+  /** Loop forced on or off by the user for the session; null follows each sample's hint. */
+  const loopOverride = ref<boolean | null>(null);
   /** Seconds into the sample being played, polled; null when silent. */
   const position = ref<number | null>(null);
   let poll: ReturnType<typeof setInterval> | null = null;
@@ -148,6 +150,7 @@ export const useSamplesStore = defineStore("samples", () => {
     folders.value = new Map();
     metas.value = new Map();
     used.value = null;
+    loopedByCard.value = new Set();
     listedFor.value = null;
     cursor.value = null;
     selected.value = null;
@@ -173,7 +176,11 @@ export const useSamplesStore = defineStore("samples", () => {
       // Which samples are used takes a pass over every project: done in the background.
       api
         .usedSamples(root)
-        .then((u) => card.value === root && (used.value = new Set(u)))
+        .then((u) => {
+          if (card.value !== root) return;
+          used.value = new Set(u.used);
+          loopedByCard.value = new Set(u.looped);
+        })
         .catch(() => {});
     } catch (e) {
       error.value = String(e);
@@ -260,16 +267,43 @@ export const useSamplesStore = defineStore("samples", () => {
     }
   });
 
+  /** Why the sample shown loops or not when left to the automatic choice: its metadata, then a
+   * multi-sample of the card looping it, then its name. */
+  const loopHint = computed<LoopHint | null>(() => {
+    const w = wave.value;
+    const rel = selected.value;
+    if (!w || !rel) return null;
+    if (w.loop_hint?.source === "metadata") return w.loop_hint;
+    if (loopedByCard.value.has(rel.toLowerCase())) return { looped: true, reason: "a multi-sample on the card loops it", source: "metadata" };
+    return w.loop_hint;
+  });
+  const looped = computed(() => loopOverride.value ?? loopHint.value?.looped ?? false);
+  watch(looped, (on) => api.setAuditionLoop(on).catch(() => {}));
+
+  /** Loop button / L: forces the opposite of what plays, for the rest of the session. */
+  function toggleLoop() {
+    loopOverride.value = !looped.value;
+  }
+
+  /** Back to the automatic choice, applied to the sample playing. */
+  function autoLoop() {
+    loopOverride.value = null;
+  }
+
   async function play(rel: string) {
     const root = card.value;
     if (!root) return;
     selected.value = rel;
+    wave.value = null;
     auditionError.value = null;
     loadingWave.value = true;
     try {
-      const w = await api.auditionSample(root, rel, WAVE_POINTS, looped.value);
+      const w = await api.auditionSample(root, rel, WAVE_POINTS, loopOverride.value);
       if (selected.value !== rel) return; // another one was picked meanwhile
       wave.value = w;
+      // The backend followed the file's own hint; a multi-sample looping it is only known here.
+      const started = loopOverride.value ?? w.loop_hint?.looped ?? false;
+      if (looped.value !== started) api.setAuditionLoop(looped.value).catch(() => {});
       playing.value = true;
       graceUntil = Date.now() + 300;
       startPolling();
@@ -333,7 +367,7 @@ export const useSamplesStore = defineStore("samples", () => {
 
   return {
     card, files, byRel, roots, folders, listedFor, listing, error, used, metas, expanded, query, cursor, selected, wave, loadingWave,
-    auditionError, playing, looped, position, searching, rows, cursorRow, cursorFolder,
+    auditionError, playing, loopOverride, loopHint, looped, toggleLoop, autoLoop, position, searching, rows, cursorRow, cursorFolder,
     detect, list, isUsed, pick, toggle, move, right, left, activate, play, seek, stop,
   };
 });

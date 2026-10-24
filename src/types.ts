@@ -369,12 +369,26 @@ export interface SampleMeta {
   error: string | null;
 }
 
+/** Loop or one-shot (src-tauri/src/loop_hint.rs): `metadata` is certain, `name` a guess. */
+export interface LoopHint {
+  looped: boolean;
+  reason: string;
+  source: "metadata" | "name";
+}
+
 export interface Waveform {
   channels: number;
   sample_rate: number;
   frames: number;
   /** (min, max) per column, over all channels. */
   peaks: [number, number][];
+  loop_hint: LoopHint | null;
+}
+
+/** Lower-case card-relative paths: used by a project / .elmulti / preset, and played looped by one. */
+export interface Usage {
+  used: string[];
+  looped: string[];
 }
 
 /** A file Clean Up offers to delete (`health::find_junk`). */

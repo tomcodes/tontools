@@ -8,6 +8,7 @@ pub mod generate;
 pub mod health;
 pub mod library;
 pub mod loop_finder;
+pub mod loop_hint;
 pub mod midi;
 pub mod notes;
 pub mod plan;
