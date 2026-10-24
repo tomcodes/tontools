@@ -9,6 +9,7 @@ import type {
   GeneratedFiles,
   HealthDone,
   HealthProgress,
+  ProjectProgress,
   Plan,
   PlanParams,
   Preset,
@@ -79,6 +80,8 @@ export const api = {
   renameProject: (dir: string, newName: string) => invoke<string>("rename_project", { dir, newName }),
   activeProject: (card: string) => invoke<string | null>("active_project", { card }),
 
+  onProjectProgress: (cb: (p: ProjectProgress) => void): Promise<UnlistenFn> =>
+    listen<ProjectProgress>("project-progress", (e) => cb(e.payload)),
   startCardCheck: (card: string) => invoke<void>("start_card_check", { card }),
   onHealthProgress: (cb: (p: HealthProgress) => void): Promise<UnlistenFn> =>
     listen<HealthProgress>("health-progress", (e) => cb(e.payload)),

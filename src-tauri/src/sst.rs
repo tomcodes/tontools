@@ -141,8 +141,9 @@ fn index_handles(blk: &[u8]) -> Result<Vec<(u64, u64)>, String> {
     Ok(out)
 }
 
-/// Reads every entry of one SST file (point entries) plus its range deletions.
-fn read_sst(path: &Path) -> Result<(Vec<Entry>, Vec<RangeDel>), String> {
+/// Reads every entry of one SST file (point entries) plus its range deletions. `on_block` gets the
+/// file offset reached after each data block, for progress.
+fn read_sst(path: &Path, on_block: &mut dyn FnMut(u64)) -> Result<(Vec<Entry>, Vec<RangeDel>), String> {
     let file = fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     if file.len() < 48 {
         return Err(format!("{}: not an SST file", path.display()));
@@ -181,6 +182,7 @@ fn read_sst(path: &Path) -> Result<(Vec<Entry>, Vec<RangeDel>), String> {
             };
             entries.push(Entry { key: user_key.to_vec(), seq, value });
         }
+        on_block(off + size);
     }
 
     let mut ranges = Vec::new();
@@ -247,6 +249,11 @@ fn drop_range_deleted(entries: impl Iterator<Item = Entry>, mut ranges: Vec<Rang
 }
 
 pub fn open(dir: &Path) -> Result<Database, String> {
+    open_with_progress(dir, &mut |_, _| {})
+}
+
+/// [`open`], reporting `(bytes read, total bytes)` of the SST files as blocks are decoded.
+pub fn open_with_progress(dir: &Path, on_progress: &mut dyn FnMut(u64, u64)) -> Result<Database, String> {
     if !dir.join("CURRENT").is_file() {
         return Err(format!("{} is not a RocksDB folder (no CURRENT file)", dir.display()));
     }
@@ -266,10 +273,14 @@ pub fn open(dir: &Path) -> Result<Database, String> {
         }
     }
     ssts.sort();
+    let sizes: Vec<u64> = ssts.iter().map(|p| fs::metadata(p).map(|m| m.len()).unwrap_or(0)).collect();
+    let total: u64 = sizes.iter().sum();
+    let mut before = 0u64;
     let mut latest: BTreeMap<Vec<u8>, Entry> = BTreeMap::new();
     let mut ranges: Vec<RangeDel> = Vec::new();
-    for path in &ssts {
-        let (entries, r) = read_sst(path)?;
+    for (path, size) in ssts.iter().zip(&sizes) {
+        let (entries, r) = read_sst(path, &mut |reached| on_progress(before + reached.min(*size), total))?;
+        before += size;
         ranges.extend(r);
         for e in entries {
             match latest.get(&e.key) {

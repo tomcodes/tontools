@@ -2,6 +2,12 @@
 
 use std::path::{Path, PathBuf};
 
+/// Runs disk-bound work (card walks, project databases) on a worker thread. A plain `fn` command runs
+/// on the main thread, which also paints the window: the screen would freeze until it returns.
+async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(work).await.map_err(|e| format!("worker thread failed: {e}"))
+}
+
 use crate::generate::{self, GeneratedFiles};
 use crate::plan::{build_plan, Plan, PlanParams};
 
@@ -163,25 +169,25 @@ pub enum BackupDone {
 }
 
 #[tauri::command]
-pub fn detect_sd_cards() -> Vec<SdCard> {
-    backup::detect_sd_cards()
+pub async fn detect_sd_cards() -> Result<Vec<SdCard>, String> {
+    blocking(backup::detect_sd_cards).await
 }
 
 /// The root of the Tonverk SD card at `path` (the card root itself or its `User` folder).
 #[tauri::command]
-pub fn validate_card(path: PathBuf) -> Result<PathBuf, String> {
-    backup::card_root(&path)
+pub async fn validate_card(path: PathBuf) -> Result<PathBuf, String> {
+    blocking(move || backup::card_root(&path)).await?
 }
 
 /// Whether `path` is on a read-only volume (locked SD card, disk mounted read-only).
 #[tauri::command]
-pub fn is_read_only(path: PathBuf) -> bool {
-    backup::is_read_only(&path)
+pub async fn is_read_only(path: PathBuf) -> Result<bool, String> {
+    blocking(move || backup::is_read_only(&path)).await
 }
 
 #[tauri::command]
-pub fn scan_backup(source: PathBuf, dest: PathBuf) -> Result<BackupScan, String> {
-    backup::scan(&source, &dest)
+pub async fn scan_backup(source: PathBuf, dest: PathBuf) -> Result<BackupScan, String> {
+    blocking(move || backup::scan(&source, &dest)).await?
 }
 
 #[tauri::command]
@@ -285,32 +291,59 @@ use crate::project::{self, ProjectInfo};
 
 /// Project folders under `<card>/User/Projects`.
 #[tauri::command]
-pub fn list_projects(card: PathBuf) -> Result<Vec<PathBuf>, String> {
-    project::list_projects(&card)
+pub async fn list_projects(card: PathBuf) -> Result<Vec<PathBuf>, String> {
+    blocking(move || project::list_projects(&card)).await?
 }
 
 /// Samples and multi-samples referenced by a Tonverk project (read-only).
 #[tauri::command]
-pub fn inspect_project(dir: PathBuf) -> Result<ProjectInfo, String> {
-    project::inspect(&dir)
+pub async fn inspect_project(app: AppHandle, dir: PathBuf) -> Result<ProjectInfo, String> {
+    let phase = format!("Reading {}", dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+    blocking(move || project::inspect_with_progress(&dir, &mut project_progress(&app, phase))).await?
 }
 
 /// Copies a project folder next to itself under a new name. Returns the new folder.
 #[tauri::command]
-pub fn duplicate_project(dir: PathBuf, new_name: String) -> Result<PathBuf, String> {
-    project::duplicate(&dir, &new_name)
+pub async fn duplicate_project(dir: PathBuf, new_name: String) -> Result<PathBuf, String> {
+    blocking(move || project::duplicate(&dir, &new_name)).await?
 }
 
 /// Renames a project folder; refused for the project loaded on the device. Returns the new folder.
 #[tauri::command]
-pub fn rename_project(dir: PathBuf, new_name: String) -> Result<PathBuf, String> {
-    project::rename(&dir, &new_name)
+pub async fn rename_project(dir: PathBuf, new_name: String) -> Result<PathBuf, String> {
+    blocking(move || project::rename(&dir, &new_name)).await?
 }
 
 /// Name of the project loaded on the device, from the card's `.system/active_project` database.
 #[tauri::command]
-pub fn active_project(card: PathBuf) -> Option<String> {
-    project::active_project_name(&backup::card_root(&card).ok()?)
+pub async fn active_project(app: AppHandle, card: PathBuf) -> Result<Option<String>, String> {
+    blocking(move || {
+        let root = backup::card_root(&card).ok()?;
+        project::active_project_name_with_progress(&root, &mut project_progress(&app, "Reading the project loaded on the Tonverk".into()))
+    })
+    .await
+}
+
+/// Emitted while a project database is read (payload: `ProjectProgress`, bytes of SST files).
+pub const EVT_PROJECT_PROGRESS: &str = "project-progress";
+
+#[derive(Clone, serde::Serialize)]
+pub struct ProjectProgress {
+    pub phase: String,
+    pub done: u64,
+    pub total: u64,
+}
+
+/// Progress callback for a database read: one `project-progress` event per percent.
+fn project_progress(app: &AppHandle, phase: String) -> impl FnMut(u64, u64) + '_ {
+    let mut last = u64::MAX;
+    move |done, total| {
+        let percent = if total == 0 { 100 } else { done * 100 / total };
+        if percent != last {
+            last = percent;
+            let _ = app.emit(EVT_PROJECT_PROGRESS, ProjectProgress { phase: phase.clone(), done, total });
+        }
+    }
 }
 
 use crate::health::{self, HealthProgress, HealthReport};
@@ -350,8 +383,8 @@ pub fn start_card_check(app: AppHandle, card: PathBuf) -> Result<(), String> {
 
 /// Removes junk / .asd files (relative to the card root) under the User folder. Returns (removed, failures).
 #[tauri::command]
-pub fn delete_junk(card: PathBuf, paths: Vec<String>) -> Result<(u32, Vec<String>), String> {
-    health::delete_junk(&card, &paths)
+pub async fn delete_junk(card: PathBuf, paths: Vec<String>) -> Result<(u32, Vec<String>), String> {
+    blocking(move || health::delete_junk(&card, &paths)).await?
 }
 
 use crate::sampler::{self, RenderInfo, RenderProgress, Rendered, SlotCache};
@@ -390,7 +423,11 @@ pub struct ElmultiEntry {
 
 /// Every `.elmulti` under a folder (typically the card's `User/Multi-sampled Instruments`).
 #[tauri::command]
-pub fn list_elmultis(dir: PathBuf) -> Result<Vec<ElmultiEntry>, String> {
+pub async fn list_elmultis(dir: PathBuf) -> Result<Vec<ElmultiEntry>, String> {
+    blocking(move || list_elmultis_in(&dir)).await
+}
+
+fn list_elmultis_in(dir: &Path) -> Vec<ElmultiEntry> {
     let mut out = Vec::new();
     for entry in walkdir::WalkDir::new(&dir).follow_links(false).into_iter().filter_map(Result::ok) {
         if entry.file_type().is_file() && entry.path().extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("elmulti")).unwrap_or(false) {
@@ -400,7 +437,7 @@ pub fn list_elmultis(dir: PathBuf) -> Result<Vec<ElmultiEntry>, String> {
         }
     }
     out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-    Ok(out)
+    out
 }
 
 #[tauri::command]
@@ -548,14 +585,17 @@ pub fn thin_levels() -> Vec<ThinLevel> {
 }
 
 #[tauri::command]
-pub fn inspect_thin(path: PathBuf) -> Result<ThinSource, String> {
-    thin::inspect(&path).map(|(_, s)| s)
+pub async fn inspect_thin(path: PathBuf) -> Result<ThinSource, String> {
+    blocking(move || thin::inspect(&path).map(|(_, s)| s)).await?
 }
 
 #[tauri::command]
-pub fn plan_thin(path: PathBuf, options: ThinOptions) -> Result<ThinPlan, String> {
-    let (multi, source) = thin::inspect(&path)?;
-    Ok(thin::plan(&multi, &source.dir, options))
+pub async fn plan_thin(path: PathBuf, options: ThinOptions) -> Result<ThinPlan, String> {
+    blocking(move || {
+        let (multi, source) = thin::inspect(&path)?;
+        Ok(thin::plan(&multi, &source.dir, options))
+    })
+    .await?
 }
 
 /// Writes the reduced multi-sample in a thread: `thin-progress` per copied sample, then `thin-done`.

@@ -151,7 +151,13 @@ function toggle(id: number) {
 
       <div class="flex flex-col gap-2.5 min-w-0 flex-1">
         <div class="msg msg-err" v-if="store.error">{{ store.error }}</div>
-        <div class="text-fg-dim" v-if="store.loading">Reading project…</div>
+        <div class="panel flex flex-col gap-2.5" v-if="store.loading || store.readingActive">
+          <div class="progress"><div class="bar" :style="{ width: store.percent + '%' }"></div></div>
+          <div class="text-fg-dim tabular-nums">
+            {{ store.progress?.phase ?? (store.loading ? "Reading project" : "Reading the project loaded on the Tonverk") }}…
+            <template v-if="store.progress?.total">{{ formatBytes(store.progress.done) }} / {{ formatBytes(store.progress.total) }} · {{ store.percent }}%</template>
+          </div>
+        </div>
 
         <template v-if="store.info">
           <div class="grid grid-cols-3 gap-3">

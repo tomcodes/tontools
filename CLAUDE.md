@@ -185,6 +185,12 @@ none), drawn in the Lucide style.
 - Note names: 60 = C4, sharps written `#` (`C#4`), used as-is in file names.
 - Velocity layer threshold: 0.0 for the first layer, else `(prev_vel + cur_vel) / 2 / 127`
   rounded to 7 decimals. For 8/16/24: `0.0`, `0.0944882`, `0.1574803`.
+- **Commands never block the window**: a plain `fn` Tauri command runs on the main thread, which also paints the
+  UI. Anything that reads the disk is an `async` command wrapping its work in `blocking(…)` (`commands.rs`,
+  `spawn_blocking`); long jobs run in a thread and emit progress events. The Project Inspector shows its screen
+  at once, lists the projects, then reads the device's working copy (`active_project`) and the opened project
+  (`inspect_project`) with a progress bar (`project-progress` { phase, done, total } in bytes of SST files, one event
+  per percent).
 - Rust `Serialize/Deserialize` structs are the source of truth, mirrored in TS in `src/types.ts`.
   App enums are `snake_case` (`linear`, `tight_high`, `ok`…); `.elmulti` keys are `kebab-case`.
 - Sample paths inside the `.elmulti` are relative to its folder (bare file name).

@@ -163,7 +163,13 @@ pub fn list_projects(card: &Path) -> Result<Vec<PathBuf>, String> {
 /// `.system/active_project` database (`ActiveDbV2`, key `/project/data/info/data/saved_project_name/some`).
 /// `None` when the card has no such database or it names no saved project.
 pub fn active_project_name(card_root: &Path) -> Option<String> {
-    let db = sst::open(&card_root.join(".system/active_project")).ok()?;
+    active_project_name_with_progress(card_root, &mut |_, _| {})
+}
+
+/// [`active_project_name`], reporting `(bytes read, total bytes)`: the device's working copy of the
+/// loaded project is big (tens of MB, ~1 M keys).
+pub fn active_project_name_with_progress(card_root: &Path, on_progress: &mut dyn FnMut(u64, u64)) -> Option<String> {
+    let db = sst::open_with_progress(&card_root.join(".system/active_project"), on_progress).ok()?;
     db.entries
         .get(b"/project/data/info/data/saved_project_name/some".as_slice())
         .map(|v| String::from_utf8_lossy(v).into_owned())
@@ -302,7 +308,12 @@ fn card_root_of(dir: &Path) -> Option<PathBuf> {
 }
 
 pub fn inspect(dir: &Path) -> Result<ProjectInfo, String> {
-    let db = sst::open(dir)?;
+    inspect_with_progress(dir, &mut |_, _| {})
+}
+
+/// [`inspect`], reporting `(bytes read, total bytes)` of the project database.
+pub fn inspect_with_progress(dir: &Path, on_progress: &mut dyn FnMut(u64, u64)) -> Result<ProjectInfo, String> {
+    let db = sst::open_with_progress(dir, on_progress)?;
     let tree = Tree { entries: &db.entries };
     let version_tag = tree.string("/project/tag").ok_or("not a Tonverk project (no /project/tag)")?;
     let mut warnings = Vec::new();

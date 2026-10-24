@@ -1,7 +1,7 @@
 import { defineStore } from "pinia";
 import { computed, ref, watch } from "vue";
 import { api } from "../api";
-import type { ProjectInfo } from "../types";
+import type { ProjectInfo, ProjectProgress } from "../types";
 import { useCardStore } from "./card";
 
 export const useProjectStore = defineStore("project", () => {
@@ -19,11 +19,28 @@ export const useProjectStore = defineStore("project", () => {
   const openMapping = ref<number | null>(null);
   /** The open project sits on a read-only volume: rename and duplicate are refused. */
   const readOnly = ref(false);
+  /** Reading the device's working copy to find the active project (big: the screen does not wait for it). */
+  const readingActive = ref(false);
+  /** Card whose active project was read; read again only for another card. */
+  let activeFor: string | null = null;
+  const progress = ref<ProjectProgress | null>(null);
+  let listening = false;
+  const percent = computed(() => {
+    const p = progress.value;
+    return p && p.total ? Math.min(100, Math.round((p.done / p.total) * 100)) : 0;
+  });
+
+  async function ensureListeners() {
+    if (listening) return;
+    listening = true;
+    await api.onProjectProgress((p) => (progress.value = p));
+  }
 
   const missing = computed(() => info.value?.samples.filter((s) => s.exists === false) ?? []);
   const unusedByMappings = computed(() => info.value?.samples.filter((s) => s.slot_uses === 0) ?? []);
 
   async function detect() {
+    await ensureListeners();
     await cardStore.init();
     await refreshList();
   }
@@ -31,6 +48,7 @@ export const useProjectStore = defineStore("project", () => {
   watch(card, () => {
     selected.value = null;
     info.value = null;
+    activeName.value = null;
     error.value = null;
     void refreshList();
   });
@@ -43,10 +61,24 @@ export const useProjectStore = defineStore("project", () => {
     }
     try {
       projects.value = await api.listProjects(card.value);
-      activeName.value = await api.activeProject(card.value);
     } catch (e) {
       projects.value = [];
       error.value = String(e);
+    }
+    if (activeFor !== card.value) void readActive(card.value);
+  }
+
+  async function readActive(root: string) {
+    activeFor = root;
+    readingActive.value = true;
+    try {
+      const name = await api.activeProject(root);
+      if (card.value === root) activeName.value = name;
+    } catch {
+      if (card.value === root) activeName.value = null;
+    } finally {
+      readingActive.value = false;
+      if (!loading.value) progress.value = null;
     }
   }
 
@@ -60,6 +92,7 @@ export const useProjectStore = defineStore("project", () => {
     error.value = null;
     openMapping.value = null;
     loading.value = true;
+    progress.value = null;
     try {
       info.value = await api.inspectProject(dir);
       readOnly.value = await api.isReadOnly(dir).catch(() => false);
@@ -67,6 +100,7 @@ export const useProjectStore = defineStore("project", () => {
       error.value = String(e);
     } finally {
       loading.value = false;
+      if (!readingActive.value) progress.value = null;
     }
   }
 
@@ -96,5 +130,5 @@ export const useProjectStore = defineStore("project", () => {
     }
   }
 
-  return { card, projects, activeName, selected, info, loading, error, openMapping, readOnly, missing, unusedByMappings, isActive, selectedIsActive, detect, open, duplicate, rename };
+  return { card, projects, activeName, readingActive, progress, percent, selected, info, loading, error, openMapping, readOnly, missing, unusedByMappings, isActive, selectedIsActive, detect, open, duplicate, rename };
 });

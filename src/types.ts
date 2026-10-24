@@ -280,6 +280,13 @@ export interface ProjectInfo {
   songs: number;
 }
 
+/** A project database being read (bytes of its SST files). */
+export interface ProjectProgress {
+  phase: string;
+  done: number;
+  total: number;
+}
+
 // ---- Card health check (src-tauri/src/health.rs) ----
 
 export type IssueKind =
