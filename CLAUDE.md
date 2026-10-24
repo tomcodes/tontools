@@ -193,7 +193,7 @@ none), drawn in the Lucide style.
    `AuditionState` and `Player::seek_buffer` (12 ms crossfade inside the sound, or a restart from there once it ended). Longer than ~50 M
    samples (≈ 9 min of 48 kHz stereo) is refused. Paths are card-relative and checked (`library::resolve`: no `..`,
    no absolute path). Keys: ↑ / ↓ move the highlight and a file plays as soon as it is highlighted, → unfolds a folder
-   (or steps into it), ← folds it (or goes up to the parent), Enter / Space unfold, play or stop, Esc stops; leaving
+   (or steps into it), ← folds it (or goes up to the parent), Enter / Space unfold, play or stop, L or the Loop button repeats the sample (`set_audition_loop`, applied to the sound playing without a restart: `Control.looped` is read at every wrap), Esc stops; leaving
    the tool stops the sound. Search (≥ 2 characters) replaces the tree with a flat list matching the whole path,
    500 results at most, navigated with the same keys.
 

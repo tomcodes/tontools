@@ -30,8 +30,9 @@ enum Cmd {
     /// Move the playhead of the sound being played to the offset (seconds). The samples are the
     /// fallback, started from there, when nothing plays any more.
     Seek(u16, u32, Vec<f32>, bool, f64),
-    /// One sample to audition (browsing samples): channels, sample rate, samples. Switches quickly.
-    Audition(u16, u32, Vec<f32>),
+    /// One sample to audition (browsing samples): channels, sample rate, samples, repeat forever.
+    /// Switches quickly.
+    Audition(u16, u32, Vec<f32>, bool),
     Stop,
 }
 
@@ -75,7 +76,8 @@ const FADE_STEP: Duration = Duration::from_millis(10);
 struct Control {
     rate: u32,
     frames: u64,
-    looped: bool,
+    /// Read at every wrap, so looping can be switched on or off while the sound plays.
+    looped: AtomicBool,
     /// Frame being played (the new position during a seek crossfade).
     pos: AtomicU64,
     /// Frame to jump to, taken by the source on its next frame.
@@ -137,7 +139,7 @@ impl BufferSource {
     fn new(samples: Vec<f32>, channels: u16, rate: u32, looped: bool, offset_secs: f64) -> (Self, Arc<Control>) {
         let frames = (samples.len() / channels.max(1) as usize) as u64;
         let offset = if frames > 0 { ((offset_secs.max(0.0) * rate as f64) as u64) % frames } else { 0 };
-        let control = Arc::new(Control { rate, frames, looped, pos: AtomicU64::new(offset), seek_to: Mutex::new(None), release: AtomicU64::new(0), finished: AtomicBool::new(frames == 0) });
+        let control = Arc::new(Control { rate, frames, looped: AtomicBool::new(looped), pos: AtomicU64::new(offset), seek_to: Mutex::new(None), release: AtomicU64::new(0), finished: AtomicBool::new(frames == 0) });
         let fade_frames = (SEEK_FADE.as_secs_f64() * rate as f64) as u64;
         let fade_in = (FADE.as_secs_f64() * rate as f64) as u64;
         // Started mid-way: fade in from silence (the "old position" is silence here).
@@ -174,7 +176,7 @@ impl BufferSource {
         let next = frame + 1;
         if next < self.control.frames {
             Some(next)
-        } else if self.control.looped {
+        } else if self.control.looped.load(Ordering::Relaxed) {
             Some(0)
         } else {
             None
@@ -388,10 +390,11 @@ impl Player {
                             }
                         },
                         Cmd::PlayBuffer(ch, rate, samples, looped, offset) => (ch, rate, samples, looped, offset, false),
-                        Cmd::Audition(ch, rate, samples) => (ch, rate, samples, false, 0.0, true),
+                        Cmd::Audition(ch, rate, samples, looped) => (ch, rate, samples, looped, 0.0, true),
                         Cmd::Seek(ch, rate, samples, looped, offset) => match &current {
                             // Same sound still playing: jump inside it, no new sink.
-                            Some(p) if !p.done() && p.control.looped == looped && p.control.rate == rate => {
+                            Some(p) if !p.done() && p.control.rate == rate => {
+                                p.control.looped.store(looped, Ordering::Relaxed);
                                 p.control.seek(offset);
                                 continue;
                             }
@@ -441,8 +444,16 @@ impl Player {
     }
 
     /// Plays one sample to audition from its start: replaces the sound playing almost at once.
-    pub fn audition(&self, channels: u16, sample_rate: u32, samples: Vec<f32>) {
-        let _ = self.tx.lock().unwrap().send(Cmd::Audition(channels, sample_rate, samples));
+    pub fn audition(&self, channels: u16, sample_rate: u32, samples: Vec<f32>, looped: bool) {
+        let _ = self.tx.lock().unwrap().send(Cmd::Audition(channels, sample_rate, samples, looped));
+    }
+
+    /// Switches looping of the sound playing on or off, without restarting it. A sound that has
+    /// already ended stays ended.
+    pub fn set_looped(&self, looped: bool) {
+        if let Some(c) = self.current.lock().unwrap().as_ref() {
+            c.looped.store(looped, Ordering::Relaxed);
+        }
     }
 
     /// Moves the playhead of the sound being played to `offset_secs` with a sample-accurate
@@ -494,6 +505,18 @@ mod tests {
         assert!(next > 0.49, "no jump: {next}");
         let later: Vec<f32> = src.by_ref().take(10_000).collect();
         assert!(*later.last().unwrap() < 0.001, "reaches silence within ~20 ms × 10: {}", later.last().unwrap());
+    }
+
+    #[test]
+    fn looping_can_be_switched_while_playing() {
+        let (mut src, control) = BufferSource::new(vec![1.0, 2.0, 3.0], 1, 10, false, 0.0);
+        assert_eq!(src.next(), Some(1.0));
+        control.looped.store(true, Ordering::Relaxed);
+        let wrapped: Vec<f32> = src.by_ref().take(4).collect();
+        assert_eq!(wrapped, [2.0, 3.0, 1.0, 2.0], "wraps once looping is on");
+        control.looped.store(false, Ordering::Relaxed);
+        let rest: Vec<f32> = src.collect();
+        assert_eq!(rest, [3.0], "plays to the end and stops once it is off");
     }
 
     #[test]

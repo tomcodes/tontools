@@ -96,6 +96,9 @@ export const useSamplesStore = defineStore("samples", () => {
   const loadingWave = ref(false);
   const auditionError = ref<string | null>(null);
   const playing = ref(false);
+  /** Repeat the sample being auditioned; switching it applies to the sound playing, no restart. */
+  const looped = ref(false);
+  watch(looped, (on) => api.setAuditionLoop(on).catch(() => {}));
   /** Seconds into the sample being played, polled; null when silent. */
   const position = ref<number | null>(null);
   let poll: ReturnType<typeof setInterval> | null = null;
@@ -259,7 +262,7 @@ export const useSamplesStore = defineStore("samples", () => {
     auditionError.value = null;
     loadingWave.value = true;
     try {
-      const w = await api.auditionSample(root, rel, WAVE_POINTS);
+      const w = await api.auditionSample(root, rel, WAVE_POINTS, looped.value);
       if (selected.value !== rel) return; // another one was picked meanwhile
       wave.value = w;
       playing.value = true;
@@ -298,7 +301,7 @@ export const useSamplesStore = defineStore("samples", () => {
     if (!w || !rel || loadingWave.value) return;
     const secs = (Math.min(1, Math.max(0, fraction)) * w.frames) / w.sample_rate;
     try {
-      await api.seekAudition(rel, secs);
+      await api.seekAudition(rel, secs, looped.value);
       position.value = secs;
       playing.value = true;
       graceUntil = Date.now() + 300;
@@ -322,7 +325,7 @@ export const useSamplesStore = defineStore("samples", () => {
 
   return {
     card, files, byRel, roots, folders, listedFor, listing, error, used, metas, expanded, query, cursor, selected, wave, loadingWave,
-    auditionError, playing, position, searching, rows, cursorRow, cursorFolder,
+    auditionError, playing, looped, position, searching, rows, cursorRow, cursorFolder,
     detect, list, isUsed, pick, toggle, move, right, left, activate, play, seek, stop,
   };
 });

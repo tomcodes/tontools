@@ -483,24 +483,30 @@ pub struct AuditionState {
 
 /// Decodes a sample of the card (WAV, AIFF, FLAC), plays it, and returns its waveform.
 #[tauri::command]
-pub async fn audition_sample(player: State<'_, Player>, state: State<'_, AuditionState>, card: PathBuf, rel: String, points: usize) -> Result<Waveform, String> {
+pub async fn audition_sample(player: State<'_, Player>, state: State<'_, AuditionState>, card: PathBuf, rel: String, points: usize, looped: bool) -> Result<Waveform, String> {
     let key = rel.clone();
     let (decoded, wave) = blocking(move || library::load(&card, &rel, points)).await??;
     *state.last.lock().unwrap() = Some((key, decoded.channels, decoded.sample_rate, decoded.samples.clone()));
-    player.audition(decoded.channels, decoded.sample_rate, decoded.samples);
+    player.audition(decoded.channels, decoded.sample_rate, decoded.samples, looped);
     Ok(wave)
 }
 
 /// Plays the sample auditioned last from `secs` (clamped to its length): jumps inside it while it
 /// plays, restarts it from there once it has ended.
 #[tauri::command]
-pub fn seek_audition(player: State<'_, Player>, state: State<'_, AuditionState>, rel: String, secs: f64) -> Result<(), String> {
+pub fn seek_audition(player: State<'_, Player>, state: State<'_, AuditionState>, rel: String, secs: f64, looped: bool) -> Result<(), String> {
     let last = state.last.lock().unwrap();
     let (_, channels, rate, samples) = last.as_ref().filter(|(k, ..)| *k == rel).ok_or("this sample is not loaded any more: play it again")?;
     let frames = samples.len() / (*channels).max(1) as usize;
     let secs = secs.max(0.0).min(frames.saturating_sub(1) as f64 / *rate as f64);
-    player.seek_buffer(*channels, *rate, samples.clone(), false, secs);
+    player.seek_buffer(*channels, *rate, samples.clone(), looped, secs);
     Ok(())
+}
+
+/// Switches looping of the sample being auditioned on or off, without restarting it.
+#[tauri::command]
+pub fn set_audition_loop(player: State<'_, Player>, looped: bool) {
+    player.set_looped(looped);
 }
 
 use crate::sampler::{self, RenderInfo, RenderProgress, Rendered, SlotCache};

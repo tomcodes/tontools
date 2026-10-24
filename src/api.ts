@@ -105,8 +105,9 @@ export const api = {
   listCardSamples: (card: string) => invoke<SampleFile[]>("list_card_samples", { card }),
   sampleMetas: (card: string, rels: string[]) => invoke<SampleMeta[]>("sample_metas", { card, rels }),
   usedSamples: (card: string) => invoke<string[]>("used_samples", { card }),
-  auditionSample: (card: string, rel: string, points: number) => invoke<Waveform>("audition_sample", { card, rel, points }),
-  seekAudition: (rel: string, secs: number) => invoke<void>("seek_audition", { rel, secs }),
+  auditionSample: (card: string, rel: string, points: number, looped: boolean) => invoke<Waveform>("audition_sample", { card, rel, points, looped }),
+  seekAudition: (rel: string, secs: number, looped: boolean) => invoke<void>("seek_audition", { rel, secs, looped }),
+  setAuditionLoop: (looped: boolean) => invoke<void>("set_audition_loop", { looped }),
   scanJunk: (card: string) => invoke<JunkFile[]>("scan_junk", { card }),
   deleteJunk: (card: string, paths: string[]) => invoke<[number, string[]]>("delete_junk", { card, paths }),
 

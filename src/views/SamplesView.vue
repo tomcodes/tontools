@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ChevronDown, ChevronRight, FileAudio, Folder, FolderOpen, LoaderCircle, Play, RefreshCw, Search, Square } from "lucide-vue-next";
+import { ChevronDown, ChevronRight, FileAudio, Folder, FolderOpen, LoaderCircle, Play, RefreshCw, Repeat, Search, Square } from "lucide-vue-next";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { useSamplesStore } from "../stores/samples";
 import NoCard from "../components/NoCard.vue";
@@ -89,6 +89,12 @@ function onKey(e: KeyboardEvent) {
     case "Escape":
       store.stop();
       break;
+    case "l":
+    case "L":
+      if (typing) return;
+      handled();
+      store.looped = !store.looped;
+      break;
   }
 }
 
@@ -151,7 +157,7 @@ onUnmounted(() => {
             <span class="text-fg-dim tabular-nums" v-else-if="store.listedFor">{{ store.files.length }} samples</span>
           </div>
           <div class="text-fg-dim text-[12px]">
-            ↑ ↓ move (a sample plays as soon as it is highlighted) · → open a folder · ← close it or go up · Enter / Space open, play or stop · Esc stops
+            ↑ ↓ move (a sample plays as soon as it is highlighted) · → open a folder · ← close it or go up · Enter / Space open, play or stop · L loop · Esc stops
           </div>
         </div>
       </div>
@@ -163,6 +169,9 @@ onUnmounted(() => {
           <div class="flex items-center gap-2.5 min-w-0">
             <button class="shrink-0" @click="store.playing ? store.stop() : store.play(store.selected!)">
               <Square v-if="store.playing" class="icon" /><Play v-else class="icon" />{{ store.playing ? "Stop" : "Play" }}
+            </button>
+            <button class="shrink-0" :class="{ primary: store.looped }" :aria-pressed="store.looped" title="Repeat the sample (L)" @click="store.looped = !store.looped">
+              <Repeat class="icon" />Loop
             </button>
             <div class="flex flex-col min-w-0 flex-1" :title="store.selected">
               <span class="break-all">{{ fileName(store.selected) }}</span>

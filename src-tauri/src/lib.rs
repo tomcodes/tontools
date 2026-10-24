@@ -73,6 +73,7 @@ pub fn run() {
             commands::used_samples,
             commands::audition_sample,
             commands::seek_audition,
+            commands::set_audition_loop,
             commands::scan_junk,
             commands::delete_junk,
             commands::plan_convert_48k,
