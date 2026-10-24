@@ -14,25 +14,124 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use rodio::{OutputStream, OutputStreamHandle, Sink, Source};
 
 use crate::wav::WavFile;
 
+/// Interleaved samples a source plays: all in memory, or still being decoded while it plays.
+#[derive(Clone)]
+pub enum Samples {
+    Ready(Arc<Vec<f32>>),
+    Stream(Arc<StreamBuffer>),
+}
+
+impl From<Vec<f32>> for Samples {
+    fn from(v: Vec<f32>) -> Self {
+        Samples::Ready(Arc::new(v))
+    }
+}
+
+impl Samples {
+    /// Samples the sound holds, or will hold once decoded.
+    pub fn len(&self) -> usize {
+        match self {
+            Samples::Ready(v) => v.len(),
+            Samples::Stream(b) => b.len,
+        }
+    }
+
+    fn get(&self, i: usize) -> Option<f32> {
+        match self {
+            Samples::Ready(v) => v.get(i).copied(),
+            Samples::Stream(b) => b.get(i),
+        }
+    }
+
+    /// Whether the first `end` samples can be played: false while the decoder has not got there.
+    fn available(&self, end: usize) -> bool {
+        match self {
+            Samples::Ready(_) => true,
+            Samples::Stream(b) => b.done.load(Ordering::Acquire) || b.filled.load(Ordering::Acquire) >= end,
+        }
+    }
+
+    /// Samples there are, as far as is known: the decoded count once a stream is done (it may hold
+    /// fewer than its header announced).
+    fn known_len(&self) -> usize {
+        match self {
+            Samples::Ready(v) => v.len(),
+            Samples::Stream(b) if b.done.load(Ordering::Acquire) => b.filled.load(Ordering::Acquire),
+            Samples::Stream(b) => b.len,
+        }
+    }
+}
+
+/// A sound filled by a decoder thread while a source plays it: one writer, readers without a lock
+/// (an `f32` per atomic, published by `filled`). Sized from the file's header; the memory comes in
+/// blocks allocated by the writer as it gets there, so starting a long sound costs nothing.
+pub struct StreamBuffer {
+    len: usize,
+    blocks: Vec<OnceLock<Box<[AtomicU32]>>>,
+    filled: AtomicUsize,
+    done: AtomicBool,
+}
+
+/// Samples per block of a `StreamBuffer`.
+const STREAM_BLOCK: usize = 1 << 16;
+
+impl StreamBuffer {
+    pub fn new(samples: usize) -> Self {
+        let blocks = (0..samples.div_ceil(STREAM_BLOCK)).map(|_| OnceLock::new()).collect();
+        Self { len: samples, blocks, filled: AtomicUsize::new(0), done: AtomicBool::new(false) }
+    }
+
+    fn get(&self, i: usize) -> Option<f32> {
+        if i >= self.filled.load(Ordering::Acquire) {
+            return None;
+        }
+        self.blocks[i / STREAM_BLOCK].get().map(|b| f32::from_bits(b[i % STREAM_BLOCK].load(Ordering::Relaxed)))
+    }
+
+    /// Appends decoded samples (what does not fit is dropped). Single writer.
+    pub fn push(&self, chunk: &[f32]) {
+        let start = self.filled.load(Ordering::Relaxed);
+        let n = chunk.len().min(self.len.saturating_sub(start));
+        let (mut i, mut rest) = (start, &chunk[..n]);
+        // Block by block: a chunk may straddle block edges.
+        while !rest.is_empty() {
+            let (b, off) = (i / STREAM_BLOCK, i % STREAM_BLOCK);
+            let take = rest.len().min(STREAM_BLOCK - off);
+            let block = self.blocks[b].get_or_init(|| (0..STREAM_BLOCK).map(|_| AtomicU32::new(0)).collect());
+            for (slot, v) in block[off..off + take].iter().zip(&rest[..take]) {
+                slot.store(v.to_bits(), Ordering::Relaxed);
+            }
+            i += take;
+            rest = &rest[take..];
+        }
+        self.filled.store(start + n, Ordering::Release);
+    }
+
+    /// The decoder is over: the sound ends where it got to.
+    pub fn finish(&self) {
+        self.done.store(true, Ordering::Release);
+    }
+}
+
 enum Cmd {
     Play(PathBuf),
     /// Interleaved samples rendered in memory: channels, sample rate, samples, repeat forever,
     /// start offset in seconds.
-    PlayBuffer(u16, u32, Vec<f32>, bool, f64),
+    PlayBuffer(u16, u32, Samples, bool, f64),
     /// Move the playhead of the sound being played to the offset (seconds). The samples are the
     /// fallback, started from there, when nothing plays any more.
-    Seek(u16, u32, Vec<f32>, bool, f64),
+    Seek(u16, u32, Samples, bool, f64),
     /// One sample to audition (browsing samples): channels, sample rate, samples, repeat forever.
     /// Switches quickly.
-    Audition(u16, u32, Vec<f32>, bool),
+    Audition(u16, u32, Samples, bool),
     Stop,
 }
 
@@ -115,7 +214,7 @@ impl Control {
 /// fades out while the new one fades in, inside one stream of samples. No sink is restarted, so
 /// scrubbing the playhead stays clean.
 struct BufferSource {
-    samples: Arc<Vec<f32>>,
+    samples: Samples,
     channels: u16,
     control: Arc<Control>,
     /// Frame being played at the new position.
@@ -133,10 +232,13 @@ struct BufferSource {
     rise: Option<(u64, u64)>,
     /// Fade-out in progress after [`Control::release`] (frames left, total).
     fall: Option<(u64, u64)>,
+    /// The decoder has not reached the current frame yet: silence, the playhead waits.
+    stalled: bool,
 }
 
 impl BufferSource {
-    fn new(samples: Vec<f32>, channels: u16, rate: u32, looped: bool, offset_secs: f64) -> (Self, Arc<Control>) {
+    fn new(samples: impl Into<Samples>, channels: u16, rate: u32, looped: bool, offset_secs: f64) -> (Self, Arc<Control>) {
+        let samples = samples.into();
         let frames = (samples.len() / channels.max(1) as usize) as u64;
         let offset = if frames > 0 { ((offset_secs.max(0.0) * rate as f64) as u64) % frames } else { 0 };
         let control = Arc::new(Control { rate, frames, looped: AtomicBool::new(looped), pos: AtomicU64::new(offset), seek_to: Mutex::new(None), release: AtomicU64::new(0), finished: AtomicBool::new(frames == 0) });
@@ -144,7 +246,7 @@ impl BufferSource {
         let fade_in = (FADE.as_secs_f64() * rate as f64) as u64;
         // Started mid-way: fade in from silence (the "old position" is silence here).
         let fade = if offset > 0 { Some((u64::MAX, fade_in, fade_in)) } else { None };
-        (Self { samples: Arc::new(samples), channels, control: control.clone(), pos: offset, ch: 0, fade, fade_frames, master: None, gain: 1.0, rise: None, fall: None }, control)
+        (Self { samples, channels, control: control.clone(), pos: offset, ch: 0, fade, fade_frames, master: None, gain: 1.0, rise: None, fall: None, stalled: false }, control)
     }
 
     /// Starts from silence over `secs`: against the click of a file whose first sample is not zero.
@@ -165,7 +267,12 @@ impl BufferSource {
         if frame == u64::MAX {
             return 0.0;
         }
-        self.samples.get((frame * self.channels as u64 + ch as u64) as usize).copied().unwrap_or(0.0)
+        self.samples.get((frame * self.channels as u64 + ch as u64) as usize).unwrap_or(0.0)
+    }
+
+    /// Frames there are, as far as is known (fewer than announced once a short stream is decoded).
+    fn frames(&self) -> u64 {
+        self.control.frames.min((self.samples.known_len() / self.channels.max(1) as usize) as u64)
     }
 
     /// Advances a frame index: wraps when looping, else returns `None` past the end.
@@ -174,7 +281,7 @@ impl BufferSource {
             return Some(frame);
         }
         let next = frame + 1;
-        if next < self.control.frames {
+        if next < self.frames() {
             Some(next)
         } else if self.control.looped.load(Ordering::Relaxed) {
             Some(0)
@@ -192,6 +299,8 @@ impl Iterator for BufferSource {
             return None;
         }
         if self.ch == 0 {
+            let end = ((self.pos + 1) * self.channels as u64) as usize;
+            self.stalled = !self.samples.available(end);
             if self.fall.is_none() {
                 let n = self.control.release.load(Ordering::Relaxed);
                 if n > 0 {
@@ -206,6 +315,11 @@ impl Iterator for BufferSource {
                     self.control.pos.store(target, Ordering::Relaxed);
                 }
             }
+        }
+        if self.stalled {
+            // Ahead of the decoder: silence for this frame, the playhead stays.
+            self.ch = (self.ch + 1) % self.channels.max(1);
+            return Some(0.0);
         }
         let new = self.sample_at(self.pos, self.ch);
         let out = match self.fade {
@@ -275,7 +389,7 @@ impl Playing {
 
 /// Builds a sink on `handle` playing `samples` from `offset_secs`, forever when `looped`.
 #[allow(clippy::too_many_arguments)]
-fn start(handle: &OutputStreamHandle, master: &Arc<AtomicU32>, channels: u16, rate: u32, samples: Vec<f32>, looped: bool, offset_secs: f64, volume: f32, quick: bool) -> Result<Playing, String> {
+fn start(handle: &OutputStreamHandle, master: &Arc<AtomicU32>, channels: u16, rate: u32, samples: Samples, looped: bool, offset_secs: f64, volume: f32, quick: bool) -> Result<Playing, String> {
     let sink = Sink::try_new(handle).map_err(|e| format!("cannot open audio sink: {e}"))?;
     sink.set_volume(volume);
     let (source, control) = BufferSource::new(samples, channels, rate, looped, offset_secs);
@@ -383,7 +497,7 @@ impl Player {
                             continue;
                         }
                         Cmd::Play(path) => match load(&path) {
-                            Ok((ch, rate, samples)) => (ch, rate, samples, false, 0.0, true),
+                            Ok((ch, rate, samples)) => (ch, rate, Samples::from(samples), false, 0.0, true),
                             Err(e) => {
                                 eprintln!("tontools: {e}");
                                 continue;
@@ -440,12 +554,13 @@ impl Player {
 
     /// Plays an in-memory buffer from `offset_secs`, forever when `looped` (until the next command).
     pub fn play_buffer(&self, channels: u16, sample_rate: u32, samples: Vec<f32>, looped: bool, offset_secs: f64) {
-        let _ = self.tx.lock().unwrap().send(Cmd::PlayBuffer(channels, sample_rate, samples, looped, offset_secs));
+        let _ = self.tx.lock().unwrap().send(Cmd::PlayBuffer(channels, sample_rate, samples.into(), looped, offset_secs));
     }
 
     /// Plays one sample to audition from its start: replaces the sound playing almost at once.
-    pub fn audition(&self, channels: u16, sample_rate: u32, samples: Vec<f32>, looped: bool) {
-        let _ = self.tx.lock().unwrap().send(Cmd::Audition(channels, sample_rate, samples, looped));
+    /// The samples may still be decoding ([`Samples::Stream`]): playback starts at once.
+    pub fn audition(&self, channels: u16, sample_rate: u32, samples: impl Into<Samples>, looped: bool) {
+        let _ = self.tx.lock().unwrap().send(Cmd::Audition(channels, sample_rate, samples.into(), looped));
     }
 
     /// Switches looping of the sound playing on or off, without restarting it. A sound that has
@@ -458,8 +573,8 @@ impl Player {
 
     /// Moves the playhead of the sound being played to `offset_secs` with a sample-accurate
     /// crossfade; when nothing plays, starts `samples` from there instead.
-    pub fn seek_buffer(&self, channels: u16, sample_rate: u32, samples: Vec<f32>, looped: bool, offset_secs: f64) {
-        let _ = self.tx.lock().unwrap().send(Cmd::Seek(channels, sample_rate, samples, looped, offset_secs));
+    pub fn seek_buffer(&self, channels: u16, sample_rate: u32, samples: impl Into<Samples>, looped: bool, offset_secs: f64) {
+        let _ = self.tx.lock().unwrap().send(Cmd::Seek(channels, sample_rate, samples.into(), looped, offset_secs));
     }
 
     /// Position in seconds inside the buffer being played, `None` when nothing plays. Read from
@@ -505,6 +620,34 @@ mod tests {
         assert!(next > 0.49, "no jump: {next}");
         let later: Vec<f32> = src.by_ref().take(10_000).collect();
         assert!(*later.last().unwrap() < 0.001, "reaches silence within ~20 ms × 10: {}", later.last().unwrap());
+    }
+
+    #[test]
+    fn a_stream_plays_while_it_is_decoded_and_ends_where_the_decoder_stopped() {
+        let buf = Arc::new(StreamBuffer::new(10)); // the header announced 10 frames
+        let (mut src, control) = BufferSource::new(Samples::Stream(buf.clone()), 1, 10, false, 0.0);
+        assert_eq!(src.next(), Some(0.0), "nothing decoded yet: silence");
+        assert_eq!(control.pos.load(Ordering::Relaxed), 0, "the playhead waits");
+        buf.push(&[1.0, 2.0, 3.0]);
+        let got: Vec<f32> = src.by_ref().take(4).collect();
+        assert_eq!(got, [1.0, 2.0, 3.0, 0.0], "plays what is there, then waits again");
+        buf.push(&[4.0]);
+        buf.finish(); // only 4 frames in the end
+        let rest: Vec<f32> = src.collect();
+        assert_eq!(rest, [4.0], "ends after the last decoded frame, not at the announced 10");
+    }
+
+    #[test]
+    fn a_stream_buffer_spans_its_blocks() {
+        let n = STREAM_BLOCK * 2 + 10;
+        let buf = StreamBuffer::new(n);
+        let data: Vec<f32> = (0..n + 5).map(|i| i as f32).collect();
+        buf.push(&data[..STREAM_BLOCK - 3]);
+        buf.push(&data[STREAM_BLOCK - 3..]); // straddles two block edges, and overflows by 5
+        assert_eq!(buf.get(STREAM_BLOCK - 1), Some((STREAM_BLOCK - 1) as f32));
+        assert_eq!(buf.get(STREAM_BLOCK), Some(STREAM_BLOCK as f32));
+        assert_eq!(buf.get(n - 1), Some((n - 1) as f32));
+        assert_eq!(buf.get(n), None, "what does not fit is dropped");
     }
 
     #[test]

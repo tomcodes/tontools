@@ -184,8 +184,14 @@ none), drawn in the Lucide style.
    `list_card_samples(card)` only walks the folders (the front builds the folder tree, in `shallowRef`s);
    `sample_metas(card, rels)` reads headers for the files shown, 200 at a time, once each; `used_samples(card)` runs
    in the background (project sample tables, every `.elmulti` slot and preset in both folders, lower-case paths) for
-   the used / unused badge. `audition_sample(card, rel, points)` decodes with `symphonia` 0.6 (`decode.rs`; it also
-   reads the odd WAV layouts hound refuses), plays through the `Player`'s `audition` (quick switch: the new sample at full volume after a 1 ms fade-in, the old one
+   the used / unused badge. `audition_sample(card, rel, points)` plays at once and decodes meanwhile: it reads the header
+   (`library::prepare`), starts the `Player` on an `audio::StreamBuffer` (sized from the header, memory allocated in
+   64 K-sample blocks as the decoder gets there; the source plays silence without moving its playhead if it catches
+   up with the decoder, and ends where the decoder stopped), and a decoder thread (`decode::stream` with `symphonia`
+   0.6, which also reads the odd WAV layouts hound refuses) fills it and builds the peaks (`decode::Peaks`), sent
+   about every 100 ms as `audition-wave` { token, peaks, done }. A newer audition stops the previous decoder; Stop
+   does not (a later click in the waveform still finds the whole sound). A header without a length is decoded whole
+   first. 6 min of 48 kHz stereo: first sound after ~0.2 ms instead of 3.5 s (debug build). Playback goes through the `Player`'s `audition` (quick switch: the new sample at full volume after a 1 ms fade-in, the old one
    faded out in 25 ms, `AUDITION_OUT`, both sample by sample inside the source so no click; the Preview keeps its
    slow 150 / 900 ms crossfade; the output stream lingers 8 s after the last sound so the next one keeps its attack) and returns a (min, max)
    peak envelope drawn as an SVG with the playhead (`playback_position`, polled every 50 ms). A click in the

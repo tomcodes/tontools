@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ChevronDown, ChevronRight, FileAudio, Folder, FolderOpen, LoaderCircle, Play, RefreshCw, Repeat, Search, Square } from "lucide-vue-next";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
-import { useSamplesStore } from "../stores/samples";
+import { WAVE_POINTS, useSamplesStore } from "../stores/samples";
 import NoCard from "../components/NoCard.vue";
 import { formatBytes, formatDuration } from "../format";
 
@@ -34,7 +34,7 @@ const wavePath = computed(() =>
 const playheadX = computed(() => {
   const w = store.wave;
   if (!w || store.position === null || !w.frames) return null;
-  return Math.min(1, (store.position * w.sample_rate) / w.frames) * w.peaks.length;
+  return Math.min(1, (store.position * w.sample_rate) / w.frames) * WAVE_POINTS;
 });
 
 /** Mouse position over the waveform as a fraction of its width, for the "play from here" line. */
@@ -189,17 +189,18 @@ onUnmounted(() => {
             <svg
               v-else-if="store.wave"
               class="w-full h-full text-accent cursor-pointer"
-              :viewBox="`0 0 ${store.wave.peaks.length} 100`"
+              :viewBox="`0 0 ${WAVE_POINTS} 100`"
               preserveAspectRatio="none"
               @click="onWaveClick"
               @mousemove="onWaveHover"
               @mouseleave="hover = null"
             >
               <path :d="wavePath" stroke="currentColor" stroke-width="1" fill="none" vector-effect="non-scaling-stroke" />
-              <line v-if="hover !== null" :x1="hover * store.wave.peaks.length" :x2="hover * store.wave.peaks.length" y1="0" y2="100" class="text-fg-dim" stroke="currentColor" stroke-width="1" stroke-dasharray="3 3" vector-effect="non-scaling-stroke" />
+              <line v-if="hover !== null" :x1="hover * WAVE_POINTS" :x2="hover * WAVE_POINTS" y1="0" y2="100" class="text-fg-dim" stroke="currentColor" stroke-width="1" stroke-dasharray="3 3" vector-effect="non-scaling-stroke" />
               <line v-if="playheadX !== null" :x1="playheadX" :x2="playheadX" y1="0" y2="100" class="text-fg" stroke="currentColor" stroke-width="1.5" vector-effect="non-scaling-stroke" />
             </svg>
             <span v-else-if="store.auditionError" class="text-bad px-3 text-center">{{ store.auditionError }}</span>
+            <span v-if="store.wave && !store.wave.complete" class="absolute top-1 right-2 text-[11px] text-fg-dim">Reading…</span>
           </div>
           <div class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-[3px] tabular-nums">
             <template v-if="selectedMeta">

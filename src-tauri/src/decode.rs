@@ -55,6 +55,17 @@ pub fn meta(path: &Path) -> Result<AudioMeta, String> {
 
 /// Decodes the whole file. A corrupt packet is skipped, as players do, rather than failing.
 pub fn decode(path: &Path) -> Result<Decoded, String> {
+    let mut samples: Vec<f32> = Vec::new();
+    let (channels, sample_rate) = stream(path, |chunk| {
+        samples.extend_from_slice(chunk);
+        true
+    })?;
+    Ok(Decoded { channels, sample_rate, samples })
+}
+
+/// Decodes the file packet by packet, handing each block of interleaved samples to `on_chunk`,
+/// which returns false to stop early. Returns the channel count and the sample rate.
+pub fn stream(path: &Path, mut on_chunk: impl FnMut(&[f32]) -> bool) -> Result<(u16, u32), String> {
     let mut format = open(path)?;
     let track = format.default_track(TrackType::Audio).ok_or("no audio track")?;
     let track_id = track.id;
@@ -64,7 +75,6 @@ pub fn decode(path: &Path) -> Result<Decoded, String> {
         .map_err(|e| format!("unsupported codec: {e}"))?;
     let mut sample_rate = params.sample_rate.unwrap_or(0);
     let mut channels = params.channels.as_ref().map(|c| c.count() as u16).unwrap_or(0);
-    let mut samples: Vec<f32> = Vec::with_capacity(track.num_frames.unwrap_or(0) as usize * channels.max(1) as usize);
     let mut chunk: Vec<f32> = Vec::new();
     loop {
         let packet = match format.next_packet() {
@@ -81,7 +91,9 @@ pub fn decode(path: &Path) -> Result<Decoded, String> {
                 sample_rate = buf.spec().rate();
                 channels = buf.spec().channels().count() as u16;
                 buf.copy_to_vec_interleaved(&mut chunk);
-                samples.extend_from_slice(&chunk);
+                if !on_chunk(&chunk) {
+                    break;
+                }
             }
             Err(Error::DecodeError(_)) => continue,
             Err(e) => return Err(format!("cannot decode: {e}")),
@@ -90,22 +102,47 @@ pub fn decode(path: &Path) -> Result<Decoded, String> {
     if sample_rate == 0 || channels == 0 {
         return Err("no audio decoded".into());
     }
-    Ok(Decoded { channels, sample_rate, samples })
+    Ok((channels, sample_rate))
 }
 
-/// Peak envelope for drawing: `points` columns of (min, max) over all channels.
-pub fn peaks(d: &Decoded, points: usize) -> Vec<[f32; 2]> {
-    let ch = d.channels.max(1) as usize;
-    let frames = d.samples.len() / ch;
-    if frames == 0 || points == 0 {
-        return Vec::new();
+/// Peak envelope built while decoding: `points` columns of (min, max) over all channels, for a
+/// sound of `frames` frames (from its header). Columns not reached yet stay flat.
+pub struct Peaks {
+    channels: usize,
+    frames: u64,
+    seen: u64,
+    pub columns: Vec<[f32; 2]>,
+}
+
+impl Peaks {
+    pub fn new(channels: u16, frames: u64, points: usize) -> Self {
+        Self { channels: channels.max(1) as usize, frames: frames.max(1), seen: 0, columns: vec![[0.0, 0.0]; if frames == 0 { 0 } else { points }] }
     }
-    (0..points)
-        .map(|i| {
-            let (a, b) = (i * frames / points, ((i + 1) * frames / points).max(i * frames / points + 1).min(frames));
-            d.samples[a * ch..b * ch].iter().fold([0.0f32, 0.0f32], |[lo, hi], &v| [lo.min(v), hi.max(v)])
-        })
-        .collect()
+
+    /// Adds interleaved samples following the ones already added.
+    pub fn add(&mut self, chunk: &[f32]) {
+        let points = self.columns.len() as u64;
+        if points == 0 {
+            return;
+        }
+        for frame in chunk.chunks(self.channels) {
+            let col = ((self.seen * points / self.frames).min(points - 1)) as usize;
+            let c = &mut self.columns[col];
+            for &v in frame {
+                c[0] = c[0].min(v);
+                c[1] = c[1].max(v);
+            }
+            self.seen += 1;
+        }
+    }
+}
+
+/// Peak envelope of a decoded sound: `points` columns of (min, max) over all channels.
+pub fn peaks(d: &Decoded, points: usize) -> Vec<[f32; 2]> {
+    let frames = (d.samples.len() / d.channels.max(1) as usize) as u64;
+    let mut p = Peaks::new(d.channels, frames, points);
+    p.add(&d.samples);
+    p.columns
 }
 
 #[cfg(test)]

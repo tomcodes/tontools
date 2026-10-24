@@ -1,7 +1,7 @@
 import { defineStore } from "pinia";
 import { computed, reactive, ref, shallowRef, triggerRef, watch } from "vue";
 import { api } from "../api";
-import type { LoopHint, SampleFile, SampleMeta, Waveform } from "../types";
+import type { AuditionWave, LoopHint, SampleFile, SampleMeta, Waveform } from "../types";
 import { useCardStore } from "./card";
 
 /** A folder of the card: its sub-folders and files mixed in name order, and the number of files below it. */
@@ -28,7 +28,7 @@ export interface Row {
 }
 
 /** Columns of the waveform envelope asked for. */
-const WAVE_POINTS = 800;
+export const WAVE_POINTS = 800;
 /** Search results shown at most. */
 const MAX_RESULTS = 500;
 /** Name order of a file browser: case-insensitive, numbers by value ("Kick 2" before "Kick 10"). */
@@ -137,7 +137,23 @@ export const useSamplesStore = defineStore("samples", () => {
   const cursorRow = computed(() => rows.value.find((r) => r.key === cursor.value) ?? null);
   const cursorFolder = computed(() => (cursor.value ? folders.value.get(cursor.value) ?? null : null));
 
+  let listening = false;
+  /** The last waveform event for an audition not answered yet: a short sample can be fully decoded
+   * before its `audition_sample` call returns. */
+  let early: AuditionWave | null = null;
+  const applyWave = (w: AuditionWave) => {
+    if (wave.value && wave.value.token === w.token) wave.value = { ...wave.value, peaks: w.peaks, complete: w.done };
+    else early = w;
+  };
+  /** Long samples play at once and decode meanwhile: their waveform fills in as they go. */
+  async function ensureListener() {
+    if (listening) return;
+    listening = true;
+    await api.onAuditionWave(applyWave);
+  }
+
   async function detect() {
+    await ensureListener();
     await cardStore.init();
     if (card.value && listedFor.value !== card.value && !listing.value) await list();
   }
@@ -301,6 +317,8 @@ export const useSamplesStore = defineStore("samples", () => {
       const w = await api.auditionSample(root, rel, WAVE_POINTS, loopOverride.value);
       if (selected.value !== rel) return; // another one was picked meanwhile
       wave.value = w;
+      if (early?.token === w.token) applyWave(early);
+      early = null;
       // The backend followed the file's own hint; a multi-sample looping it is only known here.
       const started = loopOverride.value ?? w.loop_hint?.looped ?? false;
       if (looped.value !== started) api.setAuditionLoop(looped.value).catch(() => {});

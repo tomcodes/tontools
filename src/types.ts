@@ -383,6 +383,17 @@ export interface Waveform {
   /** (min, max) per column, over all channels. */
   peaks: [number, number][];
   loop_hint: LoopHint | null;
+  /** Identifies the audition: `audition-wave` events with this token fill `peaks` while it decodes. */
+  token: number;
+  /** `peaks` is final. */
+  complete: boolean;
+}
+
+/** Waveform of an audition still decoding (`audition-wave`). */
+export interface AuditionWave {
+  token: number;
+  peaks: [number, number][];
+  done: boolean;
 }
 
 /** Lower-case card-relative paths: used by a project / .elmulti / preset, and played looped by one. */

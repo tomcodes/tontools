@@ -43,6 +43,29 @@ pub struct Waveform {
     pub peaks: Vec<[f32; 2]>,
     /// Loop or one-shot, from the file's metadata or its name (see [`crate::loop_hint`]).
     pub loop_hint: Option<LoopHint>,
+    /// Identifies the audition, for the `audition-wave` events that fill `peaks` while it decodes.
+    pub token: u64,
+    /// `peaks` is final (false while the sample still decodes).
+    pub complete: bool,
+}
+
+/// A sample of the card checked and ready to decode: its path, header and loop hint.
+pub struct Prepared {
+    pub path: PathBuf,
+    pub meta: AudioMeta,
+    pub loop_hint: Option<LoopHint>,
+}
+
+/// Resolves a card sample and reads its header, refusing what is too long to audition.
+pub fn prepare(card: &Path, rel: &str) -> Result<Prepared, String> {
+    let root = backup::card_root(card)?;
+    let path = resolve(&root, rel)?;
+    let meta = decode::meta(&path)?;
+    if meta.frames.unwrap_or(0) * meta.channels as u64 > MAX_AUDITION_SAMPLES {
+        return Err(format!("too long to audition ({} min)", meta.frames.unwrap_or(0) / meta.sample_rate.max(1) as u64 / 60));
+    }
+    let loop_hint = loop_hint::detect(&path, rel);
+    Ok(Prepared { path, meta, loop_hint })
 }
 
 /// What the card's projects, `.elmulti` files and presets do with its samples, as lower-case
@@ -157,20 +180,20 @@ pub fn usage(card: &Path) -> Result<Usage, String> {
 }
 
 /// Decodes one file of the card for playback, with its peak envelope over `points` columns.
+/// Decodes one file of the card whole, with its peak envelope over `points` columns. The Samples
+/// tool streams instead (see `commands::audition_sample`); this serves files whose header gives no
+/// length.
 pub fn load(card: &Path, rel: &str, points: usize) -> Result<(decode::Decoded, Waveform), String> {
-    let root = backup::card_root(card)?;
-    let path = resolve(&root, rel)?;
-    let m = decode::meta(&path)?;
-    if m.frames.unwrap_or(0) * m.channels as u64 > MAX_AUDITION_SAMPLES {
-        return Err(format!("too long to audition ({} min)", m.frames.unwrap_or(0) / m.sample_rate.max(1) as u64 / 60));
-    }
-    let d = decode::decode(&path)?;
+    let p = prepare(card, rel)?;
+    let d = decode::decode(&p.path)?;
     let wave = Waveform {
         channels: d.channels,
         sample_rate: d.sample_rate,
         frames: (d.samples.len() / d.channels.max(1) as usize) as u64,
         peaks: decode::peaks(&d, points),
-        loop_hint: loop_hint::detect(&path, rel),
+        loop_hint: p.loop_hint,
+        token: 0,
+        complete: true,
     };
     Ok((d, wave))
 }

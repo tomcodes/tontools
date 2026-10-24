@@ -16,6 +16,7 @@ import type {
   SampleFile,
   SampleMeta,
   Waveform,
+  AuditionWave,
   Usage,
   ProjectProgress,
   Plan,
@@ -109,6 +110,8 @@ export const api = {
   /** `looped`: forced by the user, or null to follow the file's loop hint. */
   auditionSample: (card: string, rel: string, points: number, looped: boolean | null) => invoke<Waveform>("audition_sample", { card, rel, points, looped }),
   seekAudition: (rel: string, secs: number, looped: boolean) => invoke<void>("seek_audition", { rel, secs, looped }),
+  onAuditionWave: (cb: (w: AuditionWave) => void): Promise<UnlistenFn> =>
+    listen<AuditionWave>("audition-wave", (e) => cb(e.payload)),
   stopAudition: () => invoke<void>("stop_audition"),
   setAuditionLoop: (looped: boolean) => invoke<void>("set_audition_loop", { looped }),
   scanJunk: (card: string) => invoke<JunkFile[]>("scan_junk", { card }),

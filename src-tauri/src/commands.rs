@@ -1,6 +1,7 @@
 //! Tauri commands. Every payload is a typed Serialize/Deserialize struct shared with Vue as JSON.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Runs disk-bound work (card walks, project databases) on a worker thread. A plain `fn` command runs
 /// on the main thread, which also paints the window: the screen would freeze until it returns.
@@ -33,7 +34,7 @@ pub fn load_plan(path: PathBuf) -> Result<Plan, String> {
 
 use tauri::{AppHandle, Emitter, State};
 
-use crate::audio::Player;
+use crate::audio::{Player, Samples, StreamBuffer};
 use crate::slice::{self, SliceSummary, SlotResult};
 use crate::wav::{self, WavInfo};
 
@@ -454,6 +455,7 @@ pub fn cancel_convert_48k(control: State<'_, ConvertControl>) {
     control.cancel.store(true, Ordering::SeqCst);
 }
 
+use crate::decode;
 use crate::library::{self, SampleFile, SampleMeta, Waveform};
 
 /// Every audio file of the card (User and the factory library), for the Samples tool.
@@ -475,29 +477,94 @@ pub async fn used_samples(card: PathBuf) -> Result<library::Usage, String> {
 }
 
 /// The sample auditioned last in the Samples tool, kept so a click in its waveform can move the
-/// playhead: (path relative to the card, channels, sample rate, samples).
+/// playhead: (path relative to the card, channels, sample rate, samples, possibly still decoding).
 #[derive(Default)]
 pub struct AuditionState {
-    last: std::sync::Mutex<Option<(String, u16, u32, Vec<f32>)>>,
-    /// Bumped by every audition and by `stop_audition`: a decode that finishes after a newer
-    /// request (the user moved on in the browser) is not played.
+    last: std::sync::Mutex<Option<(String, u16, u32, Samples)>>,
+    /// Bumped by every audition and by `stop_audition`: an audition whose header is read after a
+    /// newer request (the user moved on in the browser) is not played.
     generation: std::sync::atomic::AtomicU64,
+    /// The audition allowed to keep decoding: a newer one stops the decoder of the previous sample.
+    /// Stop does not, so a click in the waveform afterwards still finds the whole sound.
+    decoding: Arc<std::sync::atomic::AtomicU64>,
 }
 
-/// Decodes a sample of the card (WAV, AIFF, FLAC), plays it, and returns its waveform.
-#[tauri::command]
+/// Emitted while an audition decodes (payload: `AuditionWave`), about every 100 ms, then once done.
+pub const EVT_AUDITION_WAVE: &str = "audition-wave";
+const WAVE_EVERY: std::time::Duration = std::time::Duration::from_millis(100);
+
+#[derive(Clone, serde::Serialize)]
+pub struct AuditionWave {
+    pub token: u64,
+    pub peaks: Vec<[f32; 2]>,
+    pub done: bool,
+}
+
+/// Plays a sample of the card (WAV, AIFF, FLAC) at once and returns its header: the decoding goes on
+/// in a thread while it plays, and the waveform follows through `audition-wave` events.
 /// `looped`: forced on or off by the user, or `None` to follow the file's loop hint.
-pub async fn audition_sample(player: State<'_, Player>, state: State<'_, AuditionState>, card: PathBuf, rel: String, points: usize, looped: Option<bool>) -> Result<Waveform, String> {
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn audition_sample(
+    app: AppHandle,
+    player: State<'_, Player>,
+    state: State<'_, AuditionState>,
+    card: PathBuf,
+    rel: String,
+    points: usize,
+    looped: Option<bool>,
+) -> Result<Waveform, String> {
     let key = rel.clone();
     let mine = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
-    let (decoded, wave) = blocking(move || library::load(&card, &rel, points)).await??;
+    state.decoding.store(mine, Ordering::SeqCst);
+    let prepared = blocking(move || library::prepare(&card, &rel)).await??;
+    let looped = looped.unwrap_or_else(|| prepared.loop_hint.as_ref().is_some_and(|h| h.looped));
+    let (channels, rate) = (prepared.meta.channels, prepared.meta.sample_rate);
+    let Some(frames) = prepared.meta.frames.filter(|&f| f > 0) else {
+        // No length in the header: decoded whole first, as there is nothing to size a stream with.
+        let path = prepared.path.clone();
+        let d = blocking(move || decode::decode(&path)).await??;
+        if state.generation.load(Ordering::SeqCst) != mine {
+            return Err("superseded".into());
+        }
+        let frames = (d.samples.len() / d.channels.max(1) as usize) as u64;
+        let wave = Waveform { channels: d.channels, sample_rate: d.sample_rate, frames, peaks: decode::peaks(&d, points), loop_hint: prepared.loop_hint, token: mine, complete: true };
+        let samples = Samples::from(d.samples);
+        *state.last.lock().unwrap() = Some((key, d.channels, d.sample_rate, samples.clone()));
+        player.audition(d.channels, d.sample_rate, samples, looped);
+        return Ok(wave);
+    };
+    let buffer = Arc::new(blocking(move || StreamBuffer::new(frames as usize * channels as usize)).await?);
     if state.generation.load(Ordering::SeqCst) != mine {
         return Err("superseded".into());
     }
-    *state.last.lock().unwrap() = Some((key, decoded.channels, decoded.sample_rate, decoded.samples.clone()));
-    let looped = looped.unwrap_or_else(|| wave.loop_hint.as_ref().is_some_and(|h| h.looped));
-    player.audition(decoded.channels, decoded.sample_rate, decoded.samples, looped);
-    Ok(wave)
+    let decoding = state.decoding.clone();
+    let (feed, path) = (buffer.clone(), prepared.path.clone());
+    std::thread::Builder::new()
+        .name("audition-decode".into())
+        .spawn(move || {
+            let mut peaks = decode::Peaks::new(channels, frames, points);
+            let mut sent = std::time::Instant::now();
+            let _ = decode::stream(&path, |chunk| {
+                if decoding.load(Ordering::SeqCst) != mine {
+                    return false; // another sample is auditioned now
+                }
+                feed.push(chunk);
+                peaks.add(chunk);
+                if sent.elapsed() >= WAVE_EVERY {
+                    sent = std::time::Instant::now();
+                    let _ = app.emit(EVT_AUDITION_WAVE, AuditionWave { token: mine, peaks: peaks.columns.clone(), done: false });
+                }
+                true
+            });
+            feed.finish();
+            let _ = app.emit(EVT_AUDITION_WAVE, AuditionWave { token: mine, peaks: peaks.columns, done: true });
+        })
+        .map_err(|e| format!("cannot spawn the decoder: {e}"))?;
+    let samples = Samples::Stream(buffer);
+    *state.last.lock().unwrap() = Some((key, channels, rate, samples.clone()));
+    player.audition(channels, rate, samples, looped);
+    Ok(Waveform { channels, sample_rate: rate, frames, peaks: Vec::new(), loop_hint: prepared.loop_hint, token: mine, complete: false })
 }
 
 /// Plays the sample auditioned last from `secs` (clamped to its length): jumps inside it while it
