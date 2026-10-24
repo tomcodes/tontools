@@ -81,6 +81,12 @@ pub fn play_sample(player: State<'_, Player>, path: PathBuf) {
     player.play(&path);
 }
 
+/// Master volume of the whole app (linear gain 0..1).
+#[tauri::command]
+pub fn set_master_volume(player: State<'_, Player>, gain: f32) {
+    player.set_volume(gain);
+}
+
 /// Position in seconds inside the buffer being played, `None` when nothing plays.
 #[tauri::command]
 pub fn playback_position(player: State<'_, Player>) -> Option<f64> {

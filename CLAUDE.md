@@ -33,7 +33,9 @@ that fixes them (junk / `.asd` → Clean Up, not 48 kHz → Convert to 48 kHz) t
 `openTool`, `goHome`, shared with `App.vue`), and a tool that changed the card calls `health.markStale()` so the
 report asks to be run again.
 On the right of the top bar, `components/CardPicker.vue` shows the current SD card (see "The SD card" below), then
-the theme toggle; an "About" button opens `components/AboutDialog.vue` (version from the Tauri app API, author link,
+`components/VolumeControl.vue`, the master volume of the whole app (`src/volume.ts`: slider 0..100 and mute kept in
+localStorage, gain = (level / 100)², sent by `set_master_volume`; the `Player` applies it inside every source with
+~20 ms smoothing, so it acts at once on what plays, fades included), then the theme toggle; an "About" button opens `components/AboutDialog.vue` (version from the Tauri app API, author link,
 disclaimer). External links go through `tauri-plugin-opener` (`opener:default` capability).
 
 ## The SD card
@@ -177,7 +179,7 @@ none), drawn in the Lucide style.
 
 6b. **Samples** (`SamplesView`, `stores/samples.ts`, `library.rs`, `decode.rs`) — browse and audition every audio
    file of the card like Ableton Live's browser: one tree on the left, folders and files mixed in natural name order
-   (`Intl.Collator` numeric, case-insensitive: "Kick 2" before "Kick 10"), a highlighted row (`cursor`), the
+   (`Intl.Collator` numeric, case-insensitive: "Kick 2" before "Kick 10"), the two top folders too (Elektron, User), a highlighted row (`cursor`), the
    last-played sample's waveform and details on the right (and the highlighted folder's count and size). Files of `User/` and the factory library in `Elektron/` (`library::ROOTS`), WAV / AIFF / FLAC, junk skipped.
    `list_card_samples(card)` only walks the folders (the front builds the folder tree, in `shallowRef`s);
    `sample_metas(card, rels)` reads headers for the files shown, 200 at a time, once each; `used_samples(card)` runs

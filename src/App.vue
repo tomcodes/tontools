@@ -17,6 +17,7 @@ import ConvertView from "./views/ConvertView.vue";
 import SamplesView from "./views/SamplesView.vue";
 import AboutDialog from "./components/AboutDialog.vue";
 import CardPicker from "./components/CardPicker.vue";
+import VolumeControl from "./components/VolumeControl.vue";
 import { useCardStore } from "./stores/card";
 import { TOOLS } from "./tools";
 import { applyTheme, nextTheme, theme } from "./theme";
@@ -43,6 +44,7 @@ const THEME_LABEL = { system: "Theme: system", dark: "Theme: dark", light: "Them
         <span class="inline-flex items-center gap-1.5 text-fg"><component :is="current.icon" class="icon text-accent" />{{ current.title }}</span>
       </template>
       <CardPicker />
+      <VolumeControl />
       <button
         class="bg-transparent border-none px-2 py-1 text-fg-dim hover:bg-transparent hover:text-fg"
         :title="THEME_LABEL[theme] + ' · click to change'"

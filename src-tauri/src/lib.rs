@@ -40,6 +40,7 @@ pub fn run() {
             commands::start_slice,
             commands::play_sample,
             commands::stop_playback,
+            commands::set_master_volume,
             commands::playback_position,
             commands::load_elmulti,
             commands::save_elmulti,

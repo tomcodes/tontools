@@ -56,6 +56,7 @@ export const api = {
 
   playSample: (path: string) => invoke<void>("play_sample", { path }),
   stopPlayback: () => invoke<void>("stop_playback"),
+  setMasterVolume: (gain: number) => invoke<void>("set_master_volume", { gain }),
   playbackPosition: () => invoke<number | null>("playback_position"),
 
   detectSdCards: () => invoke<SdCard[]>("detect_sd_cards"),

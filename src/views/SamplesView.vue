@@ -48,7 +48,9 @@ watch(
 );
 
 function onKey(e: KeyboardEvent) {
-  const typing = (e.target as HTMLElement | null)?.tagName === "INPUT";
+  const target = e.target as HTMLInputElement | null;
+  if (target?.type === "range") return; // the volume slider keeps its keys
+  const typing = target?.tagName === "INPUT";
   const handled = () => e.preventDefault();
   switch (e.key) {
     case "ArrowDown":

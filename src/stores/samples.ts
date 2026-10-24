@@ -64,8 +64,7 @@ function buildTree(files: SampleFile[]): { roots: FolderNode[]; folders: Map<str
     }
   };
   roots.forEach(finish);
-  // User first, then the factory library.
-  roots.sort((a, b) => (a.name === "User" ? -1 : b.name === "User" ? 1 : byName(a.name, b.name)));
+  roots.sort((a, b) => byName(a.name, b.name));
   return { roots, folders };
 }
 

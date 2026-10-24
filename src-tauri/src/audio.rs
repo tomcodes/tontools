@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -32,6 +32,8 @@ enum Cmd {
 
 pub struct Player {
     tx: Mutex<Sender<Cmd>>,
+    /// Master volume of the whole app (linear gain 0..1, `f32` bits), read by every source as it plays.
+    master: Arc<AtomicU32>,
     /// Control of the sound currently playing, for `position()` without a round trip to the thread.
     current: Arc<Mutex<Option<Arc<Control>>>>,
 }
@@ -54,6 +56,8 @@ const STOP_FADE: Duration = Duration::from_millis(300);
 /// and the new position inside the same source, long enough to hide the splice, short enough not
 /// to be heard as a fade.
 const SEEK_FADE: Duration = Duration::from_millis(12);
+/// Share of the distance to the master volume covered per sample.
+const MASTER_SMOOTHING: f32 = 0.001;
 /// Volume update period during fades.
 const FADE_STEP: Duration = Duration::from_millis(10);
 
@@ -102,6 +106,10 @@ struct BufferSource {
     /// Crossfade in progress: old position, frames left, total frames.
     fade: Option<(u64, u64, u64)>,
     fade_frames: u64,
+    /// Master volume to follow (see [`Player::set_volume`]); `None` plays at full scale.
+    master: Option<Arc<AtomicU32>>,
+    /// Gain applied, moving smoothly towards the master volume so a slider move does not crackle.
+    gain: f32,
 }
 
 impl BufferSource {
@@ -113,7 +121,14 @@ impl BufferSource {
         let fade_in = (FADE.as_secs_f64() * rate as f64) as u64;
         // Started mid-way: fade in from silence (the "old position" is silence here).
         let fade = if offset > 0 { Some((u64::MAX, fade_in, fade_in)) } else { None };
-        (Self { samples: Arc::new(samples), channels, control: control.clone(), pos: offset, ch: 0, fade, fade_frames }, control)
+        (Self { samples: Arc::new(samples), channels, control: control.clone(), pos: offset, ch: 0, fade, fade_frames, master: None, gain: 1.0 }, control)
+    }
+
+    /// Follows the app's master volume, starting at its current value.
+    fn with_master(mut self, master: Arc<AtomicU32>) -> Self {
+        self.gain = f32::from_bits(master.load(Ordering::Relaxed));
+        self.master = Some(master);
+        self
     }
 
     fn sample_at(&self, frame: u64, ch: u16) -> f32 {
@@ -178,7 +193,11 @@ impl Iterator for BufferSource {
                 None => self.control.finished.store(true, Ordering::Relaxed),
             }
         }
-        Some(out)
+        if let Some(master) = &self.master {
+            // One-pole smoothing, about 20 ms at 48 kHz.
+            self.gain += (f32::from_bits(master.load(Ordering::Relaxed)) - self.gain) * MASTER_SMOOTHING;
+        }
+        Some(out * self.gain)
     }
 }
 
@@ -210,11 +229,12 @@ impl Playing {
 }
 
 /// Builds a sink on `handle` playing `samples` from `offset_secs`, forever when `looped`.
-fn start(handle: &OutputStreamHandle, channels: u16, rate: u32, samples: Vec<f32>, looped: bool, offset_secs: f64, volume: f32) -> Result<Playing, String> {
+#[allow(clippy::too_many_arguments)]
+fn start(handle: &OutputStreamHandle, master: &Arc<AtomicU32>, channels: u16, rate: u32, samples: Vec<f32>, looped: bool, offset_secs: f64, volume: f32) -> Result<Playing, String> {
     let sink = Sink::try_new(handle).map_err(|e| format!("cannot open audio sink: {e}"))?;
     sink.set_volume(volume);
     let (source, control) = BufferSource::new(samples, channels, rate, looped, offset_secs);
-    sink.append(source);
+    sink.append(source.with_master(master.clone()));
     Ok(Playing { sink, control })
 }
 
@@ -255,6 +275,8 @@ impl Player {
         let (tx, rx) = mpsc::channel::<Cmd>();
         let current_control: Arc<Mutex<Option<Arc<Control>>>> = Arc::new(Mutex::new(None));
         let shared = current_control.clone();
+        let master = Arc::new(AtomicU32::new(1.0f32.to_bits()));
+        let master_for_thread = master.clone();
         std::thread::Builder::new()
             .name("audio".into())
             .spawn(move || {
@@ -323,7 +345,7 @@ impl Player {
                     let handle = &stream.as_ref().unwrap().1;
                     let old = current.take().filter(|p| !p.done());
                     let volume = if old.is_some() && !quick { 0.0 } else { 1.0 };
-                    match start(handle, channels, rate, samples, looped, offset, volume) {
+                    match start(handle, &master_for_thread, channels, rate, samples, looped, offset, volume) {
                         Ok(p) => {
                             *shared.lock().unwrap() = Some(p.control.clone());
                             if old.is_some() {
@@ -340,7 +362,7 @@ impl Player {
                 }
             })
             .expect("spawn audio thread");
-        Self { tx: Mutex::new(tx), current: current_control }
+        Self { tx: Mutex::new(tx), master, current: current_control }
     }
 
     pub fn play(&self, path: &Path) {
@@ -372,6 +394,12 @@ impl Player {
     pub fn stop(&self) {
         let _ = self.tx.lock().unwrap().send(Cmd::Stop);
     }
+
+    /// Master volume of the whole app, a linear gain clamped to 0..1. Applies at once to what plays.
+    pub fn set_volume(&self, gain: f32) {
+        let g = if gain.is_finite() { gain.clamp(0.0, 1.0) } else { 1.0 };
+        self.master.store(g.to_bits(), Ordering::Relaxed);
+    }
 }
 
 fn load(path: &Path) -> Result<(u16, u32, Vec<f32>), String> {
@@ -387,6 +415,19 @@ mod tests {
     fn ramp(frames: usize) -> Vec<f32> {
         // Stereo, left = frame index, right = negative frame index, easy to read back.
         (0..frames).flat_map(|f| [f as f32, -(f as f32)]).collect()
+    }
+
+    #[test]
+    fn follows_the_master_volume_smoothly() {
+        let master = Arc::new(AtomicU32::new(0.5f32.to_bits()));
+        let (src, _) = BufferSource::new(vec![1.0; 48_000], 1, 48_000, false, 0.0);
+        let mut src = src.with_master(master.clone());
+        assert!((src.next().unwrap() - 0.5).abs() < 1e-3, "starts at the current volume");
+        master.store(0.0f32.to_bits(), Ordering::Relaxed);
+        let next = src.next().unwrap();
+        assert!(next > 0.49, "no jump: {next}");
+        let later: Vec<f32> = src.by_ref().take(10_000).collect();
+        assert!(*later.last().unwrap() < 0.001, "reaches silence within ~20 ms × 10: {}", later.last().unwrap());
     }
 
     #[test]
