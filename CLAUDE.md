@@ -176,6 +176,11 @@ none), drawn in the Lucide style.
   `backup::card_root(path)`, which also accepts the card's `User` folder and resolves it to the root (paths saved by
   older versions, e.g. `backup.json`, keep working). `SdCard { root, label }`; the front gets the normalized root
   back from `validate_card`.
+- **Read-only volumes**: `backup::is_read_only(path)` reads the mount table through `sysinfo` (`ST_RDONLY` on
+  Linux/macOS, `FILE_READ_ONLY_VOLUME` on Windows: a locked SD card, NTFS mounted read-only…). Every write to the card
+  or a backup folder calls `require_writable` first (`delete_junk`, `duplicate_project`, `rename_project`, backup
+  `run` on its destination), and the front shows it up front (`card.readOnly`, `project.readOnly`, `is_read_only`
+  command) with the write buttons disabled.
 
 - Note names: 60 = C4, sharps written `#` (`C#4`), used as-is in file names.
 - Velocity layer threshold: 0.0 for the first layer, else `(prev_vel + cur_vel) / 2 / 127`

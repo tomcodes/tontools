@@ -17,6 +17,8 @@ export const useProjectStore = defineStore("project", () => {
   const error = ref<string | null>(null);
   /** Which multi-sample is expanded in the mappings list. */
   const openMapping = ref<number | null>(null);
+  /** The open project sits on a read-only volume: rename and duplicate are refused. */
+  const readOnly = ref(false);
 
   const missing = computed(() => info.value?.samples.filter((s) => s.exists === false) ?? []);
   const unusedByMappings = computed(() => info.value?.samples.filter((s) => s.slot_uses === 0) ?? []);
@@ -60,6 +62,7 @@ export const useProjectStore = defineStore("project", () => {
     loading.value = true;
     try {
       info.value = await api.inspectProject(dir);
+      readOnly.value = await api.isReadOnly(dir).catch(() => false);
     } catch (e) {
       error.value = String(e);
     } finally {
@@ -93,5 +96,5 @@ export const useProjectStore = defineStore("project", () => {
     }
   }
 
-  return { card, projects, activeName, selected, info, loading, error, openMapping, missing, unusedByMappings, isActive, selectedIsActive, detect, open, duplicate, rename };
+  return { card, projects, activeName, selected, info, loading, error, openMapping, readOnly, missing, unusedByMappings, isActive, selectedIsActive, detect, open, duplicate, rename };
 });

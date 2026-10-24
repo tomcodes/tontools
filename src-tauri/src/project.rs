@@ -205,6 +205,7 @@ pub fn is_active(dir: &Path) -> bool {
 /// Renames a project folder. Refused for the active project (see [`is_active`]).
 pub fn rename(dir: &Path, new_name: &str) -> Result<PathBuf, String> {
     let target = target_for(dir, new_name)?;
+    crate::backup::require_writable(dir)?;
     if is_active(dir) {
         return Err("this project is currently loaded on the Tonverk; load another project on the device before renaming it".into());
     }
@@ -218,6 +219,7 @@ pub fn rename(dir: &Path, new_name: &str) -> Result<PathBuf, String> {
 /// leaves a half project under the final name. Source modification times are kept.
 pub fn duplicate(dir: &Path, new_name: &str) -> Result<PathBuf, String> {
     let target = target_for(dir, new_name)?;
+    crate::backup::require_writable(dir)?;
     let name = new_name.trim();
     let parent = dir.parent().ok_or("project folder has no parent")?;
     let tmp = parent.join(format!("{name}.tontools-part"));

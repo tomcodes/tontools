@@ -173,6 +173,12 @@ pub fn validate_card(path: PathBuf) -> Result<PathBuf, String> {
     backup::card_root(&path)
 }
 
+/// Whether `path` is on a read-only volume (locked SD card, disk mounted read-only).
+#[tauri::command]
+pub fn is_read_only(path: PathBuf) -> bool {
+    backup::is_read_only(&path)
+}
+
 #[tauri::command]
 pub fn scan_backup(source: PathBuf, dest: PathBuf) -> Result<BackupScan, String> {
     backup::scan(&source, &dest)

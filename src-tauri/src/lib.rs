@@ -47,6 +47,7 @@ pub fn run() {
             commands::load_last_params,
             commands::detect_sd_cards,
             commands::validate_card,
+            commands::is_read_only,
             commands::scan_backup,
             commands::start_backup,
             commands::cancel_backup,

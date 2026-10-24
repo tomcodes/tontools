@@ -17,6 +17,8 @@ export const useCardStore = defineStore("card", () => {
   const cards = ref<SdCard[]>([]);
   const root = ref<string | null>(null);
   const error = ref<string | null>(null);
+  /** The card is mounted read-only (lock switch, or a disk mounted read-only): tools that write warn up front. */
+  const readOnly = ref(false);
   let started: Promise<void> | null = null;
 
   const label = computed(() => {
@@ -29,6 +31,7 @@ export const useCardStore = defineStore("card", () => {
     started ??= (async () => {
       root.value = await api.loadCard().catch(() => null);
       await detect(true);
+      await refreshReadOnly();
     })();
     return started;
   }
@@ -42,6 +45,11 @@ export const useCardStore = defineStore("card", () => {
       error.value = String(e);
     }
     if (pickSingle && !root.value && cards.value.length === 1) await set(cards.value[0].root);
+    else await refreshReadOnly();
+  }
+
+  async function refreshReadOnly() {
+    readOnly.value = root.value ? await api.isReadOnly(root.value).catch(() => false) : false;
   }
 
   /** A card root or its User folder (resolved to the root); anything else is refused. */
@@ -54,12 +62,14 @@ export const useCardStore = defineStore("card", () => {
       return;
     }
     api.saveCard(root.value).catch(() => {});
+    await refreshReadOnly();
   }
 
   function clear() {
     root.value = null;
+    readOnly.value = false;
     api.saveCard(null).catch(() => {});
   }
 
-  return { cards, root, error, label, init, detect, set, clear };
+  return { cards, root, error, readOnly, label, init, detect, refreshReadOnly, set, clear };
 });

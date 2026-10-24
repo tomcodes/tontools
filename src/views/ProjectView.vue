@@ -119,10 +119,11 @@ function toggle(id: number) {
           </div>
           <template v-else>
             <div class="text-fg-dim">Renames the project folder. Do this with the card out of the Tonverk.</div>
+            <div class="msg msg-warn" v-if="store.readOnly">The card is mounted read-only. Unlock the SD card (the switch on its side) or remount the disk read-write, then open the project again.</div>
             <input v-model="newName" placeholder="New project name" @keydown.enter="rename" :disabled="renaming" />
             <div class="msg msg-warn" v-if="newNameProblem">{{ newNameProblem }}</div>
             <div class="flex gap-2.5 items-center mt-2.5">
-              <button class="primary" :disabled="!newName.trim() || !!newNameProblem || renaming" @click="rename">
+              <button class="primary" :disabled="store.readOnly || !newName.trim() || !!newNameProblem || renaming" @click="rename">
                 <Pencil class="icon" />
                 {{ renaming ? "Renaming…" : "Rename project" }}
               </button>
@@ -136,10 +137,11 @@ function toggle(id: number) {
             Copies the whole project folder next to the original. Samples are not copied: both projects share them.
             Do this with the card out of the Tonverk, and check it shows up in the project list on the machine.
           </div>
+          <div class="msg msg-warn" v-if="store.readOnly">The card is mounted read-only. Unlock the SD card (the switch on its side) or remount the disk read-write, then open the project again.</div>
           <input v-model="copyName" placeholder="New project name" @keydown.enter="duplicate" :disabled="copying" />
           <div class="msg msg-warn" v-if="copyNameProblem">{{ copyNameProblem }}</div>
           <div class="flex gap-2.5 items-center mt-2.5">
-            <button class="primary" :disabled="!copyName.trim() || !!copyNameProblem || copying" @click="duplicate">
+            <button class="primary" :disabled="store.readOnly || !copyName.trim() || !!copyNameProblem || copying" @click="duplicate">
               <Copy class="icon" />
               {{ copying ? "Copying…" : "Duplicate project" }}
             </button>

@@ -64,10 +64,11 @@ const SEVERITY_CLASS: Record<string, string> = { error: "text-bad", warning: "te
         <div class="panel flex flex-col gap-2.5" v-if="store.report && store.junkPaths.length">
           <h3>Clean up</h3>
           <div class="text-fg-dim">{{ store.junkPaths.length }} junk and .asd file(s), {{ formatBytes(store.junkBytes) }}. Do this with the card out of the Tonverk.</div>
+          <div class="msg msg-warn" v-if="card.readOnly">The card is mounted read-only, nothing can be deleted. Unlock the SD card (the switch on its side) or remount the disk read-write, then check again.</div>
           <div class="flex gap-2.5 items-center mt-2.5">
-            <button @click="deleteJunk"><Trash2 class="icon" />Delete junk files…</button>
+            <button :disabled="card.readOnly" @click="deleteJunk"><Trash2 class="icon" />Delete junk files…</button>
           </div>
-          <div class="msg msg-ok" v-if="store.deleteResult">{{ store.deleteResult }}</div>
+          <div class="msg" :class="store.deleteResult.failed ? 'msg-err' : 'msg-ok'" v-if="store.deleteResult">{{ store.deleteResult.text }}</div>
         </div>
       </div>
 

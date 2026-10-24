@@ -324,6 +324,7 @@ pub fn check_with_progress(card: &Path, mut on_progress: impl FnMut(&HealthProgr
 /// number of files removed; failures are collected as messages.
 pub fn delete_junk(card: &Path, paths: &[String]) -> Result<(u32, Vec<String>), String> {
     let root = &backup::card_root(card)?;
+    backup::require_writable(root)?;
     let user_key = "user";
     let mut removed = 0;
     let mut failures = Vec::new();

@@ -42,7 +42,8 @@ export const useHealthStore = defineStore("health", () => {
   const checking = ref(false);
   const error = ref<string | null>(null);
   const openKind = ref<IssueKind | null>(null);
-  const deleteResult = ref<string | null>(null);
+  /** Outcome of the last junk deletion, shown after the re-check. */
+  const deleteResult = ref<{ text: string; failed: boolean } | null>(null);
   const progress = ref<HealthProgress | null>(null);
   let listening = false;
   /** Resolves the pending check(), so deleteJunk can await the re-check. */
@@ -93,6 +94,7 @@ export const useHealthStore = defineStore("health", () => {
   async function check() {
     if (!card.value || checking.value) return;
     await ensureListeners();
+    void cardStore.refreshReadOnly();
     checking.value = true;
     error.value = null;
     deleteResult.value = null;
@@ -117,8 +119,11 @@ export const useHealthStore = defineStore("health", () => {
     if (!card.value || !junkPaths.value.length) return;
     try {
       const [removed, failures] = await api.deleteJunk(card.value, junkPaths.value);
-      deleteResult.value = `${removed} file(s) deleted${failures.length ? `, ${failures.length} skipped: ${failures[0]}` : ""}.`;
-      await check();
+      await check(); // clears the previous outcome, so it is set afterwards
+      deleteResult.value = {
+        text: `${removed} file(s) deleted${failures.length ? `, ${failures.length} could not be: ${failures[0]}` : ""}.`,
+        failed: failures.length > 0,
+      };
     } catch (e) {
       error.value = String(e);
     }

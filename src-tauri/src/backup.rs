@@ -51,6 +51,32 @@ pub fn card_root(path: &Path) -> Result<PathBuf, String> {
     }
 }
 
+/// Whether `path` sits on a volume mounted read-only: an SD card with its lock switch on, or a disk the
+/// OS mounted read-only (e.g. NTFS on Linux after an unclean Windows shutdown). Read from the mount
+/// table (`ST_RDONLY` on Linux and macOS, `FILE_READ_ONLY_VOLUME` on Windows); false when no mounted
+/// volume holds `path`.
+pub fn is_read_only(path: &Path) -> bool {
+    let disks = sysinfo::Disks::new_with_refreshed_list();
+    disks
+        .iter()
+        .filter(|d| path.starts_with(d.mount_point()))
+        .max_by_key(|d| d.mount_point().as_os_str().len())
+        .map(|d| d.is_read_only())
+        .unwrap_or(false)
+}
+
+/// Refuses up front a write to a read-only volume, with a message that says how to fix it.
+pub fn require_writable(path: &Path) -> Result<(), String> {
+    if is_read_only(path) {
+        Err(format!(
+            "{} is on a read-only volume, nothing can be written there. Unlock the SD card (the switch on its side) or remount the disk read-write, then try again.",
+            path.display()
+        ))
+    } else {
+        Ok(())
+    }
+}
+
 /// Scans the mounted volumes for Tonverk SD cards.
 pub fn detect_sd_cards() -> Vec<SdCard> {
     let disks = sysinfo::Disks::new_with_refreshed_list();
@@ -242,6 +268,7 @@ pub fn run(
     mut on_progress: impl FnMut(&BackupProgress),
 ) -> Result<BackupSummary, String> {
     let source = &card_root(card)?.join("User");
+    require_writable(dest)?;
     if dest.starts_with(source) || source.starts_with(dest) {
         return Err("the backup folder must not be inside the source folder, nor the other way around".into());
     }
@@ -396,6 +423,13 @@ mod tests {
     fn write(path: &Path, content: &str) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, content).unwrap();
+    }
+
+    #[test]
+    fn a_temp_folder_is_writable() {
+        let d = tmp("writable");
+        assert!(!is_read_only(&d));
+        assert!(require_writable(&d).is_ok());
     }
 
     #[test]
