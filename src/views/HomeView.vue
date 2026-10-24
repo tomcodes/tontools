@@ -28,6 +28,7 @@ function open(tool: Tool) {
         <SdCardIcon class="icon" :class="card.root ? 'text-accent' : 'text-warn'" />
         <template v-if="card.root">
           <span class="text-fg">{{ card.label }}</span><span class="tabular-nums truncate" :title="card.root">{{ card.root }}</span>
+          <span v-if="card.readOnly" class="text-warn shrink-0">· write-protected</span>
         </template>
         <template v-else>No SD card selected: the card tools need one. Pick it in the top bar.</template>
       </div>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ChevronDown, FolderOpen, RefreshCw, X } from "lucide-vue-next";
+import { ChevronDown, FolderOpen, Lock, RefreshCw, X } from "lucide-vue-next";
 import { ref } from "vue";
 import { open as pickDir } from "@tauri-apps/plugin-dialog";
 import { useCardStore } from "../stores/card";
@@ -29,10 +29,12 @@ async function locate() {
     <button
       class="bg-transparent border-none px-2 py-1 hover:bg-transparent hover:text-fg"
       :class="card.root ? 'text-fg' : 'text-warn'"
-      :title="card.root ?? 'No SD card selected'"
+      :title="card.root ? card.root + (card.readOnly ? ' · write-protected: nothing can be written to it' : '') : 'No SD card selected'"
       @click="toggle"
     >
-      <SdCardIcon class="icon" />{{ card.label ?? "No SD card" }}<ChevronDown class="icon text-fg-dim" />
+      <SdCardIcon class="icon" />{{ card.label ?? "No SD card" }}
+      <span v-if="card.readOnly" class="inline-flex items-center gap-1 text-[11px] text-warn border border-warn rounded-full px-2 py-px"><Lock class="w-3 h-3" />Write-protected</span>
+      <ChevronDown class="icon text-fg-dim" />
     </button>
     <template v-if="menu">
       <div class="fixed inset-0 z-40" @click="menu = false"></div>
