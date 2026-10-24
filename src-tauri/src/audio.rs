@@ -1,11 +1,16 @@
 //! Sample playback (crate `rodio`). The output stream lives on a dedicated thread because it
 //! is not `Send`; commands arrive through a channel.
 //!
-//! The output stream is opened for the first sound and closed once nothing plays any more: holding
-//! an idle ALSA stream open for the whole session makes cpal spam `alsa::poll() returned POLLERR`
-//! whenever the device is suspended or taken over (PipeWire, sleep, headphones unplugged). While
-//! something plays the stream stays open, so replacing a sound is a crossfade on the same stream
-//! rather than a close/reopen gap.
+//! The output stream is opened for the first sound and closed `STREAM_LINGER` after nothing plays
+//! any more: holding an idle ALSA stream open for the whole session makes cpal spam
+//! `alsa::poll() returned POLLERR` whenever the device is suspended or taken over (PipeWire, sleep,
+//! headphones unplugged), and closing it at once makes the next sound lose its first milliseconds
+//! while the device starts again. While something plays the stream stays open, so replacing a
+//! sound is a crossfade on the same stream rather than a close/reopen gap.
+//!
+//! Short fades (auditioning one sample after another, Stop) run inside the source, sample by
+//! sample (`Control::release`, `BufferSource::with_fade_in`): a volume ramp on the sink moves in
+//! `FADE_STEP` stairs, and on a 25 ms fade each stair is heard as a click.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
@@ -38,6 +43,8 @@ pub struct Player {
     current: Arc<Mutex<Option<Arc<Control>>>>,
 }
 
+/// How long the output stream stays open once nothing plays (see `Player::spawn`).
+const STREAM_LINGER: Duration = Duration::from_secs(8);
 /// How often the thread checks whether the current sample has finished, to close the stream.
 const IDLE_POLL: Duration = Duration::from_millis(200);
 /// Fade-in of a buffer started mid-way, against clicks.
@@ -50,6 +57,9 @@ const SWITCH_OUT: Duration = Duration::from_millis(900);
 /// volume so its attack is heard as it is, the old one is cut short behind a fade just long
 /// enough not to click.
 const AUDITION_OUT: Duration = Duration::from_millis(25);
+/// Fade-in of an auditioned sample: too short to soften an attack, enough to avoid a click when a
+/// file does not start at zero.
+const AUDITION_IN: Duration = Duration::from_millis(1);
 /// Fade-out applied by Stop: long enough to be heard as a fade, not a cut.
 const STOP_FADE: Duration = Duration::from_millis(300);
 /// Moving the playhead inside the sound being played: a sample-accurate crossfade between the old
@@ -70,6 +80,8 @@ struct Control {
     pos: AtomicU64,
     /// Frame to jump to, taken by the source on its next frame.
     seek_to: Mutex<Option<u64>>,
+    /// Fade-out asked for, in frames (0 = none): the source ramps itself down to silence and ends.
+    release: AtomicU64,
     finished: AtomicBool,
 }
 
@@ -80,6 +92,11 @@ impl Control {
         } else {
             Some(self.pos.load(Ordering::Relaxed) as f64 / self.rate as f64)
         }
+    }
+
+    /// Fades the sound out over `secs` inside its source, sample by sample, then ends it.
+    fn release(&self, secs: f64) {
+        self.release.store(((secs * self.rate as f64) as u64).max(1), Ordering::Relaxed);
     }
 
     fn seek(&self, secs: f64) {
@@ -110,18 +127,29 @@ struct BufferSource {
     master: Option<Arc<AtomicU32>>,
     /// Gain applied, moving smoothly towards the master volume so a slider move does not crackle.
     gain: f32,
+    /// Fade-in from the first frame (frames left, total), see [`BufferSource::with_fade_in`].
+    rise: Option<(u64, u64)>,
+    /// Fade-out in progress after [`Control::release`] (frames left, total).
+    fall: Option<(u64, u64)>,
 }
 
 impl BufferSource {
     fn new(samples: Vec<f32>, channels: u16, rate: u32, looped: bool, offset_secs: f64) -> (Self, Arc<Control>) {
         let frames = (samples.len() / channels.max(1) as usize) as u64;
         let offset = if frames > 0 { ((offset_secs.max(0.0) * rate as f64) as u64) % frames } else { 0 };
-        let control = Arc::new(Control { rate, frames, looped, pos: AtomicU64::new(offset), seek_to: Mutex::new(None), finished: AtomicBool::new(frames == 0) });
+        let control = Arc::new(Control { rate, frames, looped, pos: AtomicU64::new(offset), seek_to: Mutex::new(None), release: AtomicU64::new(0), finished: AtomicBool::new(frames == 0) });
         let fade_frames = (SEEK_FADE.as_secs_f64() * rate as f64) as u64;
         let fade_in = (FADE.as_secs_f64() * rate as f64) as u64;
         // Started mid-way: fade in from silence (the "old position" is silence here).
         let fade = if offset > 0 { Some((u64::MAX, fade_in, fade_in)) } else { None };
-        (Self { samples: Arc::new(samples), channels, control: control.clone(), pos: offset, ch: 0, fade, fade_frames, master: None, gain: 1.0 }, control)
+        (Self { samples: Arc::new(samples), channels, control: control.clone(), pos: offset, ch: 0, fade, fade_frames, master: None, gain: 1.0, rise: None, fall: None }, control)
+    }
+
+    /// Starts from silence over `secs`: against the click of a file whose first sample is not zero.
+    fn with_fade_in(mut self, secs: f64) -> Self {
+        let n = ((secs * self.control.rate as f64) as u64).max(1);
+        self.rise = Some((n, n));
+        self
     }
 
     /// Follows the app's master volume, starting at its current value.
@@ -162,6 +190,12 @@ impl Iterator for BufferSource {
             return None;
         }
         if self.ch == 0 {
+            if self.fall.is_none() {
+                let n = self.control.release.load(Ordering::Relaxed);
+                if n > 0 {
+                    self.fall = Some((n, n));
+                }
+            }
             if let Some(target) = self.control.seek_to.lock().unwrap().take() {
                 if target != self.pos {
                     // A seek during a seek: fade from the position being faded in, it is the loudest.
@@ -179,9 +213,18 @@ impl Iterator for BufferSource {
             }
             _ => new,
         };
+        let edges = self.rise.map_or(1.0, |(left, total)| 1.0 - left as f32 / total as f32) * self.fall.map_or(1.0, |(left, total)| left as f32 / total as f32);
+        let out = out * edges;
         self.ch += 1;
         if self.ch >= self.channels {
             self.ch = 0;
+            self.rise = self.rise.and_then(|(left, total)| (left > 1).then(|| (left - 1, total)));
+            if let Some((left, total)) = self.fall {
+                if left <= 1 {
+                    self.control.finished.store(true, Ordering::Relaxed);
+                }
+                self.fall = Some((left.saturating_sub(1), total));
+            }
             if let Some((old, left, total)) = self.fade {
                 self.fade = if left <= 1 { None } else { Some((self.advance(old).unwrap_or(u64::MAX), left - 1, total)) };
             }
@@ -230,12 +273,23 @@ impl Playing {
 
 /// Builds a sink on `handle` playing `samples` from `offset_secs`, forever when `looped`.
 #[allow(clippy::too_many_arguments)]
-fn start(handle: &OutputStreamHandle, master: &Arc<AtomicU32>, channels: u16, rate: u32, samples: Vec<f32>, looped: bool, offset_secs: f64, volume: f32) -> Result<Playing, String> {
+fn start(handle: &OutputStreamHandle, master: &Arc<AtomicU32>, channels: u16, rate: u32, samples: Vec<f32>, looped: bool, offset_secs: f64, volume: f32, quick: bool) -> Result<Playing, String> {
     let sink = Sink::try_new(handle).map_err(|e| format!("cannot open audio sink: {e}"))?;
     sink.set_volume(volume);
     let (source, control) = BufferSource::new(samples, channels, rate, looped, offset_secs);
+    let source = if quick && offset_secs <= 0.0 { source.with_fade_in(AUDITION_IN.as_secs_f64()) } else { source };
     sink.append(source.with_master(master.clone()));
     Ok(Playing { sink, control })
+}
+
+/// Fades `old` out inside its own source, sample by sample (a volume ramp on the sink moves in
+/// `FADE_STEP` stairs, each heard as a click on a short fade), and lets its sink finish alone:
+/// the audio thread does not wait.
+fn release(old: Option<Playing>, length: Duration) {
+    if let Some(p) = old {
+        p.control.release(length.as_secs_f64());
+        p.sink.detach();
+    }
 }
 
 /// 0 → 1 over `length` (1 at once for a zero length).
@@ -282,26 +336,37 @@ impl Player {
             .spawn(move || {
                 // The stream is opened for the first sound and closed once nothing plays: an idle
                 // ALSA stream held open for the session makes cpal spam POLLERR errors.
+                // It lingers a few seconds after the last sound, though: reopening the device loses
+                // the first milliseconds of the next sound (heard as a missing attack when browsing).
                 let mut stream: Option<(OutputStream, OutputStreamHandle)> = None;
                 let mut current: Option<Playing> = None;
+                // Since when nothing plays, while the stream is still open.
+                let mut idle_since: Option<Instant> = None;
                 loop {
-                    let cmd = match &current {
-                        None => match rx.recv() {
+                    let cmd = if stream.is_none() {
+                        match rx.recv() {
                             Ok(c) => Some(c),
                             Err(_) => return,
-                        },
-                        Some(p) => match rx.recv_timeout(IDLE_POLL) {
+                        }
+                    } else {
+                        match rx.recv_timeout(IDLE_POLL) {
                             Ok(c) => Some(c),
                             Err(RecvTimeoutError::Timeout) => {
-                                if p.done() {
+                                if current.as_ref().is_some_and(|p| p.done()) {
                                     current = None;
-                                    stream = None;
                                     *shared.lock().unwrap() = None;
+                                }
+                                if current.is_none() {
+                                    let since = *idle_since.get_or_insert_with(Instant::now);
+                                    if since.elapsed() >= STREAM_LINGER {
+                                        stream = None;
+                                        idle_since = None;
+                                    }
                                 }
                                 None
                             }
                             Err(RecvTimeoutError::Disconnected) => return,
-                        },
+                        }
                     };
                     let Some(mut cmd) = cmd else { continue };
                     // A burst of commands (scrubbing the playhead) collapses to the last one.
@@ -312,7 +377,7 @@ impl Player {
                     let (channels, rate, samples, looped, offset, quick) = match cmd {
                         Cmd::Stop => {
                             *shared.lock().unwrap() = None;
-                            crossfade(current.take().filter(|p| !p.done()), None, Duration::ZERO, STOP_FADE);
+                            release(current.take().filter(|p| !p.done()), STOP_FADE);
                             continue;
                         }
                         Cmd::Play(path) => match load(&path) {
@@ -345,17 +410,18 @@ impl Player {
                     let handle = &stream.as_ref().unwrap().1;
                     let old = current.take().filter(|p| !p.done());
                     let volume = if old.is_some() && !quick { 0.0 } else { 1.0 };
-                    match start(handle, &master_for_thread, channels, rate, samples, looped, offset, volume) {
+                    match start(handle, &master_for_thread, channels, rate, samples, looped, offset, volume, quick) {
                         Ok(p) => {
                             *shared.lock().unwrap() = Some(p.control.clone());
                             if old.is_some() {
                                 if quick {
-                                    crossfade(old, Some(&p), Duration::ZERO, AUDITION_OUT);
+                                    release(old, AUDITION_OUT);
                                 } else {
                                     crossfade(old, Some(&p), SWITCH_IN, SWITCH_OUT);
                                 }
                             }
                             current = Some(p);
+                            idle_since = None;
                         }
                         Err(e) => eprintln!("tontools: {e}"),
                     }
@@ -428,6 +494,19 @@ mod tests {
         assert!(next > 0.49, "no jump: {next}");
         let later: Vec<f32> = src.by_ref().take(10_000).collect();
         assert!(*later.last().unwrap() < 0.001, "reaches silence within ~20 ms × 10: {}", later.last().unwrap());
+    }
+
+    #[test]
+    fn releases_and_fades_in_sample_by_sample() {
+        let (src, control) = BufferSource::new(vec![1.0; 2_000], 1, 1_000, false, 0.0);
+        let mut src = src.with_fade_in(0.004); // 4 frames
+        let head: Vec<f32> = src.by_ref().take(5).collect();
+        assert_eq!(head, [0.0, 0.25, 0.5, 0.75, 1.0], "a ramp from silence, one step per frame");
+        control.release(0.010); // 10 frames
+        let tail: Vec<f32> = src.by_ref().collect();
+        assert_eq!(tail.len(), 10, "ends once the fade-out is over");
+        assert!(tail.windows(2).all(|w| w[1] < w[0] && w[0] - w[1] < 0.11), "no step bigger than a frame's share: {tail:?}");
+        assert!(control.finished.load(Ordering::Relaxed));
     }
 
     #[test]
