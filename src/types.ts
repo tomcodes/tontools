@@ -194,6 +194,14 @@ export interface LargestFile {
   category: FileCategory;
 }
 
+/** Listing of the Samples tool (`samples-progress`): "Finding files" (total 0, unknown yet), then
+ * "Reading sizes". */
+export interface ListProgress {
+  phase: string;
+  done: number;
+  total: number;
+}
+
 export interface StorageProgress {
   /** "Counting entries" (total 0, unknown yet) then "Measuring files". */
   phase: string;

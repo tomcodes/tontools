@@ -1,7 +1,7 @@
 import { defineStore } from "pinia";
 import { computed, reactive, ref, shallowRef, triggerRef, watch } from "vue";
 import { api } from "../api";
-import type { AuditionWave, LoopHint, SampleFile, SampleMeta, Waveform } from "../types";
+import type { AuditionWave, ListProgress, LoopHint, SampleFile, SampleMeta, Waveform } from "../types";
 import { useCardStore } from "./card";
 
 /** A folder of the tree: its sub-folders and files mixed in name order, and the number of files below it. */
@@ -92,6 +92,13 @@ export const useSamplesStore = defineStore("samples", () => {
   const folders = shallowRef(new Map<string, FolderNode>());
   const listedFor = ref<string | null>(null);
   const listing = ref(false);
+  /** Where the listing stands: the backend's two phases, then "Building the tree" here. */
+  const listProgress = ref<ListProgress | null>(null);
+  /** 0..100 while the total is known; null before. */
+  const listPercent = computed<number | null>(() => {
+    const p = listProgress.value;
+    return p && p.total ? Math.min(100, Math.round((p.done / p.total) * 100)) : null;
+  });
   const error = ref<string | null>(null);
   /** Lower-case paths used by a project, a .elmulti or a preset; null until read. */
   const used = shallowRef<Set<string> | null>(null);
@@ -166,6 +173,9 @@ export const useSamplesStore = defineStore("samples", () => {
     if (listening) return;
     listening = true;
     await api.onAuditionWave(applyWave);
+    await api.onSamplesProgress((p) => {
+      if (listing.value) listProgress.value = p;
+    });
   }
 
   async function detect() {
@@ -200,9 +210,14 @@ export const useSamplesStore = defineStore("samples", () => {
     const dir = root.value;
     if (!dir) return;
     listing.value = true;
+    listProgress.value = null;
     error.value = null;
     try {
       const found = await api.listSamples(dir);
+      if (root.value !== dir) return;
+      // Sorting tens of thousands of entries takes a moment: the phase is painted before it starts.
+      listProgress.value = { phase: "Building the tree", done: 0, total: 0 };
+      await new Promise((r) => requestAnimationFrame(() => setTimeout(r)));
       if (root.value !== dir) return;
       const t = buildTree(found);
       files.value = found;
@@ -225,6 +240,7 @@ export const useSamplesStore = defineStore("samples", () => {
       error.value = String(e);
     } finally {
       listing.value = false;
+      listProgress.value = null;
     }
   }
 
@@ -407,7 +423,7 @@ export const useSamplesStore = defineStore("samples", () => {
   }
 
   return {
-    card, root, followsCard, onCard, setRoot, files, byRel, top, folders, listedFor, listing, error, used, metas, expanded, query, cursor, selected, wave, loadingWave,
+    card, root, followsCard, onCard, setRoot, files, byRel, top, folders, listedFor, listing, listProgress, listPercent, error, used, metas, expanded, query, cursor, selected, wave, loadingWave,
     auditionError, playing, loopOverride, loopHint, looped, toggleLoop, autoLoop, position, searching, rows, cursorRow, cursorFolder,
     detect, list, isUsed, pick, toggle, move, right, left, activate, play, seek, stop,
   };

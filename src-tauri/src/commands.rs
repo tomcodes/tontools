@@ -461,9 +461,17 @@ use crate::library::{self, SampleFile, SampleMeta, Waveform};
 /// Every audio file of the card (User and the factory library) or of any other folder, for the
 /// Samples tool.
 #[tauri::command]
-pub async fn list_samples(root: PathBuf) -> Result<Vec<SampleFile>, String> {
-    blocking(move || library::list(&root)).await?
+pub async fn list_samples(app: AppHandle, root: PathBuf) -> Result<Vec<SampleFile>, String> {
+    blocking(move || {
+        library::list_with_progress(&root, |p| {
+            let _ = app.emit(EVT_SAMPLES_PROGRESS, p);
+        })
+    })
+    .await?
 }
+
+/// Emitted while `list_samples` walks the folder (payload: `library::ListProgress`).
+pub const EVT_SAMPLES_PROGRESS: &str = "samples-progress";
 
 /// Headers (rate, channels, bit depth, length) of the files shown, read on demand.
 #[tauri::command]

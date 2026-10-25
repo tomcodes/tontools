@@ -189,7 +189,18 @@ onUnmounted(() => {
             <Search class="icon absolute left-2.5 top-1/2 -translate-y-1/2 text-fg-dim" />
             <input v-model="store.query" class="w-full pl-8" :placeholder="store.onCard ? 'Search the card by name or folder' : 'Search by name or folder'" />
           </div>
-          <div class="text-fg-dim" v-if="store.listing">{{ store.onCard ? "Listing the card…" : "Listing the folder…" }}</div>
+          <div class="flex flex-col gap-1.5" v-if="store.listing">
+            <div class="progress">
+              <div class="bar" :class="{ 'animate-pulse': store.listPercent === null }" :style="{ width: (store.listPercent ?? 100) + '%' }"></div>
+            </div>
+            <div class="text-fg-dim tabular-nums flex items-center gap-1.5">
+              <LoaderCircle v-if="store.listPercent === null" class="icon animate-spin" />
+              <template v-if="store.listProgress">
+                {{ store.listProgress.phase }}<template v-if="store.listProgress.total">: {{ store.listProgress.done }} / {{ store.listProgress.total }} · {{ store.listPercent }}%</template><template v-else-if="store.listProgress.done">: {{ store.listProgress.done }} found</template>
+              </template>
+              <template v-else>{{ store.onCard ? "Listing the card…" : "Listing the folder…" }}</template>
+            </div>
+          </div>
           <div ref="listEl" class="list-box h-[68vh] flex flex-col select-none" v-else-if="store.rows.length">
             <div
               v-for="r in store.rows"

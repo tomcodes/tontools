@@ -184,7 +184,9 @@ none), drawn in the Lucide style.
    The tool browses the app's card by default and follows it, until "Choose folder…" picks any folder on disk (the
    card button goes back; `followsCard`, `root` in the store): a card root lists `ROOTS`, any other folder is listed
    whole, paths relative to it, top-level files included; the used / unused row and the card's loops only apply on the
-   card. `list_samples(root)` only walks the folders (the front builds the folder tree, in `shallowRef`s);
+   card. `list_samples(root)` only walks the folders, in two passes reported as `samples-progress` { phase, done, total } about
+   every 100 ms ("Finding files" with `total` 0, then "Reading sizes", one `stat` per file, the slow part on a card;
+   `library::list_with_progress`), shown as a progress bar with a last "Building the tree" phase while the front builds the folder tree, in `shallowRef`s;
    `sample_metas(root, rels)` reads headers for the files shown, 200 at a time, once each; `used_samples(card)` runs
    in the background (project sample tables, every `.elmulti` slot and preset in both folders, lower-case paths) for
    the used / unused badge. `audition_sample(root, rel, points)` plays at once and decodes meanwhile: it reads the header
@@ -372,7 +374,7 @@ src/
   renamed, existing / nested destination refused, missing sample refused)
 - loop_hint: name then folders, loop words beat one-shot words beat instruments, tempos, no false hit on notes /
   velocities or words inside words; acid (after an odd-sized data chunk), smpl and AIFF INST read
-- samples: User + factory listed without junk, any other folder listed whole relative to it, headers read and paths off the card refused, used by .elmulti and factory
+- samples: User + factory listed without junk, any other folder listed whole relative to it, listing progress in two phases, headers read and paths off the card refused, used by .elmulti and factory
   preset, envelope of a loaded sample; decode: WAV header and samples, peaks over both channels, 60 Hz / 800 Hz / 10 kHz sines land in the low / mid / high band
 - convert: pitch, length, level and layout kept (16-bit, 24-bit, float; 44.1 and 96 kHz), truncated copy caught, only unused
   files planned (used and wavetable skipped), in place through the work folder, cancel leaves the card untouched,

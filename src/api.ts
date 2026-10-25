@@ -13,6 +13,7 @@ import type {
   ConvertPlan,
   ConvertProgress,
   JunkFile,
+  ListProgress,
   SampleFile,
   SampleMeta,
   Waveform,
@@ -104,6 +105,8 @@ export const api = {
     listen<HealthProgress>("health-progress", (e) => cb(e.payload)),
   onHealthDone: (cb: (d: HealthDone) => void): Promise<UnlistenFn> =>
     listen<HealthDone>("health-done", (e) => cb(e.payload)),
+  onSamplesProgress: (cb: (p: ListProgress) => void): Promise<UnlistenFn> =>
+    listen<ListProgress>("samples-progress", (e) => cb(e.payload)),
   /** `root`: the card root, or any folder. */
   listSamples: (root: string) => invoke<SampleFile[]>("list_samples", { root }),
   sampleMetas: (root: string, rels: string[]) => invoke<SampleMeta[]>("sample_metas", { root, rels }),

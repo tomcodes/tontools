@@ -26,6 +26,18 @@ pub struct SampleFile {
     pub size: u64,
 }
 
+/// Where a listing stands: "Finding files" (`done` = audio files found so far, `total` 0 as it is
+/// unknown yet), then "Reading sizes" (`done` of `total`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ListProgress {
+    pub phase: String,
+    pub done: u64,
+    pub total: u64,
+}
+
+/// Time between two progress reports of a listing.
+const PROGRESS_EVERY: std::time::Duration = std::time::Duration::from_millis(100);
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SampleMeta {
     pub rel: String,
@@ -112,11 +124,35 @@ fn walk(root: &Path) -> impl Iterator<Item = walkdir::DirEntry> + '_ {
 /// Every audio file of the card, or of any other folder, sorted by path (case-insensitive, as the
 /// card is exFAT).
 pub fn list(root: &Path) -> Result<Vec<SampleFile>, String> {
+    list_with_progress(root, |_| {})
+}
+
+/// [`list`] in two passes, reporting about every [`PROGRESS_EVERY`]: the walk (folder reads only,
+/// file types come with them), then one `stat` per file for its size, the slow part on a card.
+pub fn list_with_progress(root: &Path, mut on_progress: impl FnMut(&ListProgress)) -> Result<Vec<SampleFile>, String> {
     let root = browsed(root)?;
-    let mut out: Vec<SampleFile> = walk(&root)
-        .filter(|e| AUDIO_EXT.contains(&ext_of(e.path()).as_str()))
-        .map(|e| SampleFile { rel: rel_string(e.path(), &root), size: e.metadata().map(|m| m.len()).unwrap_or(0) })
-        .collect();
+    let mut last = std::time::Instant::now();
+    let mut report = |phase: &str, done: u64, total: u64, force: bool| {
+        if force || last.elapsed() >= PROGRESS_EVERY {
+            last = std::time::Instant::now();
+            on_progress(&ListProgress { phase: phase.into(), done, total });
+        }
+    };
+    report("Finding files", 0, 0, true);
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for e in walk(&root) {
+        if AUDIO_EXT.contains(&ext_of(e.path()).as_str()) {
+            paths.push(e.into_path());
+            report("Finding files", paths.len() as u64, 0, false);
+        }
+    }
+    let total = paths.len() as u64;
+    let mut out: Vec<SampleFile> = Vec::with_capacity(paths.len());
+    for (i, p) in paths.iter().enumerate() {
+        report("Reading sizes", i as u64, total, i == 0);
+        out.push(SampleFile { rel: rel_string(p, &root), size: std::fs::metadata(p).map(|m| m.len()).unwrap_or(0) });
+    }
+    report("Reading sizes", total, total, true);
     out.sort_by_cached_key(|f| f.rel.to_lowercase());
     Ok(out)
 }
@@ -258,6 +294,10 @@ mod tests {
         let other: Vec<String> = list(&root.join("User")).unwrap().into_iter().map(|f| f.rel).collect();
         assert_eq!(other, ["Multi-sampled Instruments/K/K_C4.wav", "Single Samples/loose.wav"], "any folder, whole, relative to it");
         assert!(list(&root.join("missing")).is_err());
+        let mut phases = Vec::new();
+        list_with_progress(&root, |p| phases.push((p.phase.clone(), p.done, p.total))).unwrap();
+        assert_eq!(phases.first().unwrap(), &("Finding files".to_string(), 0, 0));
+        assert_eq!(phases.last().unwrap(), &("Reading sizes".to_string(), 3, 3));
     }
 
     #[test]
