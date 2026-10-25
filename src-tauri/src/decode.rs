@@ -111,12 +111,24 @@ pub struct Peaks {
     channels: usize,
     frames: u64,
     seen: u64,
+    /// (min, max) per column, over all channels.
     pub columns: Vec<[f32; 2]>,
+    /// Peak level of the lows, mids and highs per column (mono mix), for the 3-band waveform.
+    pub bands: Vec<[f32; 3]>,
+    split: BandSplit,
 }
 
 impl Peaks {
-    pub fn new(channels: u16, frames: u64, points: usize) -> Self {
-        Self { channels: channels.max(1) as usize, frames: frames.max(1), seen: 0, columns: vec![[0.0, 0.0]; if frames == 0 { 0 } else { points }] }
+    pub fn new(channels: u16, sample_rate: u32, frames: u64, points: usize) -> Self {
+        let n = if frames == 0 { 0 } else { points };
+        Self {
+            channels: channels.max(1) as usize,
+            frames: frames.max(1),
+            seen: 0,
+            columns: vec![[0.0, 0.0]; n],
+            bands: vec![[0.0; 3]; n],
+            split: BandSplit::new(sample_rate),
+        }
     }
 
     /// Adds interleaved samples following the ones already added.
@@ -132,17 +144,74 @@ impl Peaks {
                 c[0] = c[0].min(v);
                 c[1] = c[1].max(v);
             }
+            let mono = frame.iter().sum::<f32>() / frame.len() as f32;
+            let b = &mut self.bands[col];
+            for (level, v) in b.iter_mut().zip(self.split.process(mono)) {
+                *level = level.max(v.abs());
+            }
             self.seen += 1;
         }
     }
 }
 
-/// Peak envelope of a decoded sound: `points` columns of (min, max) over all channels.
-pub fn peaks(d: &Decoded, points: usize) -> Vec<[f32; 2]> {
+/// Lows below 200 Hz, mids up to 2.5 kHz, highs above, as on a DJ player's 3-band waveform.
+const LOW_MID_HZ: f32 = 200.0;
+const MID_HIGH_HZ: f32 = 2_500.0;
+
+/// Three-way crossover: 4th-order Linkwitz-Riley filters (two Butterworth biquads each).
+struct BandSplit {
+    low: [Biquad; 2],
+    mid: [Biquad; 4],
+    high: [Biquad; 2],
+}
+
+impl BandSplit {
+    fn new(rate: u32) -> Self {
+        let rate = rate.max(1) as f32;
+        // Above Nyquist a band is empty: the cutoffs stay just under it so the filters remain stable.
+        let (lo, hi) = (LOW_MID_HZ.min(rate * 0.45), MID_HIGH_HZ.min(rate * 0.45));
+        let lp = |f| Biquad::new(rate, f, false);
+        let hp = |f| Biquad::new(rate, f, true);
+        Self { low: [lp(lo), lp(lo)], mid: [hp(lo), hp(lo), lp(hi), lp(hi)], high: [hp(hi), hp(hi)] }
+    }
+
+    fn process(&mut self, x: f32) -> [f32; 3] {
+        let run = |filters: &mut [Biquad], x: f32| filters.iter_mut().fold(x, |v, f| f.process(v));
+        [run(&mut self.low, x), run(&mut self.mid, x), run(&mut self.high, x)]
+    }
+}
+
+/// Butterworth (Q = 1/√2) low- or high-pass biquad, from the RBJ cookbook, transposed direct form II.
+struct Biquad {
+    b: [f32; 3],
+    a: [f32; 2],
+    z: [f32; 2],
+}
+
+impl Biquad {
+    fn new(rate: f32, freq: f32, high_pass: bool) -> Self {
+        let w = std::f32::consts::TAU * freq / rate;
+        let alpha = w.sin() / std::f32::consts::SQRT_2;
+        let cos = w.cos();
+        let a0 = 1.0 + alpha;
+        let b = if high_pass { [(1.0 + cos) / 2.0, -(1.0 + cos), (1.0 + cos) / 2.0] } else { [(1.0 - cos) / 2.0, 1.0 - cos, (1.0 - cos) / 2.0] };
+        Self { b: b.map(|v| v / a0), a: [-2.0 * cos / a0, (1.0 - alpha) / a0], z: [0.0; 2] }
+    }
+
+    fn process(&mut self, x: f32) -> f32 {
+        let y = self.b[0] * x + self.z[0];
+        self.z[0] = self.b[1] * x - self.a[0] * y + self.z[1];
+        self.z[1] = self.b[2] * x - self.a[1] * y;
+        y
+    }
+}
+
+/// Peak envelope and band levels of a decoded sound over `points` columns.
+pub fn peaks(d: &Decoded, points: usize) -> Peaks {
     let frames = (d.samples.len() / d.channels.max(1) as usize) as u64;
-    let mut p = Peaks::new(d.channels, frames, points);
+    let mut p = Peaks::new(d.channels, d.sample_rate, frames, points);
     p.add(&d.samples);
-    p.columns
+    p
 }
 
 #[cfg(test)]
@@ -162,11 +231,28 @@ mod tests {
         let dec = decode(&p).unwrap();
         assert_eq!((dec.channels, dec.sample_rate, dec.samples.len()), (2, 48_000, 9600));
         assert!((dec.samples[9598] - samples[9598]).abs() < 1e-5);
-        let pk = peaks(&dec, 10);
+        let pk = peaks(&dec, 10).columns;
         assert_eq!(pk.len(), 10);
         assert!(pk[0][0] <= -0.45 && pk[0][1] >= 0.45, "both channels counted: {:?}", pk[0]);
         assert!(decode(&d.join("missing.wav")).is_err());
         std::fs::write(d.join("junk.wav"), b"not audio").unwrap();
         assert!(meta(&d.join("junk.wav")).is_err());
+    }
+
+    #[test]
+    fn bands_split_lows_mids_and_highs() {
+        let levels = |freq: f32| {
+            let rate = 48_000u32;
+            let samples: Vec<f32> = (0..rate).map(|i| 0.5 * (std::f32::consts::TAU * freq * i as f32 / rate as f32).sin()).collect();
+            let d = Decoded { channels: 1, sample_rate: rate, samples };
+            // The second half of the second: the filters have settled.
+            peaks(&d, 10).bands[5..].iter().fold([0f32; 3], |acc, b| [acc[0].max(b[0]), acc[1].max(b[1]), acc[2].max(b[2])])
+        };
+        let [l, m, h] = levels(60.0);
+        assert!(l > 0.45 && m < 0.15 && h < 0.01, "60 Hz: {l} {m} {h}");
+        let [l, m, h] = levels(800.0);
+        assert!(m > 0.4 && l < 0.1 && h < 0.1, "800 Hz: {l} {m} {h}");
+        let [l, m, h] = levels(10_000.0);
+        assert!(h > 0.45 && m < 0.15 && l < 0.01, "10 kHz: {l} {m} {h}");
     }
 }

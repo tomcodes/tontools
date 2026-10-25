@@ -142,7 +142,7 @@ export const useSamplesStore = defineStore("samples", () => {
    * before its `audition_sample` call returns. */
   let early: AuditionWave | null = null;
   const applyWave = (w: AuditionWave) => {
-    if (wave.value && wave.value.token === w.token) wave.value = { ...wave.value, peaks: w.peaks, complete: w.done };
+    if (wave.value && wave.value.token === w.token) wave.value = { ...wave.value, peaks: w.peaks, bands: w.bands, complete: w.done };
     else early = w;
   };
   /** Long samples play at once and decode meanwhile: their waveform fills in as they go. */

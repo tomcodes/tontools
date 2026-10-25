@@ -16,6 +16,12 @@
   --warn: #e0b462;
   --bad: #e06c6c;
   --on-swatch: #101214;
+  /* 3-band waveform of the Samples tool: lows, mids, highs, as on a DJ player. */
+  --band-low: #0f5bff;
+  --band-mid: #f5a01e;
+  --band-high: #ffffff;
+  /* Behind the RGB waveform, whose colours come from the sound: dark in both themes. */
+  --wave-bg: #0d0e10;
 }
 
 @media (prefers-color-scheme: light) {
@@ -31,6 +37,9 @@
     --on-accent: #ffffff;
     --warn: #a3700f;
     --bad: #c33d3d;
+    --band-low: #0f5bff;
+    --band-mid: #f5a01e;
+    --band-high: #3a3c42;
   }
 }
 
@@ -46,6 +55,9 @@
   --on-accent: #ffffff;
   --warn: #a3700f;
   --bad: #c33d3d;
+  --band-low: #0f5bff;
+  --band-mid: #f5a01e;
+  --band-high: #3a3c42;
 }
 
 @theme inline {
@@ -61,6 +73,10 @@
   --color-warn: var(--warn);
   --color-bad: var(--bad);
   --color-on-swatch: var(--on-swatch);
+  --color-band-low: var(--band-low);
+  --color-band-mid: var(--band-mid);
+  --color-band-high: var(--band-high);
+  --color-wave-bg: var(--wave-bg);
   --color-transparent: transparent;
   --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }

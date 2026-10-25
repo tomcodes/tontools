@@ -382,6 +382,8 @@ export interface Waveform {
   frames: number;
   /** (min, max) per column, over all channels. */
   peaks: [number, number][];
+  /** Peak level of the lows (< 200 Hz), mids and highs (> 2.5 kHz) per column, mono mix. */
+  bands: [number, number, number][];
   loop_hint: LoopHint | null;
   /** Identifies the audition: `audition-wave` events with this token fill `peaks` while it decodes. */
   token: number;
@@ -393,6 +395,7 @@ export interface Waveform {
 export interface AuditionWave {
   token: number;
   peaks: [number, number][];
+  bands: [number, number, number][];
   done: boolean;
 }
 

@@ -27,10 +27,58 @@ const loopTitle = computed(() =>
 const selectedFile = computed(() => (store.selected ? store.byRel.get(store.selected) ?? null : null));
 const selectedMeta = computed(() => (store.selected ? store.metas.get(store.selected)?.meta ?? null : null));
 
-/** Waveform as one SVG path: a vertical stroke per column, from its min to its max. */
-const wavePath = computed(() =>
-  (store.wave?.peaks ?? []).map(([lo, hi], i) => `M${i + 0.5} ${50 - hi * 48}V${50 - lo * 48 + 0.01}`).join(""),
+/** Waveform display, as on a DJ player: "3band" draws the lows, mids and highs as three layers; "rgb"
+ * draws the (min, max) envelope, each column coloured by its balance of lows (red), mids (green) and
+ * highs (blue). Kept in localStorage. */
+type WaveMode = "3band" | "rgb";
+const WAVE_MODE_KEY = "tontools.waveMode";
+const waveMode = ref<WaveMode>(
+  (() => {
+    try {
+      return localStorage.getItem(WAVE_MODE_KEY) === "rgb" ? "rgb" : "3band";
+    } catch {
+      return "3band";
+    }
+  })(),
 );
+watch(waveMode, (m) => {
+  try {
+    localStorage.setItem(WAVE_MODE_KEY, m);
+  } catch {
+    // Storage unavailable: the choice holds for this session.
+  }
+});
+
+/** 3Band: one SVG path per band, a vertical stroke per column centred on the middle line, lows behind,
+ * highs in front. */
+const BANDS = [
+  { key: "low", class: "text-band-low" },
+  { key: "mid", class: "text-band-mid" },
+  { key: "high", class: "text-band-high" },
+];
+const bandPaths = computed(() =>
+  BANDS.map((band, b) => ({
+    ...band,
+    d: (store.wave?.bands ?? []).map((col, i) => `M${i + 0.5} ${50 - Math.min(1, col[b]) * 48}V${50 + Math.min(1, col[b]) * 48 + 0.01}`).join(""),
+  })),
+);
+
+/** RGB: the colour of a column comes from the sound, not from the theme. Each band is scaled by the
+ * strongest one (the colour tells the balance, the height the level) and rounded to 8 steps, so columns
+ * of the same colour share one path: a few dozen paths instead of one element per column. */
+const rgbPaths = computed(() => {
+  const w = store.wave;
+  if (!w) return [];
+  const byColour = new Map<string, string>();
+  w.peaks.forEach(([lo, hi], i) => {
+    const b = w.bands[i] ?? [0, 0, 0];
+    const top = Math.max(b[0], b[1], b[2], 1e-6);
+    const [r, g, bl] = b.map((v) => Math.round((v / top) * 8) * 31);
+    const colour = `rgb(${r} ${g} ${bl})`;
+    byColour.set(colour, (byColour.get(colour) ?? "") + `M${i + 0.5} ${50 - hi * 48}V${50 - lo * 48 + 0.01}`);
+  });
+  return [...byColour].map(([colour, d]) => ({ colour, d }));
+});
 const playheadX = computed(() => {
   const w = store.wave;
   if (!w || store.position === null || !w.frames) return null;
@@ -183,19 +231,37 @@ onUnmounted(() => {
               <span class="break-all">{{ fileName(store.selected) }}</span>
               <span class="text-fg-dim text-[12px] break-all">{{ folderOf(store.selected) }}</span>
             </div>
+            <div class="flex shrink-0" role="group" aria-label="Waveform colours">
+              <button
+                v-for="m in (['3band', 'rgb'] as const)"
+                :key="m"
+                class="text-[12px] px-2 first:rounded-r-none last:rounded-l-none last:-ml-px"
+                :class="{ primary: waveMode === m }"
+                :aria-pressed="waveMode === m"
+                :title="m === '3band' ? 'Lows, mids and highs as three layers' : 'Colour by balance: lows red, mids green, highs blue'"
+                @click="waveMode = m"
+              >
+                {{ m === "3band" ? "3Band" : "RGB" }}
+              </button>
+            </div>
           </div>
-          <div class="h-32 bg-bg-3 rounded relative flex items-center justify-center">
+          <div class="h-32 rounded relative flex items-center justify-center" :class="waveMode === 'rgb' ? 'bg-wave-bg' : 'bg-bg-3'">
             <LoaderCircle v-if="store.loadingWave" class="icon animate-spin text-fg-dim" />
             <svg
               v-else-if="store.wave"
-              class="w-full h-full text-accent cursor-pointer"
+              class="w-full h-full cursor-pointer"
               :viewBox="`0 0 ${WAVE_POINTS} 100`"
               preserveAspectRatio="none"
               @click="onWaveClick"
               @mousemove="onWaveHover"
               @mouseleave="hover = null"
             >
-              <path :d="wavePath" stroke="currentColor" stroke-width="1" fill="none" vector-effect="non-scaling-stroke" />
+              <template v-if="waveMode === '3band'">
+                <path v-for="band in bandPaths" :key="band.key" :d="band.d" :class="band.class" stroke="currentColor" stroke-width="1" fill="none" vector-effect="non-scaling-stroke" />
+              </template>
+              <template v-else>
+                <path v-for="p in rgbPaths" :key="p.colour" :d="p.d" :stroke="p.colour" stroke-width="1" fill="none" vector-effect="non-scaling-stroke" />
+              </template>
               <line v-if="hover !== null" :x1="hover * WAVE_POINTS" :x2="hover * WAVE_POINTS" y1="0" y2="100" class="text-fg-dim" stroke="currentColor" stroke-width="1" stroke-dasharray="3 3" vector-effect="non-scaling-stroke" />
               <line v-if="playheadX !== null" :x1="playheadX" :x2="playheadX" y1="0" y2="100" class="text-fg" stroke="currentColor" stroke-width="1.5" vector-effect="non-scaling-stroke" />
             </svg>

@@ -497,6 +497,7 @@ const WAVE_EVERY: std::time::Duration = std::time::Duration::from_millis(100);
 pub struct AuditionWave {
     pub token: u64,
     pub peaks: Vec<[f32; 2]>,
+    pub bands: Vec<[f32; 3]>,
     pub done: bool,
 }
 
@@ -528,7 +529,8 @@ pub async fn audition_sample(
             return Err("superseded".into());
         }
         let frames = (d.samples.len() / d.channels.max(1) as usize) as u64;
-        let wave = Waveform { channels: d.channels, sample_rate: d.sample_rate, frames, peaks: decode::peaks(&d, points), loop_hint: prepared.loop_hint, token: mine, complete: true };
+        let pk = decode::peaks(&d, points);
+        let wave = Waveform { channels: d.channels, sample_rate: d.sample_rate, frames, peaks: pk.columns, bands: pk.bands, loop_hint: prepared.loop_hint, token: mine, complete: true };
         let samples = Samples::from(d.samples);
         *state.last.lock().unwrap() = Some((key, d.channels, d.sample_rate, samples.clone()));
         player.audition(d.channels, d.sample_rate, samples, looped);
@@ -543,7 +545,7 @@ pub async fn audition_sample(
     std::thread::Builder::new()
         .name("audition-decode".into())
         .spawn(move || {
-            let mut peaks = decode::Peaks::new(channels, frames, points);
+            let mut peaks = decode::Peaks::new(channels, rate, frames, points);
             let mut sent = std::time::Instant::now();
             let _ = decode::stream(&path, |chunk| {
                 if decoding.load(Ordering::SeqCst) != mine {
@@ -553,18 +555,18 @@ pub async fn audition_sample(
                 peaks.add(chunk);
                 if sent.elapsed() >= WAVE_EVERY {
                     sent = std::time::Instant::now();
-                    let _ = app.emit(EVT_AUDITION_WAVE, AuditionWave { token: mine, peaks: peaks.columns.clone(), done: false });
+                    let _ = app.emit(EVT_AUDITION_WAVE, AuditionWave { token: mine, peaks: peaks.columns.clone(), bands: peaks.bands.clone(), done: false });
                 }
                 true
             });
             feed.finish();
-            let _ = app.emit(EVT_AUDITION_WAVE, AuditionWave { token: mine, peaks: peaks.columns, done: true });
+            let _ = app.emit(EVT_AUDITION_WAVE, AuditionWave { token: mine, peaks: peaks.columns, bands: peaks.bands, done: true });
         })
         .map_err(|e| format!("cannot spawn the decoder: {e}"))?;
     let samples = Samples::Stream(buffer);
     *state.last.lock().unwrap() = Some((key, channels, rate, samples.clone()));
     player.audition(channels, rate, samples, looped);
-    Ok(Waveform { channels, sample_rate: rate, frames, peaks: Vec::new(), loop_hint: prepared.loop_hint, token: mine, complete: false })
+    Ok(Waveform { channels, sample_rate: rate, frames, peaks: Vec::new(), bands: Vec::new(), loop_hint: prepared.loop_hint, token: mine, complete: false })
 }
 
 /// Plays the sample auditioned last from `secs` (clamped to its length): jumps inside it while it

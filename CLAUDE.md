@@ -188,13 +188,18 @@ none), drawn in the Lucide style.
    (`library::prepare`), starts the `Player` on an `audio::StreamBuffer` (sized from the header, memory allocated in
    64 K-sample blocks as the decoder gets there; the source plays silence without moving its playhead if it catches
    up with the decoder, and ends where the decoder stopped), and a decoder thread (`decode::stream` with `symphonia`
-   0.6, which also reads the odd WAV layouts hound refuses) fills it and builds the peaks (`decode::Peaks`), sent
-   about every 100 ms as `audition-wave` { token, peaks, done }. A newer audition stops the previous decoder; Stop
+   0.6, which also reads the odd WAV layouts hound refuses) fills it and builds the peaks (`decode::Peaks`: (min, max)
+   per column, plus `bands`, the peak level of the lows < 200 Hz, mids and highs > 2.5 kHz of the mono mix through
+   4th-order Linkwitz-Riley crossovers), sent about every 100 ms as `audition-wave` { token, peaks, bands, done }. A newer audition stops the previous decoder; Stop
    does not (a later click in the waveform still finds the whole sound). A header without a length is decoded whole
    first. 6 min of 48 kHz stereo: first sound after ~0.2 ms instead of 3.5 s (debug build). Playback goes through the `Player`'s `audition` (quick switch: the new sample at full volume after a 1 ms fade-in, the old one
    faded out in 25 ms, `AUDITION_OUT`, both sample by sample inside the source so no click; the Preview keeps its
-   slow 150 / 900 ms crossfade; the output stream lingers 8 s after the last sound so the next one keeps its attack) and returns a (min, max)
-   peak envelope drawn as an SVG with the playhead (`playback_position`, polled every 50 ms). A click in the
+   slow 150 / 900 ms crossfade; the output stream lingers 8 s after the last sound so the next one keeps its attack) and returns the waveform,
+   drawn as an SVG like a DJ player's waveform, in one of two modes picked above it (kept in localStorage):
+   **3Band** (one path per band, lows behind, highs in front, tokens `--band-low|mid|high`) or **RGB** (the (min, max)
+   envelope, each column coloured lows → red, mids → green, highs → blue, scaled by the strongest band and rounded to 8
+   steps so same-colour columns share a path; colours from the sound, the one exception to the token rule, on
+   `--wave-bg`, dark in both themes), with the playhead (`playback_position`, polled every 50 ms). A click in the
    waveform plays from there: `seek_audition(rel, secs)` uses the last decoded sample kept in the managed
    `AuditionState` and `Player::seek_buffer` (12 ms crossfade inside the sound, or a restart from there once it ended). Longer than ~50 M
    samples (≈ 9 min of 48 kHz stereo) is refused. Paths are card-relative and checked (`library::resolve`: no `..`,
@@ -365,7 +370,7 @@ src/
 - loop_hint: name then folders, loop words beat one-shot words beat instruments, tempos, no false hit on notes /
   velocities or words inside words; acid (after an odd-sized data chunk), smpl and AIFF INST read
 - samples: User + factory listed without junk, headers read and paths off the card refused, used by .elmulti and factory
-  preset, envelope of a loaded sample; decode: WAV header and samples, peaks over both channels
+  preset, envelope of a loaded sample; decode: WAV header and samples, peaks over both channels, 60 Hz / 800 Hz / 10 kHz sines land in the low / mid / high band
 - convert: pitch, length, level and layout kept (16-bit, 24-bit, float; 44.1 and 96 kHz), truncated copy caught, only unused
   files planned (used and wavetable skipped), in place through the work folder, cancel leaves the card untouched,
   unreadable reference blocks the run, interrupted work folder refused, metadata chunks carried over in order with

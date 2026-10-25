@@ -41,6 +41,8 @@ pub struct Waveform {
     pub frames: u64,
     /// (min, max) per column, over all channels.
     pub peaks: Vec<[f32; 2]>,
+    /// Peak level of the lows, mids and highs per column (see [`decode::Peaks`]).
+    pub bands: Vec<[f32; 3]>,
     /// Loop or one-shot, from the file's metadata or its name (see [`crate::loop_hint`]).
     pub loop_hint: Option<LoopHint>,
     /// Identifies the audition, for the `audition-wave` events that fill `peaks` while it decodes.
@@ -186,11 +188,13 @@ pub fn usage(card: &Path) -> Result<Usage, String> {
 pub fn load(card: &Path, rel: &str, points: usize) -> Result<(decode::Decoded, Waveform), String> {
     let p = prepare(card, rel)?;
     let d = decode::decode(&p.path)?;
+    let pk = decode::peaks(&d, points);
     let wave = Waveform {
         channels: d.channels,
         sample_rate: d.sample_rate,
         frames: (d.samples.len() / d.channels.max(1) as usize) as u64,
-        peaks: decode::peaks(&d, points),
+        peaks: pk.columns,
+        bands: pk.bands,
         loop_hint: p.loop_hint,
         token: 0,
         complete: true,
