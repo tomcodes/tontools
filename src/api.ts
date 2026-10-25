@@ -104,11 +104,12 @@ export const api = {
     listen<HealthProgress>("health-progress", (e) => cb(e.payload)),
   onHealthDone: (cb: (d: HealthDone) => void): Promise<UnlistenFn> =>
     listen<HealthDone>("health-done", (e) => cb(e.payload)),
-  listCardSamples: (card: string) => invoke<SampleFile[]>("list_card_samples", { card }),
-  sampleMetas: (card: string, rels: string[]) => invoke<SampleMeta[]>("sample_metas", { card, rels }),
+  /** `root`: the card root, or any folder. */
+  listSamples: (root: string) => invoke<SampleFile[]>("list_samples", { root }),
+  sampleMetas: (root: string, rels: string[]) => invoke<SampleMeta[]>("sample_metas", { root, rels }),
   usedSamples: (card: string) => invoke<Usage>("used_samples", { card }),
   /** `looped`: forced by the user, or null to follow the file's loop hint. */
-  auditionSample: (card: string, rel: string, points: number, looped: boolean | null) => invoke<Waveform>("audition_sample", { card, rel, points, looped }),
+  auditionSample: (root: string, rel: string, points: number, looped: boolean | null) => invoke<Waveform>("audition_sample", { root, rel, points, looped }),
   seekAudition: (rel: string, secs: number, looped: boolean) => invoke<void>("seek_audition", { rel, secs, looped }),
   onAuditionWave: (cb: (w: AuditionWave) => void): Promise<UnlistenFn> =>
     listen<AuditionWave>("audition-wave", (e) => cb(e.payload)),

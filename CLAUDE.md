@@ -181,10 +181,13 @@ none), drawn in the Lucide style.
    file of the card like Ableton Live's browser: one tree on the left, folders and files mixed in natural name order
    (`Intl.Collator` numeric, case-insensitive: "Kick 2" before "Kick 10"), the two top folders too (Elektron, User), a highlighted row (`cursor`), the
    last-played sample's waveform and details on the right (and the highlighted folder's count and size). Files of `User/` and the factory library in `Elektron/` (`library::ROOTS`), WAV / AIFF / FLAC, junk skipped.
-   `list_card_samples(card)` only walks the folders (the front builds the folder tree, in `shallowRef`s);
-   `sample_metas(card, rels)` reads headers for the files shown, 200 at a time, once each; `used_samples(card)` runs
+   The tool browses the app's card by default and follows it, until "Choose folder…" picks any folder on disk (the
+   card button goes back; `followsCard`, `root` in the store): a card root lists `ROOTS`, any other folder is listed
+   whole, paths relative to it, top-level files included; the used / unused row and the card's loops only apply on the
+   card. `list_samples(root)` only walks the folders (the front builds the folder tree, in `shallowRef`s);
+   `sample_metas(root, rels)` reads headers for the files shown, 200 at a time, once each; `used_samples(card)` runs
    in the background (project sample tables, every `.elmulti` slot and preset in both folders, lower-case paths) for
-   the used / unused badge. `audition_sample(card, rel, points)` plays at once and decodes meanwhile: it reads the header
+   the used / unused badge. `audition_sample(root, rel, points)` plays at once and decodes meanwhile: it reads the header
    (`library::prepare`), starts the `Player` on an `audio::StreamBuffer` (sized from the header, memory allocated in
    64 K-sample blocks as the decoder gets there; the source plays silence without moving its playhead if it catches
    up with the decoder, and ends where the decoder stopped), and a decoder thread (`decode::stream` with `symphonia`
@@ -202,7 +205,7 @@ none), drawn in the Lucide style.
    `--wave-bg`, dark in both themes), with the playhead (`playback_position`, polled every 50 ms). A click in the
    waveform plays from there: `seek_audition(rel, secs)` uses the last decoded sample kept in the managed
    `AuditionState` and `Player::seek_buffer` (12 ms crossfade inside the sound, or a restart from there once it ended). Longer than ~50 M
-   samples (≈ 9 min of 48 kHz stereo) is refused. Paths are card-relative and checked (`library::resolve`: no `..`,
+   samples (≈ 9 min of 48 kHz stereo) is refused. Paths are relative to the folder browsed and checked (`library::resolve`: no `..`,
    no absolute path). As in Live, any move in the browser stops the preview (`stop_audition`, which also bumps
    `AuditionState.generation` so a sample still decoding is never played once the user moved on). Keys: ↑ / ↓ move the
    highlight and a file plays as soon as it is highlighted, → unfolds a folder
@@ -369,7 +372,7 @@ src/
   renamed, existing / nested destination refused, missing sample refused)
 - loop_hint: name then folders, loop words beat one-shot words beat instruments, tempos, no false hit on notes /
   velocities or words inside words; acid (after an odd-sized data chunk), smpl and AIFF INST read
-- samples: User + factory listed without junk, headers read and paths off the card refused, used by .elmulti and factory
+- samples: User + factory listed without junk, any other folder listed whole relative to it, headers read and paths off the card refused, used by .elmulti and factory
   preset, envelope of a loaded sample; decode: WAV header and samples, peaks over both channels, 60 Hz / 800 Hz / 10 kHz sines land in the low / mid / high band
 - convert: pitch, length, level and layout kept (16-bit, 24-bit, float; 44.1 and 96 kHz), truncated copy caught, only unused
   files planned (used and wavetable skipped), in place through the work folder, cancel leaves the card untouched,

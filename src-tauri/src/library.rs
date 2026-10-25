@@ -1,5 +1,5 @@
-//! Samples: every audio file on the card (`User/` and the factory library in `Elektron/`), for
-//! browsing and auditioning. Listing only walks the folders; headers are read per folder shown
+//! Samples: every audio file on the card (`User/` and the factory library in `Elektron/`), or under
+//! any folder chosen instead, for browsing and auditioning. Listing only walks the folders; headers are read per folder shown
 //! ([`metas`]) and the "used" flags come from one pass over projects, `.elmulti` files and presets
 //! ([`used`]), so opening the tool stays fast on a card of tens of thousands of files.
 
@@ -13,7 +13,7 @@ use crate::decode::{self, AudioMeta};
 use crate::loop_hint::{self, LoopHint};
 use crate::{backup, elmulti, project, tvpst};
 
-/// Folders listed, in this order: the user's files, then the factory library.
+/// Folders listed on a card, in this order: the user's files, then the factory library.
 pub const ROOTS: [&str; 2] = ["User", "Elektron"];
 const AUDIO_EXT: &[&str] = &["wav", "aif", "aiff", "flac"];
 /// Longest audition, in samples (all channels): about 9 minutes of 48 kHz stereo, ~200 MB decoded.
@@ -21,7 +21,7 @@ const MAX_AUDITION_SAMPLES: u64 = 50_000_000;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SampleFile {
-    /// Relative to the card root, `/`-separated.
+    /// Relative to the folder browsed (the card root, or the folder chosen), `/`-separated.
     pub rel: String,
     pub size: u64,
 }
@@ -51,17 +51,16 @@ pub struct Waveform {
     pub complete: bool,
 }
 
-/// A sample of the card checked and ready to decode: its path, header and loop hint.
+/// A sample checked and ready to decode: its path, header and loop hint.
 pub struct Prepared {
     pub path: PathBuf,
     pub meta: AudioMeta,
     pub loop_hint: Option<LoopHint>,
 }
 
-/// Resolves a card sample and reads its header, refusing what is too long to audition.
-pub fn prepare(card: &Path, rel: &str) -> Result<Prepared, String> {
-    let root = backup::card_root(card)?;
-    let path = resolve(&root, rel)?;
+/// Resolves a sample of the folder browsed and reads its header, refusing what is too long to audition.
+pub fn prepare(root: &Path, rel: &str) -> Result<Prepared, String> {
+    let path = resolve(&browsed(root)?, rel)?;
     let meta = decode::meta(&path)?;
     if meta.frames.unwrap_or(0) * meta.channels as u64 > MAX_AUDITION_SAMPLES {
         return Err(format!("too long to audition ({} min)", meta.frames.unwrap_or(0) / meta.sample_rate.max(1) as u64 / 60));
@@ -87,10 +86,21 @@ fn rel_string(path: &Path, root: &Path) -> String {
     path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/")
 }
 
-/// Files under the card's listed folders, junk skipped (folders and files such as `.DS_Store`, `._x`).
+/// The folder browsed: a card or any folder on disk.
+fn browsed(root: &Path) -> Result<PathBuf, String> {
+    if root.is_dir() {
+        Ok(root.to_path_buf())
+    } else {
+        Err(format!("{}: no such folder", root.display()))
+    }
+}
+
+/// Files under the folders listed (on a card, [`ROOTS`]; elsewhere the whole folder), junk skipped
+/// (folders and files such as `.DS_Store`, `._x`).
 fn walk(root: &Path) -> impl Iterator<Item = walkdir::DirEntry> + '_ {
-    ROOTS.iter().flat_map(move |r| {
-        WalkDir::new(root.join(r))
+    let tops: Vec<PathBuf> = if backup::looks_like_sd_card(root) { ROOTS.iter().map(|r| root.join(r)).collect() } else { vec![root.to_path_buf()] };
+    tops.into_iter().flat_map(|top| {
+        WalkDir::new(top)
             .follow_links(false)
             .into_iter()
             .filter_entry(|e| !backup::is_junk(&e.file_name().to_string_lossy()))
@@ -99,9 +109,10 @@ fn walk(root: &Path) -> impl Iterator<Item = walkdir::DirEntry> + '_ {
     })
 }
 
-/// Every audio file of the card, sorted by path (case-insensitive, as the card is exFAT).
-pub fn list(card: &Path) -> Result<Vec<SampleFile>, String> {
-    let root = backup::card_root(card)?;
+/// Every audio file of the card, or of any other folder, sorted by path (case-insensitive, as the
+/// card is exFAT).
+pub fn list(root: &Path) -> Result<Vec<SampleFile>, String> {
+    let root = browsed(root)?;
     let mut out: Vec<SampleFile> = walk(&root)
         .filter(|e| AUDIO_EXT.contains(&ext_of(e.path()).as_str()))
         .map(|e| SampleFile { rel: rel_string(e.path(), &root), size: e.metadata().map(|m| m.len()).unwrap_or(0) })
@@ -110,18 +121,18 @@ pub fn list(card: &Path) -> Result<Vec<SampleFile>, String> {
     Ok(out)
 }
 
-/// `rel` resolved under the card root; refuses anything that would leave it.
+/// `rel` resolved under the folder browsed; refuses anything that would leave it.
 fn resolve(root: &Path, rel: &str) -> Result<PathBuf, String> {
     let p = Path::new(rel);
     if p.is_absolute() || p.components().any(|c| !matches!(c, Component::Normal(_))) {
-        return Err(format!("{rel}: not a path on the card"));
+        return Err(format!("{rel}: not a path inside the folder browsed"));
     }
     Ok(root.join(p))
 }
 
-/// Headers of the given files (relative to the card root), in the same order.
-pub fn metas(card: &Path, rels: &[String]) -> Result<Vec<SampleMeta>, String> {
-    let root = backup::card_root(card)?;
+/// Headers of the given files (relative to the folder browsed), in the same order.
+pub fn metas(root: &Path, rels: &[String]) -> Result<Vec<SampleMeta>, String> {
+    let root = browsed(root)?;
     Ok(rels
         .iter()
         .map(|rel| match resolve(&root, rel).and_then(|p| decode::meta(&p)) {
@@ -181,12 +192,11 @@ pub fn usage(card: &Path) -> Result<Usage, String> {
     Ok(Usage { used: sorted(set), looped: sorted(looped) })
 }
 
-/// Decodes one file of the card for playback, with its peak envelope over `points` columns.
-/// Decodes one file of the card whole, with its peak envelope over `points` columns. The Samples
+/// Decodes one file of the folder browsed whole, with its peak envelope over `points` columns. The Samples
 /// tool streams instead (see `commands::audition_sample`); this serves files whose header gives no
 /// length.
-pub fn load(card: &Path, rel: &str, points: usize) -> Result<(decode::Decoded, Waveform), String> {
-    let p = prepare(card, rel)?;
+pub fn load(root: &Path, rel: &str, points: usize) -> Result<(decode::Decoded, Waveform), String> {
+    let p = prepare(root, rel)?;
     let d = decode::decode(&p.path)?;
     let pk = decode::peaks(&d, points);
     let wave = Waveform {
@@ -245,7 +255,9 @@ mod tests {
         let root = card("list");
         let rels: Vec<String> = list(&root).unwrap().into_iter().map(|f| f.rel).collect();
         assert_eq!(rels, ["Elektron/Lib/factory.WAV", "User/Multi-sampled Instruments/K/K_C4.wav", "User/Single Samples/loose.wav"]);
-        assert!(list(&root.join("User/Single Samples")).is_err(), "only a card");
+        let other: Vec<String> = list(&root.join("User")).unwrap().into_iter().map(|f| f.rel).collect();
+        assert_eq!(other, ["Multi-sampled Instruments/K/K_C4.wav", "Single Samples/loose.wav"], "any folder, whole, relative to it");
+        assert!(list(&root.join("missing")).is_err());
     }
 
     #[test]
@@ -255,7 +267,7 @@ mod tests {
         let loose = m[0].meta.as_ref().unwrap();
         assert_eq!((loose.sample_rate, loose.channels, loose.frames), (44_100, 2, Some(100)));
         assert!(m[1].error.is_some());
-        assert!(m[2].error.as_deref().unwrap().contains("not a path on the card"));
+        assert!(m[2].error.as_deref().unwrap().contains("not a path inside"));
         assert!(load(&root, "../x.wav", 10).is_err());
     }
 

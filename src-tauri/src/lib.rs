@@ -69,7 +69,7 @@ pub fn run() {
             commands::rename_project,
             commands::active_project,
             commands::start_card_check,
-            commands::list_card_samples,
+            commands::list_samples,
             commands::sample_metas,
             commands::used_samples,
             commands::audition_sample,

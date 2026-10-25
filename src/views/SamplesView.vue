@@ -1,11 +1,15 @@
 <script setup lang="ts">
 import { ChevronDown, ChevronRight, FileAudio, Folder, FolderOpen, LoaderCircle, Play, RefreshCw, Repeat, Search, Square } from "lucide-vue-next";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { open } from "@tauri-apps/plugin-dialog";
 import { WAVE_POINTS, useSamplesStore } from "../stores/samples";
+import { useCardStore } from "../stores/card";
 import NoCard from "../components/NoCard.vue";
+import SdCardIcon from "../components/SdCardIcon.vue";
 import { formatBytes, formatDuration } from "../format";
 
 const store = useSamplesStore();
+const card = useCardStore();
 const listEl = ref<HTMLElement | null>(null);
 
 const fileName = (rel: string) => rel.split("/").pop() ?? rel;
@@ -16,7 +20,12 @@ function seconds(rel: string): number | null {
   const m = store.metas.get(rel)?.meta;
   return m && m.frames !== null ? m.frames / m.sample_rate : null;
 }
-const rootLabel = (name: string) => (name === "Elektron" ? "Elektron (factory library)" : name);
+const rootLabel = (name: string) => (store.onCard && name === "Elektron" ? "Elektron (factory library)" : name);
+
+async function pickRoot() {
+  const dir = await open({ directory: true, title: "Folder of samples to browse" });
+  if (typeof dir === "string") store.setRoot(dir);
+}
 
 const loopTitle = computed(() =>
   store.loopOverride !== null
@@ -167,13 +176,20 @@ onUnmounted(() => {
   <div class="flex-1 overflow-auto px-6 py-5">
     <div class="flex gap-5 items-start">
       <div class="flex flex-col gap-2.5 min-w-0 w-[460px] shrink-0">
-        <NoCard v-if="!store.card" />
+        <div class="flex gap-2.5 items-center min-w-0">
+          <button v-if="card.root" class="shrink-0" :class="{ primary: store.followsCard }" :title="card.root" @click="store.setRoot(null)">
+            <SdCardIcon class="icon" />{{ card.label }}
+          </button>
+          <button class="shrink-0" :class="{ primary: !store.followsCard }" @click="pickRoot"><FolderOpen class="icon" />Choose folder…</button>
+          <span class="text-fg-dim tabular-nums truncate" v-if="!store.followsCard && store.root" :title="store.root">{{ store.root }}</span>
+        </div>
+        <NoCard v-if="!store.root" />
         <div class="panel flex flex-col gap-2.5" v-else>
           <div class="relative">
             <Search class="icon absolute left-2.5 top-1/2 -translate-y-1/2 text-fg-dim" />
-            <input v-model="store.query" class="w-full pl-8" placeholder="Search the card by name or folder" />
+            <input v-model="store.query" class="w-full pl-8" :placeholder="store.onCard ? 'Search the card by name or folder' : 'Search by name or folder'" />
           </div>
-          <div class="text-fg-dim" v-if="store.listing">Listing the card…</div>
+          <div class="text-fg-dim" v-if="store.listing">{{ store.onCard ? "Listing the card…" : "Listing the folder…" }}</div>
           <div ref="listEl" class="list-box h-[68vh] flex flex-col select-none" v-else-if="store.rows.length">
             <div
               v-for="r in store.rows"
@@ -204,7 +220,7 @@ onUnmounted(() => {
             </div>
           </div>
           <div class="text-fg-dim" v-else-if="store.searching">No sample matches.</div>
-          <div class="text-fg-dim" v-else-if="store.listedFor">No audio file on the card.</div>
+          <div class="text-fg-dim" v-else-if="store.listedFor">{{ store.onCard ? "No audio file on the card." : "No audio file in this folder." }}</div>
           <div class="flex gap-2.5 items-center">
             <button :disabled="store.listing" @click="store.list()"><RefreshCw class="icon" />Refresh</button>
             <span class="text-fg-dim tabular-nums" v-if="store.searching">{{ store.rows.length }}<template v-if="store.rows.length >= 500">+</template> result(s)</span>
@@ -216,7 +232,7 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <div class="flex flex-col gap-2.5 min-w-0 flex-1" v-if="store.card">
+      <div class="flex flex-col gap-2.5 min-w-0 flex-1" v-if="store.root">
         <div class="msg msg-err" v-if="store.error">{{ store.error }}</div>
 
         <div class="panel flex flex-col gap-2" v-if="store.selected">
@@ -289,12 +305,14 @@ onUnmounted(() => {
               </template>
               <template v-else-if="store.wave">off: no clue in the file or its name</template>
             </span>
-            <span class="text-fg-dim">Used</span>
-            <span>
-              <template v-if="store.isUsed(store.selected) === true">by a project, a .elmulti or a preset</template>
-              <template v-else-if="store.isUsed(store.selected) === false">not by any project, .elmulti or preset</template>
-              <template v-else><span class="text-fg-dim">reading the projects…</span></template>
-            </span>
+            <template v-if="store.onCard">
+              <span class="text-fg-dim">Used</span>
+              <span>
+                <template v-if="store.isUsed(store.selected) === true">by a project, a .elmulti or a preset</template>
+                <template v-else-if="store.isUsed(store.selected) === false">not by any project, .elmulti or preset</template>
+                <template v-else><span class="text-fg-dim">reading the projects…</span></template>
+              </span>
+            </template>
           </div>
         </div>
 

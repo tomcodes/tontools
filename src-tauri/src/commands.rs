@@ -458,16 +458,17 @@ pub fn cancel_convert_48k(control: State<'_, ConvertControl>) {
 use crate::decode;
 use crate::library::{self, SampleFile, SampleMeta, Waveform};
 
-/// Every audio file of the card (User and the factory library), for the Samples tool.
+/// Every audio file of the card (User and the factory library) or of any other folder, for the
+/// Samples tool.
 #[tauri::command]
-pub async fn list_card_samples(card: PathBuf) -> Result<Vec<SampleFile>, String> {
-    blocking(move || library::list(&card)).await?
+pub async fn list_samples(root: PathBuf) -> Result<Vec<SampleFile>, String> {
+    blocking(move || library::list(&root)).await?
 }
 
 /// Headers (rate, channels, bit depth, length) of the files shown, read on demand.
 #[tauri::command]
-pub async fn sample_metas(card: PathBuf, rels: Vec<String>) -> Result<Vec<SampleMeta>, String> {
-    blocking(move || library::metas(&card, &rels)).await?
+pub async fn sample_metas(root: PathBuf, rels: Vec<String>) -> Result<Vec<SampleMeta>, String> {
+    blocking(move || library::metas(&root, &rels)).await?
 }
 
 /// Which samples a project, a .elmulti or a preset uses, and which ones they loop.
@@ -501,7 +502,7 @@ pub struct AuditionWave {
     pub done: bool,
 }
 
-/// Plays a sample of the card (WAV, AIFF, FLAC) at once and returns its header: the decoding goes on
+/// Plays a sample of the folder browsed (WAV, AIFF, FLAC) at once and returns its header: the decoding goes on
 /// in a thread while it plays, and the waveform follows through `audition-wave` events.
 /// `looped`: forced on or off by the user, or `None` to follow the file's loop hint.
 #[tauri::command]
@@ -510,7 +511,7 @@ pub async fn audition_sample(
     app: AppHandle,
     player: State<'_, Player>,
     state: State<'_, AuditionState>,
-    card: PathBuf,
+    root: PathBuf,
     rel: String,
     points: usize,
     looped: Option<bool>,
@@ -518,7 +519,7 @@ pub async fn audition_sample(
     let key = rel.clone();
     let mine = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
     state.decoding.store(mine, Ordering::SeqCst);
-    let prepared = blocking(move || library::prepare(&card, &rel)).await??;
+    let prepared = blocking(move || library::prepare(&root, &rel)).await??;
     let looped = looped.unwrap_or_else(|| prepared.loop_hint.as_ref().is_some_and(|h| h.looped));
     let (channels, rate) = (prepared.meta.channels, prepared.meta.sample_rate);
     let Some(frames) = prepared.meta.frames.filter(|&f| f > 0) else {

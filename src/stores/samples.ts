@@ -4,7 +4,7 @@ import { api } from "../api";
 import type { AuditionWave, LoopHint, SampleFile, SampleMeta, Waveform } from "../types";
 import { useCardStore } from "./card";
 
-/** A folder of the card: its sub-folders and files mixed in name order, and the number of files below it. */
+/** A folder of the tree: its sub-folders and files mixed in name order, and the number of files below it. */
 export interface FolderNode {
   name: string;
   rel: string;
@@ -37,19 +37,23 @@ const byName = new Intl.Collator(undefined, { numeric: true, sensitivity: "base"
 const baseName = (rel: string) => rel.slice(rel.lastIndexOf("/") + 1);
 const parentOf = (rel: string) => (rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : "");
 
-function buildTree(files: SampleFile[]): { roots: FolderNode[]; folders: Map<string, FolderNode> } {
+/** The tree of the files listed. `top`: the entries at the top (on a card, Elektron and User; in a
+ * folder chosen by hand, its own files too). */
+function buildTree(files: SampleFile[]): { top: Entry[]; folders: Map<string, FolderNode> } {
   const folders = new Map<string, FolderNode>();
-  const roots: FolderNode[] = [];
+  const top: Entry[] = [];
   const folder = (rel: string): FolderNode => {
     let node = folders.get(rel);
     if (node) return node;
     node = { name: baseName(rel), rel, parent: parentOf(rel), entries: [], total: 0, bytes: 0 };
     folders.set(rel, node);
-    if (node.parent) folder(node.parent).entries.push({ kind: "folder", name: node.name, node });
-    else roots.push(node);
+    (node.parent ? folder(node.parent).entries : top).push({ kind: "folder", name: node.name, node });
     return node;
   };
-  for (const f of files) folder(parentOf(f.rel)).entries.push({ kind: "file", name: baseName(f.rel), file: f });
+  for (const f of files) {
+    const parent = parentOf(f.rel);
+    (parent ? folder(parent).entries : top).push({ kind: "file", name: baseName(f.rel), file: f });
+  }
   const finish = (n: FolderNode): void => {
     n.entries.sort((a, b) => byName(a.name, b.name));
     for (const e of n.entries) {
@@ -63,19 +67,28 @@ function buildTree(files: SampleFile[]): { roots: FolderNode[]; folders: Map<str
       }
     }
   };
-  roots.forEach(finish);
-  roots.sort((a, b) => byName(a.name, b.name));
-  return { roots, folders };
+  for (const e of top) if (e.kind === "folder") finish(e.node);
+  top.sort((a, b) => byName(a.name, b.name));
+  return { top, folders };
 }
 
-/** Samples: browse and audition every audio file of the app's card, the way Ableton Live's browser does. */
+const entryKey = (e: Entry) => (e.kind === "folder" ? e.node.rel : e.file.rel);
+
+/** Samples: browse and audition every audio file of the app's card, or of any folder chosen instead,
+ * the way Ableton Live's browser does. */
 export const useSamplesStore = defineStore("samples", () => {
   const cardStore = useCardStore();
   const card = computed(() => cardStore.root);
+  /** The folder browsed: the card while `followsCard`, else a folder chosen by hand. */
+  const followsCard = ref(true);
+  const chosen = ref<string | null>(null);
+  const root = computed(() => (followsCard.value ? card.value : chosen.value));
+  /** Used / unused and the loops of multi-samples only make sense on the card itself. */
+  const onCard = computed(() => !!root.value && root.value === card.value);
   // The list is big (tens of thousands of files) and never mutated: no deep reactivity.
   const files = shallowRef<SampleFile[]>([]);
   const byRel = shallowRef(new Map<string, SampleFile>());
-  const roots = shallowRef<FolderNode[]>([]);
+  const top = shallowRef<Entry[]>([]);
   const folders = shallowRef(new Map<string, FolderNode>());
   const listedFor = ref<string | null>(null);
   const listing = ref(false);
@@ -131,7 +144,10 @@ export const useSamplesStore = defineStore("samples", () => {
         else out.push({ key: e.file.rel, kind: "file", name: e.name, depth: depth + 1, file: e.file });
       }
     };
-    roots.value.forEach((n) => walk(n, 0));
+    for (const e of top.value) {
+      if (e.kind === "folder") walk(e.node, 0);
+      else out.push({ key: e.file.rel, kind: "file", name: e.name, depth: 0, file: e.file });
+    }
     return out;
   });
   const cursorRow = computed(() => rows.value.find((r) => r.key === cursor.value) ?? null);
@@ -155,14 +171,20 @@ export const useSamplesStore = defineStore("samples", () => {
   async function detect() {
     await ensureListener();
     await cardStore.init();
-    if (card.value && listedFor.value !== card.value && !listing.value) await list();
+    if (root.value && listedFor.value !== root.value && !listing.value) await list();
   }
 
-  watch(card, () => {
+  /** Browses the card again (`null`) or a folder chosen by hand. */
+  function setRoot(dir: string | null) {
+    followsCard.value = dir === null || dir === card.value;
+    chosen.value = followsCard.value ? null : dir;
+  }
+
+  watch(root, () => {
     stop();
     files.value = [];
     byRel.value = new Map();
-    roots.value = [];
+    top.value = [];
     folders.value = new Map();
     metas.value = new Map();
     used.value = null;
@@ -171,29 +193,30 @@ export const useSamplesStore = defineStore("samples", () => {
     cursor.value = null;
     selected.value = null;
     wave.value = null;
-    if (card.value) void list();
+    if (root.value) void list();
   });
 
   async function list() {
-    const root = card.value;
-    if (!root) return;
+    const dir = root.value;
+    if (!dir) return;
     listing.value = true;
     error.value = null;
     try {
-      const found = await api.listCardSamples(root);
-      if (card.value !== root) return;
+      const found = await api.listSamples(dir);
+      if (root.value !== dir) return;
       const t = buildTree(found);
       files.value = found;
       byRel.value = new Map(found.map((f) => [f.rel, f]));
-      roots.value = t.roots;
+      top.value = t.top;
       folders.value = t.folders;
-      listedFor.value = root;
-      if (!cursor.value || (!t.folders.has(cursor.value) && !byRel.value.has(cursor.value))) cursor.value = t.roots[0]?.rel ?? null;
+      listedFor.value = dir;
+      if (!cursor.value || (!t.folders.has(cursor.value) && !byRel.value.has(cursor.value))) cursor.value = t.top[0] ? entryKey(t.top[0]) : null;
+      if (!onCard.value) return;
       // Which samples are used takes a pass over every project: done in the background.
       api
-        .usedSamples(root)
+        .usedSamples(dir)
         .then((u) => {
-          if (card.value !== root) return;
+          if (root.value !== dir) return;
           used.value = new Set(u.used);
           loopedByCard.value = new Set(u.looped);
         })
@@ -207,12 +230,12 @@ export const useSamplesStore = defineStore("samples", () => {
 
   // Headers of the files on screen, read on demand (once per file).
   watch(rows, async (shown) => {
-    const root = card.value;
+    const dir = root.value;
     const missing = shown.filter((r) => r.kind === "file" && !metas.value.has(r.key)).map((r) => r.key);
-    for (let i = 0; i < missing.length && root; i += 200) {
+    for (let i = 0; i < missing.length && dir; i += 200) {
       try {
-        const got = await api.sampleMetas(root, missing.slice(i, i + 200));
-        if (card.value !== root) return;
+        const got = await api.sampleMetas(dir, missing.slice(i, i + 200));
+        if (root.value !== dir) return;
         for (const m of got) metas.value.set(m.rel, m);
         triggerRef(metas);
       } catch {
@@ -307,14 +330,14 @@ export const useSamplesStore = defineStore("samples", () => {
   }
 
   async function play(rel: string) {
-    const root = card.value;
-    if (!root) return;
+    const dir = root.value;
+    if (!dir) return;
     selected.value = rel;
     wave.value = null;
     auditionError.value = null;
     loadingWave.value = true;
     try {
-      const w = await api.auditionSample(root, rel, WAVE_POINTS, loopOverride.value);
+      const w = await api.auditionSample(dir, rel, WAVE_POINTS, loopOverride.value);
       if (selected.value !== rel) return; // another one was picked meanwhile
       wave.value = w;
       if (early?.token === w.token) applyWave(early);
@@ -384,7 +407,7 @@ export const useSamplesStore = defineStore("samples", () => {
   }
 
   return {
-    card, files, byRel, roots, folders, listedFor, listing, error, used, metas, expanded, query, cursor, selected, wave, loadingWave,
+    card, root, followsCard, onCard, setRoot, files, byRel, top, folders, listedFor, listing, error, used, metas, expanded, query, cursor, selected, wave, loadingWave,
     auditionError, playing, loopOverride, loopHint, looped, toggleLoop, autoLoop, position, searching, rows, cursorRow, cursorFolder,
     detect, list, isUsed, pick, toggle, move, right, left, activate, play, seek, stop,
   };
