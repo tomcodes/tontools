@@ -130,6 +130,8 @@ export interface SdCard {
 export interface FileEntry {
   rel: string;
   size: number;
+  /** A file to copy that replaces an older copy in the backup (false: new in the backup). */
+  modified: boolean;
 }
 
 export interface BackupScan {
@@ -140,6 +142,15 @@ export interface BackupScan {
   /** Files only in the backup; deleted only when the user confirms it. */
   extra: FileEntry[];
   extra_bytes: number;
+}
+
+/** Backup scan (`backup-scan-progress`): "Finding files on the card" (total 0, unknown yet),
+ * "Comparing with the backup", "Looking for files gone from the card" (total 0); the front adds
+ * "Preparing the list". */
+export interface ScanProgress {
+  phase: string;
+  done: number;
+  total: number;
 }
 
 export interface BackupProgress {

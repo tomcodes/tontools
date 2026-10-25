@@ -161,7 +161,7 @@ pub fn load_last_params(app: AppHandle) -> Result<Option<PlanParams>, String> {
 
 use std::sync::atomic::Ordering;
 
-use crate::backup::{self, BackupControl, BackupProgress, BackupScan, BackupSettings, BackupSummary, SdCard};
+use crate::backup::{self, BackupControl, BackupProgress, BackupScan, BackupSettings, BackupSummary, ScanProgress, SdCard};
 
 /// Emitted while copying (payload: `BackupProgress`).
 pub const EVT_BACKUP_PROGRESS: &str = "backup-progress";
@@ -193,9 +193,18 @@ pub async fn is_read_only(path: PathBuf) -> Result<bool, String> {
 }
 
 #[tauri::command]
-pub async fn scan_backup(source: PathBuf, dest: PathBuf) -> Result<BackupScan, String> {
-    blocking(move || backup::scan(&source, &dest)).await?
+pub async fn scan_backup(app: AppHandle, source: PathBuf, dest: PathBuf) -> Result<BackupScan, String> {
+    blocking(move || {
+        backup::scan_with_progress(&source, &dest, |p: &ScanProgress| {
+            let _ = app.emit(EVT_BACKUP_SCAN_PROGRESS, p);
+        })
+    })
+    .await?
 }
+
+/// Emitted while a backup scan compares the card with the backup folder (payload: `ScanProgress`),
+/// by `scan_backup` and at the start of `start_backup`.
+pub const EVT_BACKUP_SCAN_PROGRESS: &str = "backup-scan-progress";
 
 #[tauri::command]
 pub fn start_backup(
@@ -214,7 +223,10 @@ pub fn start_backup(
     std::thread::Builder::new()
         .name("backup".into())
         .spawn(move || {
-            let result = backup::scan(&source, &dest).and_then(|scan| {
+            let result = backup::scan_with_progress(&source, &dest, |p: &ScanProgress| {
+                let _ = app.emit(EVT_BACKUP_SCAN_PROGRESS, p);
+            })
+            .and_then(|scan| {
                 backup::run(&source, &dest, &scan, delete_extras, &worker.cancel, |p: &BackupProgress| {
                     let _ = app.emit(EVT_BACKUP_PROGRESS, p);
                 })

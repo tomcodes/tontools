@@ -122,7 +122,7 @@ none), drawn in the Lucide style.
    accepted as source (`backup::card_root`, see Conventions). OS junk (`.DS_Store`, `._*`,
    `Thumbs.db`…) is skipped. Copies go through a `.tontools-part` temp name then rename, and keep the source
    mtime. Cards are detected among mounted volumes by `Elektron/` + `User/` at the root (`sysinfo`).
-   `scan_backup` previews, `start_backup` runs in a thread (`backup-progress` / `backup-done`), `cancel_backup`
+   `scan_backup` previews (`backup-scan-progress` { phase, done, total } about every 100 ms: "Finding files on the card", "Comparing with the backup" with a total, "Looking for files gone from the card", also sent by the scan at the start of `start_backup`; the scan is a `shallowRef` and the front adds "Preparing the list"; the view shows the files to copy as a folder tree, opened by default down to the folders that hold files (those stay folded), each folder with its new / modified counts and size, chains of single sub-folders merged, 500 files at most per unfolded folder; `modified` = replaces an older copy), `start_backup` runs in a thread (`backup-progress` / `backup-done`), `cancel_backup`
    stops between files. The source is the app's card; the last backup folder is kept in
    `<app config dir>/backup.json` (`{ dest }`).
 
@@ -364,7 +364,7 @@ src/
 - velocity thresholds 0.0 / 0.0944882 / 0.1574803
 - `.elmulti` read/write round trip on the example above (byte-identical output)
 - end-to-end slice on a synthetic WAV, refusal of a non-48 kHz file
-- backup: card saved in `card.json`, taken from an older `backup.json` source, dropped when gone; mirror then skip unchanged, extras kept unless `delete_extras`, cancel between files, refuse nested folders, only a card (root or its `User` folder) as source, whole card mirrored (`User/`, `Elektron/`, `.system/`, OS root folders skipped)
+- backup: card saved in `card.json`, taken from an older `backup.json` source, dropped when gone; mirror then skip unchanged, scan progress phases, extras kept unless `delete_extras`, cancel between files, refuse nested folders, only a card (root or its `User` folder) as source, whole card mirrored (`User/`, `Elektron/`, `.system/`, OS root folders skipped)
 - storage: categories by extension / `Projects/`, size tree with descending children, totals and largest files, junk skipped,
   progress reported in two phases
 - project: synthetic SST written by the test helper `project::tests::write_sst`; samples and mappings decoded, deleted key dropped, missing file flagged, warning on unflushed log, refusal of non-project folders, duplicate next to the original, rename refused for the active project read from a synthetic `.system/active_project`

@@ -15,6 +15,7 @@ import type {
   JunkFile,
   ListProgress,
   SampleFile,
+  ScanProgress,
   SampleMeta,
   Waveform,
   AuditionWave,
@@ -66,6 +67,8 @@ export const api = {
   /** The card root of `path` (the root itself or its User folder); rejects anything else. */
   validateCard: (path: string) => invoke<string>("validate_card", { path }),
   scanBackup: (source: string, dest: string) => invoke<BackupScan>("scan_backup", { source, dest }),
+  onBackupScanProgress: (cb: (p: ScanProgress) => void): Promise<UnlistenFn> =>
+    listen<ScanProgress>("backup-scan-progress", (e) => cb(e.payload)),
   startBackup: (source: string, dest: string, deleteExtras: boolean) =>
     invoke<void>("start_backup", { source, dest, deleteExtras }),
   cancelBackup: () => invoke<void>("cancel_backup"),

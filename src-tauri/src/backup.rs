@@ -108,6 +108,9 @@ pub struct FileEntry {
     /// Path relative to the source root.
     pub rel: PathBuf,
     pub size: u64,
+    /// A file to copy that replaces an older copy in the backup (false: new in the backup).
+    #[serde(default)]
+    pub modified: bool,
 }
 
 /// What a backup run would do, computed before copying anything.
@@ -173,33 +176,74 @@ fn walk_files(root: &Path) -> impl Iterator<Item = walkdir::DirEntry> {
         .filter(|e| e.file_type().is_file())
 }
 
+/// Where a scan stands: "Finding files on the card" (`done` = files found, `total` 0 as it is
+/// unknown yet), "Comparing with the backup" (`done` of `total`), then "Looking for files gone from
+/// the card" (`done` = files of the backup checked, `total` 0).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScanProgress {
+    pub phase: String,
+    pub done: u64,
+    pub total: u64,
+}
+
+/// Time between two progress reports of a scan.
+const SCAN_PROGRESS_EVERY: Duration = Duration::from_millis(100);
+
 /// Compares the whole `card` with its mirror in `dest`. Paths are relative to the card root.
 pub fn scan(card: &Path, dest: &Path) -> Result<BackupScan, String> {
+    scan_with_progress(card, dest, |_| {})
+}
+
+/// [`scan`], reporting about every [`SCAN_PROGRESS_EVERY`]: the walk of the card (folder reads
+/// only), then the comparison (one `stat` per file on each side, the slow part), then the walk of
+/// the backup for files gone from the card.
+pub fn scan_with_progress(card: &Path, dest: &Path, mut on_progress: impl FnMut(&ScanProgress)) -> Result<BackupScan, String> {
     let source = &card_root(card)?;
-    let mut out = BackupScan::default();
+    let mut last = std::time::Instant::now();
+    let mut report = |phase: &str, done: u64, total: u64, force: bool| {
+        if force || last.elapsed() >= SCAN_PROGRESS_EVERY {
+            last = std::time::Instant::now();
+            on_progress(&ScanProgress { phase: phase.into(), done, total });
+        }
+    };
+    const FINDING: &str = "Finding files on the card";
+    const COMPARING: &str = "Comparing with the backup";
+    const GONE: &str = "Looking for files gone from the card";
+    report(FINDING, 0, 0, true);
+    let mut found: Vec<PathBuf> = Vec::new();
     for entry in walk_files(source) {
-        let rel = entry.path().strip_prefix(source).unwrap().to_path_buf();
-        let src_meta = entry.metadata().map_err(|e| format!("{}: {e}", entry.path().display()))?;
+        found.push(entry.into_path());
+        report(FINDING, found.len() as u64, 0, false);
+    }
+    let total = found.len() as u64;
+    let mut out = BackupScan::default();
+    for (i, path) in found.iter().enumerate() {
+        report(COMPARING, i as u64, total, i == 0);
+        let rel = path.strip_prefix(source).unwrap().to_path_buf();
+        let src_meta = fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let size = src_meta.len();
-        let unchanged = match fs::metadata(dest.join(&rel)) {
-            Ok(dst_meta) => dst_meta.len() == size && same_mtime(mtime(&src_meta), mtime(&dst_meta)),
-            Err(_) => false,
+        let (exists, unchanged) = match fs::metadata(dest.join(&rel)) {
+            Ok(dst_meta) => (true, dst_meta.len() == size && same_mtime(mtime(&src_meta), mtime(&dst_meta))),
+            Err(_) => (false, false),
         };
         if unchanged {
             out.unchanged_files += 1;
             out.unchanged_bytes += size;
         } else {
             out.to_copy_bytes += size;
-            out.to_copy.push(FileEntry { rel, size });
+            out.to_copy.push(FileEntry { rel, size, modified: exists });
         }
     }
+    report(COMPARING, total, total, true);
     if dest.is_dir() {
-        for e in walk_files(dest) {
+        report(GONE, 0, 0, true);
+        for (i, e) in walk_files(dest).enumerate() {
+            report(GONE, i as u64 + 1, 0, false);
             let rel = e.path().strip_prefix(dest).unwrap().to_path_buf();
             if !source.join(&rel).exists() {
                 let size = e.metadata().map(|m| m.len()).unwrap_or(0);
                 out.extra_bytes += size;
-                out.extra.push(FileEntry { rel, size });
+                out.extra.push(FileEntry { rel, size, modified: false });
             }
         }
         out.extra.sort_by(|a, b| a.rel.cmp(&b.rel));
@@ -495,7 +539,11 @@ mod tests {
         write(&src.join(".DS_Store"), "junk");
         write(&src.join("Projects/._one.sst"), "junk");
 
-        let s = scan(&src, &dst).unwrap();
+        let mut phases: Vec<(String, u64, u64)> = Vec::new();
+        let s = scan_with_progress(&src, &dst, |p| phases.push((p.phase.clone(), p.done, p.total))).unwrap();
+        assert_eq!(phases.first().unwrap(), &("Finding files on the card".to_string(), 0, 0));
+        assert!(phases.contains(&("Comparing with the backup".to_string(), 3, 3)));
+        assert_eq!(phases.last().unwrap(), &("Looking for files gone from the card".to_string(), 0, 0), "empty backup folder");
         assert_eq!(s.to_copy.len(), 3, "junk files are skipped");
         assert_eq!(s.unchanged_files, 0);
 
@@ -519,6 +567,8 @@ mod tests {
         fs::remove_file(src.join("Multi-sampled Instruments/Pad/Pad.elmulti")).unwrap();
         let s3 = scan(&src, &dst).unwrap();
         assert_eq!(s3.to_copy.len(), 1);
+        assert!(s3.to_copy[0].modified, "replaces the older copy");
+        assert!(s.to_copy.iter().all(|f| !f.modified), "first run: everything is new");
         assert_eq!(s3.extra.len(), 1);
         assert_eq!(s3.extra[0].rel, PathBuf::from("User/Multi-sampled Instruments/Pad/Pad.elmulti"));
         let sum3 = run(&src, &dst, &s3, false, &cancel, |_| {}).unwrap();

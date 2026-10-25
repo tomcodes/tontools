@@ -1,7 +1,7 @@
 import { defineStore } from "pinia";
-import { computed, ref, watch } from "vue";
+import { computed, ref, shallowRef, watch } from "vue";
 import { api } from "../api";
-import type { BackupProgress, BackupScan, BackupSummary } from "../types";
+import type { BackupProgress, BackupScan, BackupSummary, ScanProgress } from "../types";
 import { useCardStore } from "./card";
 
 export const useBackupStore = defineStore("backup", () => {
@@ -10,8 +10,16 @@ export const useBackupStore = defineStore("backup", () => {
   const source = computed(() => card.root);
   const dest = ref<string | null>(null);
   let settingsLoaded = false;
-  const scan = ref<BackupScan | null>(null);
+  // Tens of thousands of entries on a first backup, never mutated: no deep reactivity.
+  const scan = shallowRef<BackupScan | null>(null);
   const scanning = ref(false);
+  /** Where the scan stands, also during the one at the start of a run; null when none is going on. */
+  const scanProgress = ref<ScanProgress | null>(null);
+  /** 0..100 while the total is known; null before. */
+  const scanPercent = computed<number | null>(() => {
+    const p = scanProgress.value;
+    return p && p.total ? Math.min(100, Math.round((p.done / p.total) * 100)) : null;
+  });
   const running = ref(false);
   const progress = ref<BackupProgress | null>(null);
   const summary = ref<BackupSummary | null>(null);
@@ -47,12 +55,17 @@ export const useBackupStore = defineStore("backup", () => {
   async function ensureListeners() {
     if (listening) return;
     listening = true;
+    await api.onBackupScanProgress((p) => {
+      if (scanning.value || (running.value && !progress.value)) scanProgress.value = p;
+    });
     await api.onBackupProgress((p) => {
+      scanProgress.value = null;
       progress.value = p;
       updateEta(p);
     });
     await api.onBackupDone((d) => {
       running.value = false;
+      scanProgress.value = null;
       if (d.kind === "finished") {
         summary.value = d;
         rescan();
@@ -93,6 +106,7 @@ export const useBackupStore = defineStore("backup", () => {
   function setDest(path: string) {
     dest.value = path;
     summary.value = null;
+    scan.value = null; // the counts of the previous folder would read as this one's
     persist();
     rescan();
   }
@@ -103,15 +117,25 @@ export const useBackupStore = defineStore("backup", () => {
       return;
     }
     scanning.value = true;
+    scanProgress.value = null;
+    const [src, dst] = [source.value, dest.value];
     try {
-      scan.value = await api.scanBackup(source.value, dest.value);
+      const result = await api.scanBackup(src, dst);
+      if (source.value !== src || dest.value !== dst) return; // changed meanwhile: that scan is running
+      // Building the folder tree of a first backup takes a moment: the phase is painted before it starts.
+      scanProgress.value = { phase: "Preparing the list", done: 0, total: 0 };
+      await new Promise((r) => requestAnimationFrame(() => setTimeout(r)));
+      scan.value = result;
       deleteExtras.value = false; // every new inventory needs a fresh confirmation
       error.value = null;
     } catch (e) {
       scan.value = null;
       error.value = String(e);
     } finally {
-      scanning.value = false;
+      if (source.value === src && dest.value === dst) {
+        scanning.value = false;
+        scanProgress.value = null;
+      }
     }
   }
 
@@ -121,6 +145,7 @@ export const useBackupStore = defineStore("backup", () => {
     startedAt = Date.now();
     etaSecs.value = null;
     progress.value = null;
+    scanProgress.value = null;
     summary.value = null;
     error.value = null;
     try {
@@ -135,5 +160,5 @@ export const useBackupStore = defineStore("backup", () => {
     api.cancelBackup();
   }
 
-  return { source, dest, scan, scanning, running, progress, summary, error, deleteExtras, ready, hasWork, percent, etaSecs, detect, setDest, rescan, start, cancel };
+  return { source, dest, scan, scanning, scanProgress, scanPercent, running, progress, summary, error, deleteExtras, ready, hasWork, percent, etaSecs, detect, setDest, rescan, start, cancel };
 });
