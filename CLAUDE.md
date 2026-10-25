@@ -113,8 +113,8 @@ none), drawn in the Lucide style.
    bytes), `start_thin(path, options, parent, name)` (thread; `thin-progress` { done, total, file } then
    `thin-done`).
 
-4. **SD Card Backup** — mirrors the `User/` folder of the Tonverk SD card into one folder on disk (the mirror holds
-   the contents of `User/`; `Elektron/` and `.system/` are left out).
+4. **SD Card Backup** — mirrors the whole Tonverk SD card into one folder on disk (`User/`, `Elektron/`, `.system/`…,
+   same layout as the card; OS folders at the root such as `System Volume Information`, `$RECYCLE.BIN` are left out).
    No history, no timestamped folders: the same destination is reused. A file is copied when its size differs
    or its mtime differs by more than 2 s (exFAT granularity); unchanged files are skipped. Files missing from
    the card are listed by the scan (`extra`) and **kept unless the user ticks the confirmation** for that run
@@ -359,7 +359,7 @@ src/
 - velocity thresholds 0.0 / 0.0944882 / 0.1574803
 - `.elmulti` read/write round trip on the example above (byte-identical output)
 - end-to-end slice on a synthetic WAV, refusal of a non-48 kHz file
-- backup: card saved in `card.json`, taken from an older `backup.json` source, dropped when gone; mirror then skip unchanged, extras kept unless `delete_extras`, cancel between files, refuse nested folders, only a card (root or its `User` folder) as source, mirror of `User/` from the root
+- backup: card saved in `card.json`, taken from an older `backup.json` source, dropped when gone; mirror then skip unchanged, extras kept unless `delete_extras`, cancel between files, refuse nested folders, only a card (root or its `User` folder) as source, whole card mirrored (`User/`, `Elektron/`, `.system/`, OS root folders skipped)
 - storage: categories by extension / `Projects/`, size tree with descending children, totals and largest files, junk skipped,
   progress reported in two phases
 - project: synthetic SST written by the test helper `project::tests::write_sst`; samples and mappings decoded, deleted key dropped, missing file flagged, warning on unflushed log, refusal of non-project folders, duplicate next to the original, rename refused for the active project read from a synthetic `.system/active_project`

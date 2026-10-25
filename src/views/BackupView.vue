@@ -23,7 +23,7 @@ async function startWithConfirmation() {
     lines.push(`Delete ${extras.length} file(s) from the backup:\n${preview}${more}\n\nThey are no longer on the card. This cannot be undone.`);
   }
   const ok = await ask(lines.join("\n\n"), {
-    title: "Back up User folder",
+    title: "Back up SD card",
     kind: extras.length ? "warning" : "info",
     okLabel: extras.length ? `Delete ${extras.length} file(s) and back up` : "Back up",
     cancelLabel: "Cancel",
@@ -46,9 +46,9 @@ async function pickDest() {
         <div class="panel flex flex-col gap-2.5" v-else>
           <h3>SD Card</h3>
           <div class="text-fg-dim">
-            Only the <span class="tabular-nums">User</span> folder of the card is backed up: your projects, presets, multi-sampled
-            instruments, drum sets and single samples. The factory <span class="tabular-nums">Elektron</span> folder and the hidden
-            <span class="tabular-nums">.system</span> folder are left out.
+            The whole card is backed up: the <span class="tabular-nums">User</span> folder (projects, presets, multi-sampled
+            instruments, drum sets, samples), the factory <span class="tabular-nums">Elektron</span> folder and the hidden
+            <span class="tabular-nums">.system</span> folder (the project loaded on the device).
           </div>
           <div class="truncate" :title="card.root">{{ card.label }} <span class="text-fg-dim tabular-nums">{{ card.root }}</span></div>
         </div>
@@ -107,9 +107,9 @@ async function pickDest() {
             <button class="primary" :disabled="!store.ready || !store.hasWork" @click="startWithConfirmation">
               <HardDrive class="icon" />
               <template v-if="!store.scan || store.hasWork">
-                Back up User folder<template v-if="store.deleteExtras && store.scan?.extra.length"> and delete {{ store.scan.extra.length }} file(s)</template>
+                Back up SD card<template v-if="store.deleteExtras && store.scan?.extra.length"> and delete {{ store.scan.extra.length }} file(s)</template>
               </template>
-              <template v-else>User folder is up to date</template>
+              <template v-else>Backup is up to date</template>
             </button>
             <button v-if="store.running" @click="store.cancel()"><X class="icon" />Cancel</button>
           </div>

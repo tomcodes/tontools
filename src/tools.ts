@@ -81,7 +81,7 @@ export const TOOL_GROUPS: ToolGroup[] = [
   { name: "Multi-samples", hint: "From a VST render to a multi-sample on the card, step by step." },
   { name: "SD Card · Inspect", hint: "Read only: these work on a write-protected card too." },
   { name: "SD Card · Fix", hint: "These change files on the card. Back it up first." },
-  { name: "SD Card · Backup", hint: "Keep a copy of the card's User folder on disk." },
+  { name: "SD Card · Backup", hint: "Keep a copy of the whole card on disk." },
 ];
 
 export const TOOLS: Tool[] = [
@@ -264,7 +264,7 @@ export const TOOLS: Tool[] = [
   {
     id: "sd_backup",
     title: "Backup",
-    description: "Mirror the card's User folder into one folder on disk, copying only what changed.",
+    description: "Mirror the whole card into one folder on disk, copying only what changed.",
     group: "SD Card · Backup",
     status: "available",
     icon: HardDrive,

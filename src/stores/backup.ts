@@ -6,7 +6,7 @@ import { useCardStore } from "./card";
 
 export const useBackupStore = defineStore("backup", () => {
   const card = useCardStore();
-  /** The app's card (top bar): its User folder is what gets backed up. */
+  /** The app's card (top bar): the whole card is backed up. */
   const source = computed(() => card.root);
   const dest = ref<string | null>(null);
   let settingsLoaded = false;

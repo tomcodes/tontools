@@ -1,6 +1,7 @@
-//! SD card backup: mirror a folder of the Tonverk's SD card (by default `User/`) into one
+//! SD card backup: mirror the whole Tonverk SD card (`User/`, `Elektron/`, `.system/`…) into one
 //! folder on disk. No history: the same destination is reused, only new or modified files are
-//! copied, nothing is ever deleted from the mirror.
+//! copied, nothing is deleted from the mirror unless the user asks for it.
+
 //!
 //! A file is "unchanged" when its size matches and its modification time is within
 //! `MTIME_TOLERANCE` (exFAT stores modification times with a 2 s granularity).
@@ -23,6 +24,9 @@ const JUNK: &[&str] = &[".DS_Store", "Thumbs.db", "desktop.ini", ".Spotlight-V10
 pub fn is_junk(name: &str) -> bool {
     JUNK.contains(&name) || name.starts_with("._")
 }
+
+/// Folders the OS keeps at the root of a volume, never part of the card's contents.
+const SKIPPED_AT_ROOT: &[&str] = &["System Volume Information", "$RECYCLE.BIN", "LOST.DIR"];
 
 /// A mounted volume that looks like a Tonverk SD card (has `Elektron/` and `User/` at its root).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -161,14 +165,17 @@ fn walk_files(root: &Path) -> impl Iterator<Item = walkdir::DirEntry> {
     WalkDir::new(root)
         .follow_links(false)
         .into_iter()
-        .filter_entry(|e| !e.file_name().to_str().map(is_junk).unwrap_or(false))
+        .filter_entry(|e| {
+            let name = e.file_name().to_str().unwrap_or("");
+            !(is_junk(name) || (e.depth() == 1 && SKIPPED_AT_ROOT.contains(&name)))
+        })
         .filter_map(Result::ok)
         .filter(|e| e.file_type().is_file())
 }
 
-/// Compares the `User` folder of `card` with its mirror in `dest`.
+/// Compares the whole `card` with its mirror in `dest`. Paths are relative to the card root.
 pub fn scan(card: &Path, dest: &Path) -> Result<BackupScan, String> {
-    let source = &card_root(card)?.join("User");
+    let source = &card_root(card)?;
     let mut out = BackupScan::default();
     for entry in walk_files(source) {
         let rel = entry.path().strip_prefix(source).unwrap().to_path_buf();
@@ -272,10 +279,10 @@ pub fn run(
     cancel: &AtomicBool,
     mut on_progress: impl FnMut(&BackupProgress),
 ) -> Result<BackupSummary, String> {
-    let source = &card_root(card)?.join("User");
+    let source = &card_root(card)?;
     require_writable(dest)?;
     if dest.starts_with(source) || source.starts_with(dest) {
-        return Err("the backup folder must not be inside the source folder, nor the other way around".into());
+        return Err("the backup folder must not be on the card, nor hold the card".into());
     }
     fs::create_dir_all(dest).map_err(|e| format!("cannot create {}: {e}", dest.display()))?;
 
@@ -461,16 +468,21 @@ mod tests {
     }
 
     #[test]
-    fn backs_up_only_the_user_folder_from_the_card_root() {
+    fn backs_up_the_whole_card() {
         let (root, user) = card("fromroot");
         let dst = tmp("fromroot-dest");
         write(&user.join("Projects/A/CURRENT"), "x");
         write(&root.join("Elektron/factory.wav"), "factory");
+        write(&root.join(".system/active_project/CURRENT"), "active");
+        write(&root.join("System Volume Information/IndexerVolumeGuid"), "os");
         let s = scan(&root, &dst).unwrap();
         run(&root, &dst, &s, false, &AtomicBool::new(false), |_| {}).unwrap();
-        assert!(dst.join("Projects/A/CURRENT").is_file(), "same mirror layout as when the User folder is picked");
-        assert!(!dst.join("factory.wav").exists() && !dst.join("Elektron").exists());
-        assert_eq!(scan(&user, &dst).unwrap().unchanged_files, 1);
+        assert!(dst.join("User/Projects/A/CURRENT").is_file());
+        assert!(dst.join("Elektron/factory.wav").is_file());
+        assert!(dst.join(".system/active_project/CURRENT").is_file());
+        assert!(!dst.join("System Volume Information").exists(), "OS folders at the root are left out");
+        let again = scan(&user, &dst).unwrap();
+        assert_eq!((again.to_copy.len(), again.unchanged_files), (0, 3), "the User folder resolves to the same card");
     }
 
     #[test]
@@ -493,8 +505,8 @@ mod tests {
         assert_eq!(sum.copied_files, 3);
         assert!(sum.errors.is_empty());
         assert_eq!(events, 4);
-        assert_eq!(fs::read_to_string(dst.join("Projects/one.sst")).unwrap(), "project");
-        assert!(!dst.join(".DS_Store").exists());
+        assert_eq!(fs::read_to_string(dst.join("User/Projects/one.sst")).unwrap(), "project");
+        assert!(!dst.join("User/.DS_Store").exists());
 
         // Second pass: nothing to do.
         let s2 = scan(&src, &dst).unwrap();
@@ -508,25 +520,25 @@ mod tests {
         let s3 = scan(&src, &dst).unwrap();
         assert_eq!(s3.to_copy.len(), 1);
         assert_eq!(s3.extra.len(), 1);
-        assert_eq!(s3.extra[0].rel, PathBuf::from("Multi-sampled Instruments/Pad/Pad.elmulti"));
+        assert_eq!(s3.extra[0].rel, PathBuf::from("User/Multi-sampled Instruments/Pad/Pad.elmulti"));
         let sum3 = run(&src, &dst, &s3, false, &cancel, |_| {}).unwrap();
-        assert_eq!(fs::read_to_string(dst.join("Projects/one.sst")).unwrap(), "project-v2");
-        assert!(dst.join("Multi-sampled Instruments/Pad/Pad.elmulti").exists());
+        assert_eq!(fs::read_to_string(dst.join("User/Projects/one.sst")).unwrap(), "project-v2");
+        assert!(dst.join("User/Multi-sampled Instruments/Pad/Pad.elmulti").exists());
         assert_eq!((sum3.extra_files, sum3.deleted_files), (1, 0));
 
         // Same again with deletion requested: the extra goes, the folder stays because the WAV is still there.
         let s4 = scan(&src, &dst).unwrap();
         let sum4 = run(&src, &dst, &s4, true, &cancel, |_| {}).unwrap();
         assert_eq!((sum4.extra_files, sum4.deleted_files), (0, 1));
-        assert!(!dst.join("Multi-sampled Instruments/Pad/Pad.elmulti").exists());
-        assert!(dst.join("Multi-sampled Instruments/Pad/Pad_C4_v127.wav").exists());
+        assert!(!dst.join("User/Multi-sampled Instruments/Pad/Pad.elmulti").exists());
+        assert!(dst.join("User/Multi-sampled Instruments/Pad/Pad_C4_v127.wav").exists());
 
         // Remove the whole instrument on the card: its folder disappears from the mirror too.
         fs::remove_dir_all(src.join("Multi-sampled Instruments")).unwrap();
         let s5 = scan(&src, &dst).unwrap();
         run(&src, &dst, &s5, true, &cancel, |_| {}).unwrap();
-        assert!(!dst.join("Multi-sampled Instruments").exists());
-        assert!(dst.join("Projects/one.sst").exists());
+        assert!(!dst.join("User/Multi-sampled Instruments").exists());
+        assert!(dst.join("User/Projects/one.sst").exists());
         let _ = fs::remove_dir_all(&d);
     }
 
