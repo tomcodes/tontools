@@ -1,13 +1,15 @@
 <script setup lang="ts">
 // Squarified treemap (Bruls, Huizing, van Wijk) of one StorageNode: files are filled rectangles
 // coloured by category, folders are nested boxes laid out recursively while there is room.
+// A folder of 200 000 files must stay light: at most about MAX_CELLS cells are drawn (the smallest
+// children of a folder share one "N smaller items" cell) and hovering never re-renders the cells.
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import type { StorageNode } from "../types";
 import { CATEGORY_COLOR } from "../stores/storage";
 import { formatBytes } from "../format";
 
-/** `highlight` = the node hovered elsewhere (the Contents listing): its cell, or the nearest drawn
- *  ancestor when it is too small or too deep to be drawn, gets an accent outline. */
+/** `highlight` = the hovered node: its cell, or the nearest drawn ancestor when it is too small or
+ *  too deep to be drawn, gets an accent outline. */
 const props = defineProps<{ node: StorageNode; highlight?: StorageNode | null }>();
 const emit = defineEmits<{ open: [node: StorageNode]; hover: [node: StorageNode | null] }>();
 
@@ -21,6 +23,8 @@ interface Cell {
   node: StorageNode;
   rect: Rect;
   depth: number;
+  /** The folder this cell belongs to. */
+  parent: StorageNode;
 }
 
 const PAD = 2;
@@ -28,6 +32,10 @@ const LABEL_H = 16;
 /** Folders smaller than this are drawn flat, without laying out their children. */
 const MIN_NEST = 28;
 const MAX_DEPTH = 4;
+/** Budget of the whole treemap: one DOM element per cell is what costs, not the layout. */
+const MAX_CELLS = 3000;
+/** Smallest area of a cell in px², on a small treemap where the budget alone would allow less. */
+const MIN_AREA = 36;
 
 const el = ref<HTMLElement | null>(null);
 const size = ref({ w: 0, h: 0 });
@@ -100,32 +108,58 @@ function squarify(items: StorageNode[], rect: Rect): { node: StorageNode; rect: 
   return out;
 }
 
-function layout(node: StorageNode, rect: Rect, depth: number, out: Cell[]) {
-  for (const { node: child, rect: r } of squarify(node.children, rect)) {
+/** The grouped cell has no category: real files always have one. */
+const isGroup = (n: StorageNode) => !n.is_dir && !n.category;
+
+/** `node`'s children to draw in `rect`: those smaller than `minArea` become one group (children come
+ *  sorted by descending size, so they are the tail). */
+function visibleChildren(node: StorageNode, rect: Rect, minArea: number): StorageNode[] {
+  const total = node.children.reduce((s, n) => s + n.size, 0);
+  if (total <= 0) return node.children;
+  const minSize = (minArea * total) / (rect.w * rect.h);
+  const cut = node.children.findIndex((n) => n.size < minSize);
+  if (cut < 0) return node.children;
+  const small = node.children.slice(cut).filter((n) => n.size > 0);
+  if (small.length < 2) return node.children;
+  const name = `${small.length} smaller items`;
+  const group: StorageNode = {
+    name,
+    rel: node.rel ? `${node.rel}/${name}` : name,
+    size: small.reduce((s, n) => s + n.size, 0),
+    is_dir: false,
+    category: null,
+    children: [],
+  };
+  return [...node.children.slice(0, cut), group].sort((a, b) => b.size - a.size);
+}
+
+function layout(node: StorageNode, rect: Rect, depth: number, minArea: number, out: Cell[]) {
+  for (const { node: child, rect: r } of squarify(visibleChildren(node, rect, minArea), rect)) {
     if (r.w < 1 || r.h < 1) continue;
-    out.push({ node: child, rect: r, depth });
+    out.push({ node: child, rect: r, depth, parent: node });
     if (child.is_dir && depth < MAX_DEPTH && r.w > MIN_NEST && r.h > MIN_NEST + LABEL_H) {
-      layout(child, { x: r.x + PAD, y: r.y + LABEL_H, w: r.w - 2 * PAD, h: r.h - LABEL_H - PAD }, depth + 1, out);
+      layout(child, { x: r.x + PAD, y: r.y + LABEL_H, w: r.w - 2 * PAD, h: r.h - LABEL_H - PAD }, depth + 1, minArea, out);
     }
   }
 }
 
 const cells = computed<Cell[]>(() => {
   const out: Cell[] = [];
-  if (size.value.w > 0 && size.value.h > 0) layout(props.node, { x: 0, y: 0, w: size.value.w, h: size.value.h }, 0, out);
+  const { w, h } = size.value;
+  if (w > 0 && h > 0) layout(props.node, { x: 0, y: 0, w, h }, 0, Math.max(MIN_AREA, (w * h) / MAX_CELLS), out);
   return out;
 });
 
 const isAncestorOrSelf = (rel: string, of: string) =>
   rel === of || (of.startsWith(rel) && (of[rel.length] === "/" || of[rel.length] === "\\"));
 
-/** `rel` of the cell to outline: the highlighted node itself, else its deepest drawn ancestor. */
-const highlightRel = computed<string | null>(() => {
+/** The cell to outline: the highlighted node itself, else its deepest drawn ancestor. */
+const highlightCell = computed<Cell | null>(() => {
   const target = props.highlight?.rel;
   if (!target) return null;
-  let best: string | null = null;
+  let best: Cell | null = null;
   for (const c of cells.value) {
-    if (isAncestorOrSelf(c.node.rel, target) && (best === null || c.node.rel.length > best.length)) best = c.node.rel;
+    if (isAncestorOrSelf(c.node.rel, target) && (!best || c.node.rel.length > best.node.rel.length)) best = c;
   }
   return best;
 });
@@ -134,7 +168,17 @@ function style(c: Cell) {
   return { left: `${c.rect.x}px`, top: `${c.rect.y}px`, width: `${c.rect.w}px`, height: `${c.rect.h}px` };
 }
 function fill(c: Cell) {
-  return c.node.is_dir ? "transparent" : CATEGORY_COLOR[c.node.category ?? "other"];
+  if (c.node.is_dir) return "transparent";
+  return c.node.category ? CATEGORY_COLOR[c.node.category] : "var(--line)";
+}
+/** What a click opens: a folder, or for a group the folder it belongs to unless already shown. */
+function opens(c: Cell): StorageNode | null {
+  if (c.node.is_dir) return c.node;
+  return isGroup(c.node) && c.parent !== props.node ? c.parent : null;
+}
+function open(c: Cell) {
+  const target = opens(c);
+  if (target) emit("open", target);
 }
 function showLabel(c: Cell) {
   return c.rect.w > 48 && c.rect.h > LABEL_H;
@@ -143,24 +187,32 @@ function showLabel(c: Cell) {
 
 <template>
   <div ref="el" class="relative w-full h-full overflow-hidden bg-bg-3 rounded-md" @mouseleave="emit('hover', null)">
-    <div
-      v-for="c in cells"
-      :key="c.node.rel || '/'"
-      class="absolute overflow-hidden border"
-      :class="[
-        c.node.is_dir ? 'border-line cursor-zoom-in hover:border-fg-dim' : 'border-bg hover:brightness-125',
-        c.node.rel === highlightRel && 'outline-2 -outline-offset-2 outline-accent brightness-125',
-      ]"
-      :style="{ ...style(c), background: fill(c), zIndex: c.depth }"
-      :title="`${c.node.rel}\n${formatBytes(c.node.size)}`"
-      @mouseover.stop="emit('hover', c.node)"
-      @click.stop="c.node.is_dir && emit('open', c.node)"
-    >
-      <span
-        v-if="showLabel(c)"
-        class="block px-1 text-[11px] leading-4 whitespace-nowrap overflow-hidden text-ellipsis pointer-events-none"
-        :class="c.node.is_dir ? 'text-fg' : 'text-on-swatch'"
-      >{{ c.node.name }}</span>
+    <!-- v-memo: `highlight` changes on every mouse move and must not walk the cells. -->
+    <div v-memo="[cells]">
+      <div
+        v-for="c in cells"
+        :key="c.node.rel || '/'"
+        class="absolute overflow-hidden border"
+        :class="[
+          c.node.is_dir ? 'border-line hover:border-fg-dim' : 'border-bg hover:brightness-125',
+          opens(c) && 'cursor-zoom-in',
+        ]"
+        :style="{ ...style(c), background: fill(c), zIndex: c.depth }"
+        :title="`${c.node.rel}\n${formatBytes(c.node.size)}`"
+        @mouseover.stop="emit('hover', c.node)"
+        @click.stop="open(c)"
+      >
+        <span
+          v-if="showLabel(c)"
+          class="block px-1 text-[11px] leading-4 whitespace-nowrap overflow-hidden text-ellipsis pointer-events-none"
+          :class="c.node.is_dir ? 'text-fg' : isGroup(c.node) ? 'text-fg-dim' : 'text-on-swatch'"
+        >{{ c.node.name }}</span>
+      </div>
     </div>
+    <div
+      v-if="highlightCell"
+      class="absolute pointer-events-none outline-2 -outline-offset-2 outline-accent"
+      :style="{ ...style(highlightCell), zIndex: MAX_DEPTH + 2 }"
+    ></div>
   </div>
 </template>

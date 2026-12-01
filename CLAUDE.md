@@ -136,7 +136,9 @@ none), drawn in the Lucide style.
    size. Categories (`FileCategory`): `sample` (wav/aif/aiff/flac), `multi_sample` (.elmulti), `project` (anything
    under a top-level `Projects/` or `User/Projects/`), `midi`, `other`. `largest` = top 50 files. The squarified layout lives in
    `components/Treemap.vue` (files coloured by category, folders nested up to 4 levels, click a folder to zoom,
-   breadcrumb to go back up); the store keeps the zoom path and the hovered node in `shallowRef`s (the tree is big and
+   breadcrumb to go back up; one DOM element per cell is the cost on a big folder, so about 3000 cells at most are
+   drawn, the smallest children of a folder sharing one "N smaller items" cell, and the cells sit under a `v-memo`
+   with the highlight as a separate overlay, so a mouse move never re-renders them); the store keeps the zoom path and the hovered node in `shallowRef`s (the tree is big and
    never mutated, deep reactivity would cost seconds). Next to it, `components/StorageTree.vue`
    is an ncdu-style listing of the folder shown in the treemap: children biggest first, folders unfold in place
    (the view keeps the set of unfolded `rel` paths), bars relative to that folder. Hovering a row outlines its cell in
