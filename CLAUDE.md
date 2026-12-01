@@ -237,10 +237,12 @@ none), drawn in the Lucide style.
    (nearest to C3 among equals; a drum kit's pads sit on C4…C5), W / X on AZERTY (Z / X on QWERTY) = octave down / up, velocity 100; a drum kit (8 samples at
    most) gets 8 pad keys instead, Q S D F G H J K (`DRUM_KEYS`) playing its key zones in order, no black keys, no octave;
    the panel draws the same keys (clickable) with the labels learnt from the keys pressed. `live_note(note,
-   velocity)` (0 = off) and `live_all_off` (window blur) feed `live::LiveSource`, a never-ending rodio source the
-   `Player` keeps on its own sink (`Cmd::Live`) next to the sound playing: events read every 32 frames, voices
+   velocity)` (0 = off) and `live_all_off` (window blur) feed `live::LiveSource`, the voices the instrument's
+   own audio output plays (`live::open`: a cpal stream on its own thread, buffer fixed at 256 frames, the device's
+   default if refused, rendered at the device's rate; rodio's default buffer added ~75 ms), apart from the `Player`: events read every 32 frames, voices
    through the sampler's `SlotPlayer` (same zone / layer choice, transposition, trims, loops), 2 ms attack, 0.4 s
-   release, 32 voices, soft clip above 0.8. Leaving the preset, the folder or the tool calls `disarm_live`. A warning
+   release, 32 voices, a limiter holding the mix to 0.9 (peak envelope, 1 ms down, 200 ms back up: a chord is
+   turned down, not clipped), soft clip above 0.95 for what slips through. Leaving the preset, the folder or the tool calls `disarm_live`. A warning
    says only the samples are heard: effects and the synth parameters (tune, filter, envelopes, LFOs, arpeggiator,
    values 0..1 whose scale Elektron does not document) are left out.
    Under it, the preset's category and tags, then its **setup** (`preset_setup(root, rel)`, `preset_setup.rs`):
@@ -409,7 +411,8 @@ src/
   preset, envelope of a loaded sample, presets listed and read as their multi-sample; tvpst: Multi / Drum / One-Shot
   presets as a multi-sample with card-relative paths, Grainer / empty / off-card presets refused; preset_setup: Multi sections (values, active
   rules, FX named, controllers, arp steps, raw groups in file order) and Drum pads with their samples; live: note held then
-  released to silence, nearest zone and all-off, voice cap and mix within full scale; decode: WAV header and samples, peaks over both channels, 60 Hz / 800 Hz / 10 kHz sines land in the low / mid / high band
+  released to silence, nearest zone and all-off, voice cap and mix within full scale, six-note chord limited without
+  flattening the wave, device rate and channels; decode: WAV header and samples, peaks over both channels, 60 Hz / 800 Hz / 10 kHz sines land in the low / mid / high band
 - convert: pitch, length, level and layout kept (16-bit, 24-bit, float; 44.1 and 96 kHz), truncated copy caught, only unused
   files planned (used and wavetable skipped), in place through the work folder, cancel leaves the card untouched,
   unreadable reference blocks the run, interrupted work folder refused, metadata chunks carried over in order with

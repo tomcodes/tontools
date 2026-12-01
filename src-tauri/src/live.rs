@@ -35,8 +35,14 @@ pub const RELEASE_SECS: f64 = 0.4;
 const STEAL_SECS: f64 = 0.01;
 /// Share of the distance to the master volume covered per frame (as in `audio::BufferSource`).
 const MASTER_SMOOTHING: f32 = 0.001;
-/// Above this level the mix is bent smoothly instead of clipping: chords add up.
-const SOFT_KNEE: f32 = 0.8;
+/// Peak level the limiter holds the mix to: chords add up, the level comes down instead of the
+/// waveform being clipped.
+const LIMIT: f32 = 0.9;
+/// How fast the limiter pulls the level down (the attack of a chord) and lets it back up.
+const LIMIT_ATTACK_SECS: f64 = 0.001;
+const LIMIT_RELEASE_SECS: f64 = 0.2;
+/// Safety after the limiter, for what its 1 ms attack lets through: bent smoothly above this level.
+const SOFT_KNEE: f32 = 0.95;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum LiveEvent {
@@ -76,6 +82,12 @@ pub struct LiveSource {
     gain: f32,
     until_events: u32,
     attack_frames: f64,
+    /// Limiter: the mix's peak envelope (rises at once, decays over the release), the gain applied
+    /// (1 = untouched), how fast that gain comes down, and the envelope's decay per frame.
+    limit_env: f32,
+    limit_gain: f32,
+    limit_down: f32,
+    limit_decay: f32,
 }
 
 /// A live source on `instrument` rendering at `rate`, and the sender its events go through.
@@ -83,7 +95,21 @@ pub fn source(instrument: Arc<Instrument>, master: Arc<AtomicU32>, rate: u32) ->
     let (tx, rx) = std::sync::mpsc::channel();
     let gain = f32::from_bits(master.load(Ordering::Relaxed));
     let rate = rate.max(1);
-    let src = LiveSource { instrument, events: rx, voices: Vec::new(), rate, master, gain, until_events: 0, attack_frames: ATTACK_SECS * rate as f64 };
+    let coeff = |secs: f64| (1.0 - (-1.0 / (secs * rate as f64)).exp()) as f32;
+    let src = LiveSource {
+        instrument,
+        events: rx,
+        voices: Vec::new(),
+        rate,
+        master,
+        gain,
+        until_events: 0,
+        attack_frames: ATTACK_SECS * rate as f64,
+        limit_env: 0.0,
+        limit_gain: 1.0,
+        limit_down: coeff(LIMIT_ATTACK_SECS),
+        limit_decay: 1.0 - coeff(LIMIT_RELEASE_SECS),
+    };
     (src, tx)
 }
 
@@ -168,9 +194,20 @@ impl LiveSource {
             r += b * g;
             true
         });
+        // Limiter on a peak envelope: it does not rise again between two crests of a wave, so the
+        // level comes down over ~1 ms when a chord starts and back up over the release.
+        let peak = l.abs().max(r.abs());
+        self.limit_env = peak.max(self.limit_env * self.limit_decay);
+        let wanted = if self.limit_env > LIMIT { LIMIT / self.limit_env } else { 1.0 };
+        if wanted < self.limit_gain {
+            self.limit_gain += (wanted - self.limit_gain) * self.limit_down;
+        } else {
+            self.limit_gain = wanted;
+        }
         let target = f32::from_bits(self.master.load(Ordering::Relaxed));
         self.gain += (target - self.gain) * MASTER_SMOOTHING;
-        (soft_clip(l * self.gain), soft_clip(r * self.gain))
+        let g = self.gain * self.limit_gain;
+        (soft_clip(l * g), soft_clip(r * g))
     }
 
     /// Fills an interleaved buffer of `channels` channels: left and right on the first two, their
@@ -319,6 +356,27 @@ mod tests {
     }
 
     #[test]
+    fn a_chord_is_turned_down_not_clipped() {
+        // Six notes of a sine at 0.5 each: about 2.6 at the peak once summed.
+        let len = 48_000;
+        let sine: Vec<f32> = (0..len).map(|i| 0.5 * (i as f32 * 440.0 * std::f32::consts::TAU / RATE as f32).sin()).collect();
+        let mut multi = ElMulti::new("S");
+        multi.key_zones.push(KeyZone { pitch: 60, key_center: 60.0, velocity_layers: vec![VelocityLayer { velocity: 0.0, strategy: "Forward".into(), sample_slots: vec![SampleSlot::new("s.wav")] }] });
+        let slot = Arc::new(LoadedSlot { channels: 1, sample_rate: RATE, samples: sine, frames: len as u64 });
+        let (mut src, tx) = source(Arc::new(Instrument { multi, slots: vec![vec![Some(slot)]] }), master(), RATE);
+        for _ in 0..6 {
+            tx.send(LiveEvent::NoteOn { note: 60, velocity: 127 }).unwrap();
+        }
+        let out = frames(&mut src, 9_600);
+        let settled = &out[4_800..];
+        let peak = settled.iter().fold(0f32, |m, s| m.max(s.abs()));
+        assert!(peak <= LIMIT + 0.01 && peak > LIMIT - 0.05, "held at the limit: {peak}");
+        // Still a sine, not a square: most of the cycle sits well below the peak.
+        let near_peak = settled.iter().filter(|s| s.abs() > 0.97 * peak).count() as f32 / settled.len() as f32;
+        assert!(near_peak < 0.2, "the waveform is not flattened: {near_peak}");
+    }
+
+    #[test]
     fn follows_the_device_rate_and_fills_its_channels() {
         // At 44.1 kHz a 48 kHz sample lasts longer in output frames, and the release too.
         let (mut src, tx) = source(instrument(4_800), master(), 44_100);
@@ -333,10 +391,3 @@ mod tests {
         assert!(mono.iter().all(|&x| x != 9.0));
     }
 }
-#[cfg(test)]
-mod tmp_dev { use super::*; #[test] #[ignore] fn opens() {
-  let mut multi = ElMulti::new("T"); multi.key_zones.push(crate::elmulti::KeyZone { pitch: 60, key_center: 60.0, velocity_layers: vec![] });
-  let (out, tx) = open(Arc::new(Instrument { multi, slots: vec![vec![]] }), Arc::new(AtomicU32::new(0f32.to_bits()))).unwrap();
-  tx.send(LiveEvent::AllOff).unwrap();
-  std::thread::sleep(std::time::Duration::from_secs(4)); drop(out); eprintln!("opened fine");
-} }
