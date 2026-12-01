@@ -385,7 +385,28 @@ export interface AudioMeta {
 export interface SampleMeta {
   rel: string;
   meta: AudioMeta | null;
+  /** For a preset (`.tvpst`): its machine and the size of its multi-sample. */
+  preset: PresetMeta | null;
   error: string | null;
+}
+
+/** A Tonverk preset listed in Samples (src-tauri/src/library.rs). */
+export interface PresetMeta {
+  machine: "One-Shot" | "Multi" | "Drum";
+  key_zones: number;
+  /** Distinct sample files it plays. */
+  samples: number;
+}
+
+/** A preset armed for playing from the computer keyboard (src-tauri/src/commands.rs). */
+export interface ArmedPreset {
+  machine: PresetMeta["machine"];
+  key_zones: number;
+  /** Lowest and highest key zone (MIDI). */
+  low: number;
+  high: number;
+  /** Sample files that could not be read: their notes are silent. */
+  missing: string[];
 }
 
 /** Loop or one-shot (src-tauri/src/loop_hint.rs): `metadata` is certain, `name` a guess. */

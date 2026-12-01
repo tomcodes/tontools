@@ -16,6 +16,8 @@ use crate::{backup, elmulti, project, tvpst};
 /// Folders listed on a card, in this order: the user's files, then the factory library.
 pub const ROOTS: [&str; 2] = ["User", "Elektron"];
 const AUDIO_EXT: &[&str] = &["wav", "aif", "aiff", "flac"];
+/// Tonverk presets, listed with the samples: auditioning one plays a sequence through its samples.
+pub const PRESET_EXT: &str = "tvpst";
 /// Longest audition, in samples (all channels): about 9 minutes of 48 kHz stereo, ~200 MB decoded.
 const MAX_AUDITION_SAMPLES: u64 = 50_000_000;
 
@@ -42,8 +44,20 @@ const PROGRESS_EVERY: std::time::Duration = std::time::Duration::from_millis(100
 pub struct SampleMeta {
     pub rel: String,
     pub meta: Option<AudioMeta>,
+    /// For a preset (`.tvpst`): its machine and the size of its multi-sample.
+    #[serde(default)]
+    pub preset: Option<PresetMeta>,
     /// Why the header could not be read.
     pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PresetMeta {
+    /// `One-Shot`, `Multi` or `Drum`.
+    pub machine: String,
+    pub key_zones: u32,
+    /// Distinct sample files the preset plays.
+    pub samples: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -141,7 +155,8 @@ pub fn list_with_progress(root: &Path, mut on_progress: impl FnMut(&ListProgress
     report("Finding files", 0, 0, true);
     let mut paths: Vec<PathBuf> = Vec::new();
     for e in walk(&root) {
-        if AUDIO_EXT.contains(&ext_of(e.path()).as_str()) {
+        let ext = ext_of(e.path());
+        if AUDIO_EXT.contains(&ext.as_str()) || ext == PRESET_EXT {
             paths.push(e.into_path());
             report("Finding files", paths.len() as u64, 0, false);
         }
@@ -166,14 +181,41 @@ fn resolve(root: &Path, rel: &str) -> Result<PathBuf, String> {
     Ok(root.join(p))
 }
 
+/// Whether `rel` is a Tonverk preset rather than an audio file.
+pub fn is_preset(rel: &str) -> bool {
+    ext_of(Path::new(rel)) == PRESET_EXT
+}
+
+fn preset_meta(s: &tvpst::PresetSound) -> PresetMeta {
+    let mut samples: Vec<&str> = s.multi.key_zones.iter().flat_map(|z| &z.velocity_layers).flat_map(|l| &l.sample_slots).map(|x| x.sample.as_str()).collect();
+    samples.sort_unstable();
+    samples.dedup();
+    PresetMeta { machine: s.machine.into(), key_zones: s.multi.key_zones.len() as u32, samples: samples.len() as u32 }
+}
+
+/// A preset of the folder browsed, read as the multi-sample it plays.
+pub fn preset(root: &Path, rel: &str) -> Result<(PathBuf, tvpst::PresetSound), String> {
+    let path = resolve(&browsed(root)?, rel)?;
+    let sound = tvpst::sound(&path)?;
+    Ok((path, sound))
+}
+
 /// Headers of the given files (relative to the folder browsed), in the same order.
 pub fn metas(root: &Path, rels: &[String]) -> Result<Vec<SampleMeta>, String> {
     let root = browsed(root)?;
     Ok(rels
         .iter()
-        .map(|rel| match resolve(&root, rel).and_then(|p| decode::meta(&p)) {
-            Ok(meta) => SampleMeta { rel: rel.clone(), meta: Some(meta), error: None },
-            Err(e) => SampleMeta { rel: rel.clone(), meta: None, error: Some(e) },
+        .map(|rel| {
+            if is_preset(rel) {
+                return match resolve(&root, rel).and_then(|p| tvpst::sound(&p)) {
+                    Ok(s) => SampleMeta { rel: rel.clone(), meta: None, preset: Some(preset_meta(&s)), error: None },
+                    Err(e) => SampleMeta { rel: rel.clone(), meta: None, preset: None, error: Some(e) },
+                };
+            }
+            match resolve(&root, rel).and_then(|p| decode::meta(&p)) {
+                Ok(meta) => SampleMeta { rel: rel.clone(), meta: Some(meta), preset: None, error: None },
+                Err(e) => SampleMeta { rel: rel.clone(), meta: None, preset: None, error: Some(e) },
+            }
         })
         .collect())
 }
@@ -290,14 +332,14 @@ mod tests {
     fn lists_user_and_factory_audio_without_junk() {
         let root = card("list");
         let rels: Vec<String> = list(&root).unwrap().into_iter().map(|f| f.rel).collect();
-        assert_eq!(rels, ["Elektron/Lib/factory.WAV", "User/Multi-sampled Instruments/K/K_C4.wav", "User/Single Samples/loose.wav"]);
+        assert_eq!(rels, ["Elektron/Lib/factory.WAV", "Elektron/Lib/KIT.tvpst", "User/Multi-sampled Instruments/K/K_C4.wav", "User/Single Samples/loose.wav"], "presets listed too");
         let other: Vec<String> = list(&root.join("User")).unwrap().into_iter().map(|f| f.rel).collect();
         assert_eq!(other, ["Multi-sampled Instruments/K/K_C4.wav", "Single Samples/loose.wav"], "any folder, whole, relative to it");
         assert!(list(&root.join("missing")).is_err());
         let mut phases = Vec::new();
         list_with_progress(&root, |p| phases.push((p.phase.clone(), p.done, p.total))).unwrap();
         assert_eq!(phases.first().unwrap(), &("Finding files".to_string(), 0, 0));
-        assert_eq!(phases.last().unwrap(), &("Reading sizes".to_string(), 3, 3));
+        assert_eq!(phases.last().unwrap(), &("Reading sizes".to_string(), 4, 4));
     }
 
     #[test]
@@ -309,6 +351,18 @@ mod tests {
         assert!(m[1].error.is_some());
         assert!(m[2].error.as_deref().unwrap().contains("not a path inside"));
         assert!(load(&root, "../x.wav", 10).is_err());
+    }
+
+    #[test]
+    fn reads_a_preset_as_its_multi_sample() {
+        let root = card("preset");
+        let m = metas(&root, &["Elektron/Lib/KIT.tvpst".into()]).unwrap();
+        assert_eq!(m[0].preset, Some(PresetMeta { machine: "One-Shot".into(), key_zones: 1, samples: 1 }));
+        assert!(m[0].meta.is_none() && m[0].error.is_none());
+        let (_, sound) = preset(&root, "Elektron/Lib/KIT.tvpst").unwrap();
+        assert_eq!(sound.card_root, root);
+        assert_eq!(sound.multi.key_zones[0].velocity_layers[0].sample_slots[0].sample, "Elektron/Lib/factory.WAV");
+        assert!(preset(&root, "../KIT.tvpst").is_err());
     }
 
     #[test]

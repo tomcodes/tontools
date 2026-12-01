@@ -18,10 +18,11 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::elmulti::{ElMulti, LoopMode};
+use crate::elmulti::{ElMulti, LoopMode, SampleSlot};
 use crate::templates::NoteEvent;
 use crate::wav::WavFile;
 
@@ -37,9 +38,10 @@ pub struct LoadedSlot {
     pub frames: u64,
 }
 
+/// Decoded slots by path. Shared (`Arc`) so the live player can hold them on the audio thread.
 #[derive(Default)]
 pub struct SlotCache {
-    slots: HashMap<PathBuf, Result<LoadedSlot, String>>,
+    slots: HashMap<PathBuf, Result<Arc<LoadedSlot>, String>>,
 }
 
 impl SlotCache {
@@ -48,11 +50,11 @@ impl SlotCache {
         self.slots.entry(path.to_path_buf()).or_insert_with(|| {
             let mut wav = WavFile::open(path)?;
             let samples = wav.read_all()?;
-            Ok(LoadedSlot { channels: wav.spec.channels as usize, sample_rate: wav.spec.sample_rate, samples, frames: wav.frames })
+            Ok(Arc::new(LoadedSlot { channels: wav.spec.channels as usize, sample_rate: wav.spec.sample_rate, samples, frames: wav.frames }))
         });
     }
 
-    pub fn get(&self, path: &Path) -> Option<&Result<LoadedSlot, String>> {
+    pub fn get(&self, path: &Path) -> Option<&Result<Arc<LoadedSlot>, String>> {
         self.slots.get(path)
     }
 
@@ -155,15 +157,81 @@ fn sample_at(slot: &LoadedSlot, ch: usize, pos: f64, end: u64) -> f32 {
     ((a * t + b) * t + c) * t + p1
 }
 
-struct Voice<'a> {
-    slot: &'a LoadedSlot,
+/// One sample slot played at one pitch: where the playhead is, how fast it moves, where it ends and
+/// how it loops. Shared by the offline render and the live player (`live.rs`).
+pub struct SlotPlayer {
     /// Source frames advanced per output frame.
     step: f64,
     pos: f64,
-    start_frame: u64,
-    off_frame: u64,
     end: u64,
     loop_: Option<(f64, f64, f64, bool)>, // start, end, crossfade, keep on release
+}
+
+impl SlotPlayer {
+    /// `note` played on `slot_def` (its trims and loop) of a key zone centred on `key_center`.
+    pub fn new(slot_def: &SampleSlot, loaded: &LoadedSlot, note: u8, key_center: f64) -> Self {
+        let ratio = 2f64.powf((note as f64 - key_center) / 12.0);
+        let step = ratio * loaded.sample_rate as f64 / OUT_RATE as f64;
+        let trim_start = slot_def.trim_start.unwrap_or(0).min(loaded.frames);
+        let end = slot_def.trim_end.map(|t| t.min(loaded.frames)).unwrap_or(loaded.frames).max(trim_start);
+        let loop_ = match (slot_def.loop_mode, slot_def.loop_start, slot_def.loop_end) {
+            (Some(LoopMode::Forward), Some(ls), Some(le)) if le > ls && le <= end => {
+                Some((ls as f64, le as f64, slot_def.loop_crossfade.unwrap_or(0).min(le - ls) as f64, slot_def.keep_looping_on_release.unwrap_or(false)))
+            }
+            _ => None,
+        };
+        Self { step, pos: trim_start as f64, end, loop_ }
+    }
+
+    /// Output frames the sample lasts at most when played through once from its start.
+    fn frames_once(&self) -> u64 {
+        ((self.end as f64 - self.pos).max(0.0) / self.step).ceil() as u64
+    }
+
+    /// Loops after note-off (`keep-looping-on-release`).
+    fn keeps_looping(&self) -> bool {
+        self.loop_.map(|l| l.3).unwrap_or(false)
+    }
+
+    /// The next output frame (left, right), then advances; `None` once the sample has ended.
+    /// `held`: the key is still down. Released, the loop only goes on with keep-looping-on-release.
+    pub fn next(&mut self, slot: &LoadedSlot, held: bool) -> Option<(f32, f32)> {
+        if self.pos >= self.end as f64 {
+            return None;
+        }
+        let looping = self.loop_.is_some() && (held || self.keeps_looping());
+        let frame = match self.loop_ {
+            Some((ls, le, xf, _)) if looping && xf > 0.0 && self.pos > le - xf => {
+                // Crossfade the tail of the loop with the frames before loop start.
+                let t = ((self.pos - (le - xf)) / xf) as f32;
+                let alt = self.pos - (le - ls);
+                (
+                    sample_at(slot, 0, self.pos, self.end) * (1.0 - t) + sample_at(slot, 0, alt, self.end) * t,
+                    sample_at(slot, 1, self.pos, self.end) * (1.0 - t) + sample_at(slot, 1, alt, self.end) * t,
+                )
+            }
+            _ => (sample_at(slot, 0, self.pos, self.end), sample_at(slot, 1, self.pos, self.end)),
+        };
+        self.pos += self.step;
+        if let Some((ls, le, _, _)) = self.loop_ {
+            if looping && self.pos >= le {
+                self.pos -= le - ls;
+            }
+        }
+        Some(frame)
+    }
+}
+
+/// Level of a note from its velocity: velocity shapes the level a little, on top of the layer it picks.
+pub fn velocity_gain(velocity: u8) -> f32 {
+    (velocity as f32 / 127.0).powf(1.5) * 0.5 + 0.5
+}
+
+struct Voice<'a> {
+    slot: &'a LoadedSlot,
+    play: SlotPlayer,
+    start_frame: u64,
+    off_frame: u64,
     release_frames: f64,
     gain: f32,
 }
@@ -228,28 +296,14 @@ pub fn render_with_progress(
                 continue;
             }
         };
-        let ratio = 2f64.powf((e.note as f64 - zone.key_center) / 12.0);
-        let step = ratio * loaded.sample_rate as f64 / OUT_RATE as f64;
-        let trim_start = slot_def.trim_start.unwrap_or(0).min(loaded.frames);
-        let end = slot_def.trim_end.map(|t| t.min(loaded.frames)).unwrap_or(loaded.frames).max(trim_start);
-        let loop_ = match (slot_def.loop_mode, slot_def.loop_start, slot_def.loop_end) {
-            (Some(LoopMode::Forward), Some(ls), Some(le)) if le > ls && le <= end => {
-                Some((ls as f64, le as f64, slot_def.loop_crossfade.unwrap_or(0).min(le - ls) as f64, slot_def.keep_looping_on_release.unwrap_or(false)))
-            }
-            _ => None,
-        };
+        let play = SlotPlayer::new(slot_def, loaded, e.note, zone.key_center);
         let start_frame = (e.beat * spb * OUT_RATE as f64).round() as u64;
         let off_frame = start_frame + (e.beats * spb * OUT_RATE as f64).round() as u64;
         let release_frames = (release_secs.max(0.001) * OUT_RATE as f64).round();
         // Worst case length: the whole remaining sample after note-off, or the release when looping.
-        let after_off = if loop_.map(|l| l.3).unwrap_or(false) {
-            release_frames as u64
-        } else {
-            (((end - trim_start) as f64) / step).ceil() as u64 + release_frames as u64
-        };
+        let after_off = if play.keeps_looping() { release_frames as u64 } else { play.frames_once() + release_frames as u64 };
         total_frames = total_frames.max(off_frame + after_off + 1);
-        let gain = (e.velocity as f32 / 127.0).powf(1.5) * 0.5 + 0.5; // velocity also shapes level a little
-        voices.push(Voice { slot: loaded, step, pos: trim_start as f64, start_frame, off_frame, end, loop_, release_frames, gain });
+        voices.push(Voice { slot: loaded, play, start_frame, off_frame, release_frames, gain: velocity_gain(e.velocity) });
     }
 
     let total_frames = total_frames.max(1);
@@ -259,16 +313,8 @@ pub fn render_with_progress(
         if n % 4 == 0 {
             on_progress(&RenderProgress { phase: "Rendering notes".into(), done: n as u64, total: voice_count });
         }
-        let mut looping = v.loop_.is_some();
         for f in v.start_frame..total_frames {
             let released = f >= v.off_frame;
-            if released {
-                if let Some((_, _, _, keep)) = v.loop_ {
-                    if !keep {
-                        looping = false;
-                    }
-                }
-            }
             let env = if released {
                 let r = (f - v.off_frame) as f64 / v.release_frames;
                 if r >= 1.0 {
@@ -278,30 +324,11 @@ pub fn render_with_progress(
             } else {
                 1.0
             };
-            if v.pos >= v.end as f64 {
-                break;
-            }
+            let Some((l, r)) = v.play.next(v.slot, !released) else { break };
             let g = env * v.gain;
-            let (l, r) = match v.loop_ {
-                Some((ls, le, xf, _)) if looping && xf > 0.0 && v.pos > le - xf => {
-                    // Crossfade the tail of the loop with the frames before loop start.
-                    let t = ((v.pos - (le - xf)) / xf) as f32;
-                    let alt = v.pos - (le - ls);
-                    let a = (sample_at(v.slot, 0, v.pos, v.end) * (1.0 - t) + sample_at(v.slot, 0, alt, v.end) * t,
-                             sample_at(v.slot, 1, v.pos, v.end) * (1.0 - t) + sample_at(v.slot, 1, alt, v.end) * t);
-                    a
-                }
-                _ => (sample_at(v.slot, 0, v.pos, v.end), sample_at(v.slot, 1, v.pos, v.end)),
-            };
             let i = f as usize * 2;
             mix[i] += l * g;
             mix[i + 1] += r * g;
-            v.pos += v.step;
-            if let Some((ls, le, _, _)) = v.loop_ {
-                if looping && v.pos >= le {
-                    v.pos -= le - ls;
-                }
-            }
         }
     }
 

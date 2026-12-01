@@ -7,6 +7,7 @@ pub mod elmulti;
 pub mod generate;
 pub mod health;
 pub mod library;
+pub mod live;
 pub mod loop_finder;
 pub mod loop_hint;
 pub mod midi;
@@ -33,6 +34,7 @@ pub fn run() {
         .manage(convert::ConvertControl::default())
         .manage(commands::PreviewState::default())
         .manage(commands::AuditionState::default())
+        .manage(commands::LiveState::default())
         .invoke_handler(tauri::generate_handler![
             commands::default_params,
             commands::compute_plan,
@@ -75,6 +77,10 @@ pub fn run() {
             commands::audition_sample,
             commands::seek_audition,
             commands::stop_audition,
+            commands::arm_preset,
+            commands::disarm_live,
+            commands::live_note,
+            commands::live_all_off,
             commands::set_audition_loop,
             commands::scan_junk,
             commands::delete_junk,

@@ -1,7 +1,7 @@
 import { defineStore } from "pinia";
 import { computed, reactive, ref, shallowRef, triggerRef, watch } from "vue";
 import { api } from "../api";
-import type { AuditionWave, ListProgress, LoopHint, SampleFile, SampleMeta, Waveform } from "../types";
+import type { ArmedPreset, AuditionWave, ListProgress, LoopHint, SampleFile, SampleMeta, Waveform } from "../types";
 import { useCardStore } from "./card";
 
 /** A folder of the tree: its sub-folders and files mixed in name order, and the number of files below it. */
@@ -33,6 +33,24 @@ export const WAVE_POINTS = 800;
 const MAX_RESULTS = 500;
 /** Name order of a file browser: case-insensitive, numbers by value ("Kick 2" before "Kick 10"). */
 const byName = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" }).compare;
+
+/** A Tonverk preset, listed with the samples: highlighting it arms it for the computer keyboard. */
+export const isPreset = (rel: string) => rel.toLowerCase().endsWith(".tvpst");
+
+/** Computer keyboard → semitones above the octave's C, by physical key (`KeyboardEvent.code`, named
+ *  after the QWERTY layout), as Ableton Live lays it out: the middle letter row plays the white keys
+ *  (Q S D F… on AZERTY, A S D F… on QWERTY), the row above the black keys. */
+export const KEY_NOTES: Record<string, number> = {
+  KeyA: 0, KeyW: 1, KeyS: 2, KeyE: 3, KeyD: 4, KeyF: 5, KeyT: 6, KeyG: 7, KeyY: 8, KeyH: 9, KeyU: 10, KeyJ: 11,
+  KeyK: 12, KeyO: 13, KeyL: 14, KeyP: 15, Semicolon: 16,
+};
+/** Octave down / up, as in Ableton Live: W / X on AZERTY, Z / X on QWERTY. */
+export const OCTAVE_DOWN = "KeyZ";
+export const OCTAVE_UP = "KeyX";
+/** MIDI note of the first key at octave shift 0: C3 (60 = C4). */
+const BASE_NOTE = 48;
+/** Velocity of the notes played from the keyboard. */
+export const LIVE_VELOCITY = 100;
 
 const baseName = (rel: string) => rel.slice(rel.lastIndexOf("/") + 1);
 const parentOf = (rel: string) => (rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : "");
@@ -118,6 +136,15 @@ export const useSamplesStore = defineStore("samples", () => {
   const loadingWave = ref(false);
   const auditionError = ref<string | null>(null);
   const playing = ref(false);
+  /** The preset armed for the computer keyboard, and its path; null while none is. */
+  const armed = shallowRef<ArmedPreset | null>(null);
+  const armedRel = ref<string | null>(null);
+  const arming = ref(false);
+  /** Octave shift of the computer keyboard (0: its first key is C3). */
+  const octave = ref(0);
+  /** Keys held down → the note each one started, so an octave change mid-chord still releases them. */
+  const held = reactive(new Map<string, number>());
+  const presetCount = computed(() => files.value.reduce((n, f) => n + (isPreset(f.rel) ? 1 : 0), 0));
   /** Repeat the sample being auditioned; switching it applies to the sound playing, no restart. */
   /** Loop forced on or off by the user for the session; null follows each sample's hint. */
   const loopOverride = ref<boolean | null>(null);
@@ -192,6 +219,7 @@ export const useSamplesStore = defineStore("samples", () => {
 
   watch(root, () => {
     stop();
+    disarm();
     files.value = [];
     byRel.value = new Map();
     top.value = [];
@@ -266,9 +294,80 @@ export const useSamplesStore = defineStore("samples", () => {
    * auditioned at once. */
   function pick(key: string) {
     cursor.value = key;
-    if (byRel.value.has(key)) void play(key);
+    if (byRel.value.has(key) && isPreset(key)) {
+      stop();
+      void arm(key);
+    } else if (byRel.value.has(key)) void play(key);
     else stop();
   }
+
+  /** A preset makes no sound when highlighted: its samples are loaded so the keyboard plays it. */
+  async function arm(rel: string) {
+    const dir = root.value;
+    if (!dir) return;
+    allOff();
+    selected.value = rel;
+    wave.value = null;
+    auditionError.value = null;
+    armed.value = null;
+    armedRel.value = rel;
+    arming.value = true;
+    try {
+      const a = await api.armPreset(dir, rel);
+      if (armedRel.value === rel) armed.value = a;
+    } catch (e) {
+      if (armedRel.value === rel && !String(e).includes("superseded")) auditionError.value = String(e);
+    } finally {
+      if (armedRel.value === rel) arming.value = false;
+    }
+  }
+
+  function disarm() {
+    if (!armedRel.value) return;
+    held.clear();
+    armed.value = null;
+    armedRel.value = null;
+    arming.value = false;
+    api.disarmLive().catch(() => {});
+  }
+  // Moving off the armed preset (a fold, ← to the parent…) puts it away.
+  watch(cursor, (k) => {
+    if (armedRel.value && k !== armedRel.value) disarm();
+  });
+
+  /** A key of the computer keyboard went down: true when it is one of the instrument's keys. */
+  function keyDown(code: string): boolean {
+    if (!armed.value) return false;
+    if (code === OCTAVE_DOWN || code === OCTAVE_UP) {
+      const next = octave.value + (code === OCTAVE_UP ? 1 : -1);
+      if (BASE_NOTE + next * 12 >= 0 && BASE_NOTE + next * 12 + 16 <= 127) octave.value = next;
+      return true;
+    }
+    const offset = KEY_NOTES[code];
+    if (offset === undefined) return false;
+    if (held.has(code)) return true; // auto-repeat
+    const note = BASE_NOTE + octave.value * 12 + offset;
+    held.set(code, note);
+    api.liveNote(note, LIVE_VELOCITY).catch(() => {});
+    return true;
+  }
+
+  function keyUp(code: string) {
+    const note = held.get(code);
+    if (note === undefined) return;
+    held.delete(code);
+    // Another key may hold the same note (after an octave change): release it only when none does.
+    if (![...held.values()].includes(note)) api.liveNote(note, 0).catch(() => {});
+  }
+
+  /** Releases every note: the window lost the focus, key-ups would be missed. */
+  function allOff() {
+    held.clear();
+    if (armedRel.value) api.liveAllOff().catch(() => {});
+  }
+
+  /** The note a key plays at the current octave. */
+  const keyNote = (offset: number) => BASE_NOTE + octave.value * 12 + offset;
 
   function toggle(rel: string) {
     stop();
@@ -308,6 +407,7 @@ export const useSamplesStore = defineStore("samples", () => {
     const row = cursorRow.value;
     if (!row) return;
     if (row.kind === "folder") toggle(row.key);
+    else if (isPreset(row.key)) return; // played from the keyboard
     else if (playing.value && selected.value === row.key) stop();
     else void play(row.key);
   }
@@ -348,6 +448,7 @@ export const useSamplesStore = defineStore("samples", () => {
   async function play(rel: string) {
     const dir = root.value;
     if (!dir) return;
+    if (isPreset(rel)) return void arm(rel); // a preset is played from the keyboard
     selected.value = rel;
     wave.value = null;
     auditionError.value = null;
@@ -425,6 +526,7 @@ export const useSamplesStore = defineStore("samples", () => {
   return {
     card, root, followsCard, onCard, setRoot, files, byRel, top, folders, listedFor, listing, listProgress, listPercent, error, used, metas, expanded, query, cursor, selected, wave, loadingWave,
     auditionError, playing, loopOverride, loopHint, looped, toggleLoop, autoLoop, position, searching, rows, cursorRow, cursorFolder,
+    presetCount, armed, armedRel, arming, octave, held, keyDown, keyUp, allOff, keyNote, disarm,
     detect, list, isUsed, pick, toggle, move, right, left, activate, play, seek, stop,
   };
 });

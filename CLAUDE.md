@@ -224,6 +224,22 @@ none), drawn in the Lucide style.
    done. Files converted by an older Convert to 48 kHz lost these chunks (the current one keeps them); leaving
    the tool stops the sound. Search (≥ 2 characters) replaces the tree with a flat list matching the whole path,
    500 results at most, navigated with the same keys.
+   **Presets**: `.tvpst` files are listed with the samples (`library::PRESET_EXT`; `sample_metas` gives `preset`
+   { machine, key_zones, samples } instead of a header, shown as the row's machine with a keyboard or drum icon).
+   Highlighting one plays nothing: `arm_preset(root, rel)` reads it as a multi-sample (`tvpst::sound`: the embedded
+   `gen_multi_mapping_slot` / `gen_drum_mapping_slot`, or one key zone at C4 holding `gen_oneshot_sample_slot`;
+   sample paths made relative to the card root, found as the parent of the preset's nearest `User` / `Elektron`
+   folder; Grainer refused), decodes the first slot of every layer (1.5 GB of f32 at most) and arms it on the audio
+   output (`live.rs`, `LiveState`). It is then played from the computer keyboard as in Ableton Live, by physical key
+   (`KeyboardEvent.code`, `KEY_NOTES` in `stores/samples.ts`): the middle letter row = white keys from C3 (Q on AZERTY,
+   A on QWERTY), the row above = black keys, W / X on AZERTY (Z / X on QWERTY) = octave down / up, velocity 100;
+   the panel draws the same keys (clickable) with the labels learnt from the keys pressed. `live_note(note,
+   velocity)` (0 = off) and `live_all_off` (window blur) feed `live::LiveSource`, a never-ending rodio source the
+   `Player` keeps on its own sink (`Cmd::Live`) next to the sound playing: events read every 32 frames, voices
+   through the sampler's `SlotPlayer` (same zone / layer choice, transposition, trims, loops), 2 ms attack, 0.4 s
+   release, 32 voices, soft clip above 0.8. Leaving the preset, the folder or the tool calls `disarm_live`. A warning
+   says only the samples are heard: effects and the synth parameters (tune, filter, envelopes, LFOs, arpeggiator,
+   values 0..1 whose scale Elektron does not document) are left out.
 
 7a. **Clean Up** (`CleanUpView`, `stores/cleanup.ts`) — `scan_junk(card)` (`health::find_junk`: a walk of `User/`
    only, the same junk / `.asd` files the check reports) lists them on opening; `delete_junk(card, paths)` removes
@@ -336,7 +352,7 @@ src-tauri/src/
   sampler.rs     offline multi-sample renderer (preview)
   templates.rs   preview note sequences
   thin.rs        Thin Out: lighter multi-sample from an existing .elmulti
-  tvpst.rs       Tonverk presets: files a .tvpst references
+  tvpst.rs       Tonverk presets: files a .tvpst references, the multi-sample it plays
   elmulti.rs     Elektron format
   audio.rs       sample playback (rodio), stream opened per playback
   backup.rs      SD card detection + mirror backup
@@ -348,6 +364,7 @@ src-tauri/src/
   library.rs     Samples: every audio file of the card, headers, used flags, audition
   decode.rs      WAV / AIFF / FLAC decoding for auditioning (symphonia)
   loop_hint.rs   loop or one-shot: acid / smpl / INST chunks, then the name
+  live.rs        live playing from the computer keyboard (note on / off, voices)
   loop_finder.rs stub
   notes.rs       note names
 src/
@@ -377,7 +394,9 @@ src/
 - loop_hint: name then folders, loop words beat one-shot words beat instruments, tempos, no false hit on notes /
   velocities or words inside words; acid (after an odd-sized data chunk), smpl and AIFF INST read
 - samples: User + factory listed without junk, any other folder listed whole relative to it, listing progress in two phases, headers read and paths off the card refused, used by .elmulti and factory
-  preset, envelope of a loaded sample; decode: WAV header and samples, peaks over both channels, 60 Hz / 800 Hz / 10 kHz sines land in the low / mid / high band
+  preset, envelope of a loaded sample, presets listed and read as their multi-sample; tvpst: Multi / Drum / One-Shot
+  presets as a multi-sample with card-relative paths, Grainer / empty / off-card presets refused; live: note held then
+  released to silence, nearest zone and all-off, voice cap and mix within full scale; decode: WAV header and samples, peaks over both channels, 60 Hz / 800 Hz / 10 kHz sines land in the low / mid / high band
 - convert: pitch, length, level and layout kept (16-bit, 24-bit, float; 44.1 and 96 kHz), truncated copy caught, only unused
   files planned (used and wavetable skipped), in place through the work folder, cancel leaves the card untouched,
   unreadable reference blocks the run, interrupted work folder refused, metadata chunks carried over in order with

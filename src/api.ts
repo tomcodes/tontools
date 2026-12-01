@@ -17,6 +17,7 @@ import type {
   SampleFile,
   ScanProgress,
   SampleMeta,
+  ArmedPreset,
   Waveform,
   AuditionWave,
   Usage,
@@ -116,6 +117,12 @@ export const api = {
   usedSamples: (card: string) => invoke<Usage>("used_samples", { card }),
   /** `looped`: forced by the user, or null to follow the file's loop hint. */
   auditionSample: (root: string, rel: string, points: number, looped: boolean | null) => invoke<Waveform>("audition_sample", { root, rel, points, looped }),
+  /** Decodes a preset's samples and arms it for playing from the computer keyboard. */
+  armPreset: (root: string, rel: string) => invoke<ArmedPreset>("arm_preset", { root, rel }),
+  disarmLive: () => invoke<void>("disarm_live"),
+  /** Note on (velocity 1..127) or off (velocity 0) on the armed preset. */
+  liveNote: (note: number, velocity: number) => invoke<void>("live_note", { note, velocity }),
+  liveAllOff: () => invoke<void>("live_all_off"),
   seekAudition: (rel: string, secs: number, looped: boolean) => invoke<void>("seek_audition", { rel, secs, looped }),
   onAuditionWave: (cb: (w: AuditionWave) => void): Promise<UnlistenFn> =>
     listen<AuditionWave>("audition-wave", (e) => cb(e.payload)),

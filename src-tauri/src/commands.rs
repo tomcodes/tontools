@@ -845,3 +845,111 @@ pub fn start_thin(app: AppHandle, path: PathBuf, options: ThinOptions, parent: P
         .map(|_| ())
         .map_err(|e| format!("cannot spawn thin thread: {e}"))
 }
+
+use crate::live::{self, Instrument, LiveEvent};
+
+/// The instrument played from the computer keyboard (Samples tool, on a preset).
+#[derive(Default)]
+pub struct LiveState {
+    /// Where note events go while an instrument is armed.
+    tx: std::sync::Mutex<Option<std::sync::mpsc::Sender<LiveEvent>>>,
+    /// Bumped by every arm and disarm: an instrument still loading when the user moved on is dropped.
+    generation: std::sync::atomic::AtomicU64,
+}
+
+/// Decoded audio kept in memory at most for one live instrument (f32 samples): beyond, arming is refused.
+const LIVE_MAX_BYTES: u64 = 1_500_000_000;
+
+/// A preset armed for live playing.
+#[derive(Clone, serde::Serialize)]
+pub struct ArmedPreset {
+    pub machine: String,
+    pub key_zones: u32,
+    /// Lowest and highest key zone (MIDI).
+    pub low: u8,
+    pub high: u8,
+    /// Sample files that could not be read: the notes going to them are silent.
+    pub missing: Vec<String>,
+}
+
+/// Reads a preset of the folder browsed as a multi-sample, decodes every sample slot, and arms it on
+/// the audio output: from then on `live_note` plays it. Replaces the instrument armed before.
+#[tauri::command]
+pub async fn arm_preset(player: State<'_, Player>, state: State<'_, LiveState>, root: PathBuf, rel: String) -> Result<ArmedPreset, String> {
+    let mine = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
+    let (instrument, armed) = blocking(move || -> Result<(Instrument, ArmedPreset), String> {
+        let (_, sound) = library::preset(&root, &rel)?;
+        let (low, high) = pitch_range(&sound.multi)?;
+        let mut cache = SlotCache::default();
+        let mut bytes = 0u64;
+        let mut missing = Vec::new();
+        let mut slots = Vec::with_capacity(sound.multi.key_zones.len());
+        for zone in &sound.multi.key_zones {
+            let mut layers = Vec::with_capacity(zone.velocity_layers.len());
+            for layer in &zone.velocity_layers {
+                let Some(def) = layer.sample_slots.first() else {
+                    layers.push(None);
+                    continue;
+                };
+                let path = sound.card_root.join(&def.sample);
+                let fresh = cache.get(&path).is_none();
+                cache.load(&path);
+                match cache.get(&path).expect("loaded above") {
+                    Ok(slot) => {
+                        if fresh {
+                            bytes += slot.samples.len() as u64 * 4;
+                            if bytes > LIVE_MAX_BYTES {
+                                return Err(format!("too big to play live: more than {:.1} GB of audio once decoded", LIVE_MAX_BYTES as f64 / 1e9));
+                            }
+                        }
+                        layers.push(Some(slot.clone()));
+                    }
+                    Err(e) => {
+                        if !missing.contains(&def.sample) {
+                            eprintln!("tontools: {}: {e}", def.sample);
+                            missing.push(def.sample.clone());
+                        }
+                        layers.push(None);
+                    }
+                }
+            }
+            slots.push(layers);
+        }
+        let armed = ArmedPreset { machine: sound.machine.into(), key_zones: sound.multi.key_zones.len() as u32, low, high, missing };
+        Ok((Instrument { multi: sound.multi, slots }, armed))
+    })
+    .await??;
+    if state.generation.load(Ordering::SeqCst) != mine {
+        return Err("superseded".into());
+    }
+    let (source, tx) = live::source(Arc::new(instrument), player.master());
+    *state.tx.lock().unwrap() = Some(tx);
+    player.set_live(Some(source));
+    Ok(armed)
+}
+
+/// Removes the live instrument (leaving a preset, leaving the tool).
+#[tauri::command]
+pub fn disarm_live(player: State<'_, Player>, state: State<'_, LiveState>) {
+    state.generation.fetch_add(1, Ordering::SeqCst);
+    if state.tx.lock().unwrap().take().is_some() {
+        player.set_live(None);
+    }
+}
+
+/// A key of the computer keyboard: note on with `velocity` 1..127, note off with 0.
+#[tauri::command]
+pub fn live_note(state: State<'_, LiveState>, note: u8, velocity: u8) {
+    if let Some(tx) = state.tx.lock().unwrap().as_ref() {
+        let note = note.min(127);
+        let _ = tx.send(if velocity == 0 { LiveEvent::NoteOff { note } } else { LiveEvent::NoteOn { note, velocity: velocity.min(127) } });
+    }
+}
+
+/// Releases every note (the window lost the focus: key-ups would be missed).
+#[tauri::command]
+pub fn live_all_off(state: State<'_, LiveState>) {
+    if let Some(tx) = state.tx.lock().unwrap().as_ref() {
+        let _ = tx.send(LiveEvent::AllOff);
+    }
+}

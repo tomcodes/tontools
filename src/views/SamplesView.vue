@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { ChevronDown, ChevronRight, FileAudio, Folder, FolderOpen, LoaderCircle, Play, RefreshCw, Repeat, Search, Square } from "lucide-vue-next";
+import { ChevronDown, ChevronRight, Drum, FileAudio, Folder, FolderOpen, KeyboardMusic, LoaderCircle, Minus, Play, Plus, RefreshCw, Repeat, Search, Square } from "lucide-vue-next";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { open } from "@tauri-apps/plugin-dialog";
-import { WAVE_POINTS, useSamplesStore } from "../stores/samples";
+import { KEY_NOTES, LIVE_VELOCITY, OCTAVE_DOWN, OCTAVE_UP, WAVE_POINTS, isPreset, useSamplesStore } from "../stores/samples";
 import { useCardStore } from "../stores/card";
 import NoCard from "../components/NoCard.vue";
 import SdCardIcon from "../components/SdCardIcon.vue";
-import { formatBytes, formatDuration } from "../format";
+import { formatBytes, formatDuration, noteName } from "../format";
 
 const store = useSamplesStore();
 const card = useCardStore();
@@ -19,6 +19,11 @@ const lengthText = (s: number | null) => (s === null ? "" : s < 10 ? `${s.toFixe
 function seconds(rel: string): number | null {
   const m = store.metas.get(rel)?.meta;
   return m && m.frames !== null ? m.frames / m.sample_rate : null;
+}
+/** What the right-hand column of a row shows: the length of a sample, the machine of a preset. */
+function rowInfo(rel: string): string {
+  if (!isPreset(rel)) return lengthText(seconds(rel));
+  return store.metas.get(rel)?.preset?.machine ?? "";
 }
 const rootLabel = (name: string) => (store.onCard && name === "Elektron" ? "Elektron (factory library)" : name);
 
@@ -35,6 +40,30 @@ const loopTitle = computed(() =>
 
 const selectedFile = computed(() => (store.selected ? store.byRel.get(store.selected) ?? null : null));
 const selectedMeta = computed(() => (store.selected ? store.metas.get(store.selected)?.meta ?? null : null));
+const selectedIsPreset = computed(() => !!store.selected && isPreset(store.selected));
+
+/** The on-screen keyboard of a preset: one key per computer key, C to E (17 keys), black keys over
+ *  the white ones. Positions in percent of the width. */
+const WHITE = [0, 2, 4, 5, 7, 9, 11, 12, 14, 16];
+const pianoKeys = computed(() => {
+  const w = 100 / WHITE.length;
+  return Object.entries(KEY_NOTES).map(([code, offset]) => {
+    const white = WHITE.indexOf(offset);
+    if (white >= 0) return { code, offset, black: false, left: white * w, width: w };
+    const before = WHITE.filter((o) => o < offset).length; // white keys left of it
+    return { code, offset, black: true, left: before * w - w * 0.3, width: w * 0.6 };
+  });
+});
+const isDown = (offset: number) => [...store.held.values()].includes(store.keyNote(offset));
+
+/** What is printed on each physical key: learnt from the keys pressed, AZERTY or QWERTY until then. */
+const AZERTY: Record<string, string> = { KeyA: "Q", KeyW: "Z", KeyZ: "W", Semicolon: "M" };
+const QWERTY: Record<string, string> = { Semicolon: ";" };
+const azerty = navigator.language.toLowerCase().startsWith("fr");
+const learnt = ref<Record<string, string>>({});
+function keyLabel(code: string): string {
+  return learnt.value[code] ?? (azerty ? AZERTY : QWERTY)[code] ?? code.replace(/^Key/, "");
+}
 
 /** Waveform display, as on a DJ player: "3band" draws the lows, mids and highs as three layers; "rgb"
  * draws the (min, max) envelope, each column coloured by its balance of lows (red), mids (green) and
@@ -124,6 +153,12 @@ function onKey(e: KeyboardEvent) {
   if (target?.type === "range") return; // the volume slider keeps its keys
   const typing = target?.tagName === "INPUT";
   const handled = () => e.preventDefault();
+  // An armed preset turns the letter keys into a piano.
+  if (store.armed && !typing && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    if (e.key.length === 1 && e.key !== " ") learnt.value = { ...learnt.value, [e.code]: e.key.toUpperCase() };
+    if (e.repeat && (e.code === OCTAVE_DOWN || e.code === OCTAVE_UP)) return handled(); // held: one step only
+    if (store.keyDown(e.code)) return handled();
+  }
   switch (e.key) {
     case "ArrowDown":
     case "ArrowUp":
@@ -161,14 +196,25 @@ function onKey(e: KeyboardEvent) {
   }
 }
 
+function onKeyUp(e: KeyboardEvent) {
+  store.keyUp(e.code);
+}
+// Key-ups are lost while the window has no focus: every note is released.
+const onBlur = () => store.allOff();
+
 onMounted(() => {
   window.addEventListener("keydown", onKey);
+  window.addEventListener("keyup", onKeyUp);
+  window.addEventListener("blur", onBlur);
   void store.detect();
 });
 // Leaving the tool stops the sound.
 onUnmounted(() => {
   window.removeEventListener("keydown", onKey);
+  window.removeEventListener("keyup", onKeyUp);
+  window.removeEventListener("blur", onBlur);
   store.stop();
+  store.disarm();
 });
 </script>
 
@@ -224,9 +270,13 @@ onUnmounted(() => {
               <template v-else>
                 <span class="w-4 shrink-0"></span>
                 <Square v-if="store.playing && store.selected === r.key" class="icon shrink-0" />
+                <template v-else-if="isPreset(r.key)">
+                  <Drum v-if="store.metas.get(r.key)?.preset?.machine === 'Drum'" class="icon shrink-0" :class="store.cursor === r.key ? '' : 'text-fg-dim'" />
+                  <KeyboardMusic v-else class="icon shrink-0" :class="store.cursor === r.key ? '' : 'text-fg-dim'" />
+                </template>
                 <FileAudio v-else class="icon shrink-0" :class="store.cursor === r.key ? '' : 'text-fg-dim'" />
                 <span class="truncate flex-1" :class="{ 'opacity-60': store.metas.get(r.key)?.error && store.cursor !== r.key }">{{ r.name }}</span>
-                <span class="tabular-nums text-[12px]" :class="store.cursor === r.key ? '' : 'text-fg-dim'">{{ lengthText(seconds(r.key)) }}</span>
+                <span class="tabular-nums text-[12px]" :class="store.cursor === r.key ? '' : 'text-fg-dim'">{{ rowInfo(r.key) }}</span>
               </template>
             </div>
           </div>
@@ -235,10 +285,12 @@ onUnmounted(() => {
           <div class="flex gap-2.5 items-center">
             <button :disabled="store.listing" @click="store.list()"><RefreshCw class="icon" />Refresh</button>
             <span class="text-fg-dim tabular-nums" v-if="store.searching">{{ store.rows.length }}<template v-if="store.rows.length >= 500">+</template> result(s)</span>
-            <span class="text-fg-dim tabular-nums" v-else-if="store.listedFor">{{ store.files.length }} samples</span>
+            <span class="text-fg-dim tabular-nums" v-else-if="store.listedFor">
+              {{ store.files.length - store.presetCount }} samples<template v-if="store.presetCount"> · {{ store.presetCount }} presets</template>
+            </span>
           </div>
           <div class="text-fg-dim text-[12px]">
-            ↑ ↓ move (a sample plays as soon as it is highlighted) · → open a folder · ← close it or go up · Enter / Space open, play or stop · L loop · Esc stops
+            ↑ ↓ move (a sample or preset plays as soon as it is highlighted) · → open a folder · ← close it or go up · Enter / Space open, play or stop · L loop · Esc stops
           </div>
         </div>
       </div>
@@ -246,7 +298,64 @@ onUnmounted(() => {
       <div class="flex flex-col gap-2.5 min-w-0 flex-1" v-if="store.root">
         <div class="msg msg-err" v-if="store.error">{{ store.error }}</div>
 
-        <div class="panel flex flex-col gap-2" v-if="store.selected">
+        <div class="panel flex flex-col gap-2.5" v-if="store.selected && selectedIsPreset">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <Drum v-if="store.metas.get(store.selected)?.preset?.machine === 'Drum'" class="icon shrink-0 text-fg-dim" />
+            <KeyboardMusic v-else class="icon shrink-0 text-fg-dim" />
+            <div class="flex flex-col min-w-0 flex-1" :title="store.selected">
+              <span class="break-all">{{ fileName(store.selected) }}</span>
+              <span class="text-fg-dim text-[12px] break-all">{{ folderOf(store.selected) }}</span>
+            </div>
+          </div>
+          <div class="msg msg-warn">
+            Only the preset's samples are played, without effects or sound settings (tune, filter, envelopes, LFOs,
+            arpeggiator): the Tonverk will sound different.
+          </div>
+          <div class="flex items-center gap-2 text-fg-dim" v-if="store.arming"><LoaderCircle class="icon animate-spin" />Loading the samples…</div>
+          <div class="msg msg-err" v-else-if="store.auditionError">{{ store.auditionError }}</div>
+          <template v-if="store.armed">
+            <div class="relative h-28 select-none touch-none" aria-label="Keyboard">
+              <div
+                v-for="k in pianoKeys"
+                :key="k.code"
+                class="absolute rounded-b flex flex-col justify-end items-center pb-1 text-[11px] cursor-pointer border"
+                :class="[
+                  k.black ? 'h-[62%] z-10 border-bg' : 'h-full border-line',
+                  isDown(k.offset) ? 'bg-accent text-on-accent' : k.black ? 'bg-fg text-bg' : 'bg-bg-3 text-fg',
+                ]"
+                :style="{ left: k.left + '%', width: k.width + '%' }"
+                :title="`${noteName(store.keyNote(k.offset))} · key ${keyLabel(k.code)}`"
+                @pointerdown.prevent="store.keyDown(k.code)"
+                @pointerup="store.keyUp(k.code)"
+                @pointerleave="store.keyUp(k.code)"
+              >
+                <span class="font-semibold">{{ keyLabel(k.code) }}</span>
+                <span v-if="!k.black" class="opacity-70">{{ noteName(store.keyNote(k.offset)) }}</span>
+              </div>
+            </div>
+            <div class="flex items-center gap-2.5 flex-wrap">
+              <button @click="store.keyDown(OCTAVE_DOWN)"><Minus class="icon" />Octave</button>
+              <span class="tabular-nums">{{ keyLabel("KeyA") }} = {{ noteName(store.keyNote(0)) }}</span>
+              <button @click="store.keyDown(OCTAVE_UP)"><Plus class="icon" />Octave</button>
+              <span class="text-fg-dim text-[12px]">octave keys {{ keyLabel(OCTAVE_DOWN) }} / {{ keyLabel(OCTAVE_UP) }} · velocity {{ LIVE_VELOCITY }}</span>
+            </div>
+            <div class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-[3px] tabular-nums">
+              <span class="text-fg-dim">Machine</span><span>{{ store.armed.machine }}</span>
+              <span class="text-fg-dim">Multi-sample</span>
+              <span>
+                {{ store.armed.key_zones }} key zone(s), {{ noteName(store.armed.low) }} – {{ noteName(store.armed.high) }}<template v-if="store.metas.get(store.selected)?.preset"> · {{ store.metas.get(store.selected)?.preset?.samples }} sample file(s)</template>
+              </span>
+              <template v-if="selectedFile"><span class="text-fg-dim">Size</span><span>{{ formatBytes(selectedFile.size) }}</span></template>
+            </div>
+            <div class="msg msg-err" v-if="store.armed.missing.length">
+              {{ store.armed.missing.length }} sample file(s) not found, their notes are silent:
+              <div v-for="m in store.armed.missing" :key="m" class="break-all text-[12px]">{{ m }}</div>
+            </div>
+            <div class="text-fg-dim text-[12px]">Play it with the computer keyboard, laid out like a piano as in Ableton Live, or click the keys.</div>
+          </template>
+        </div>
+
+        <div class="panel flex flex-col gap-2" v-if="store.selected && !selectedIsPreset">
           <div class="flex items-center gap-2.5 min-w-0">
             <button class="shrink-0" @click="store.playing ? store.stop() : store.play(store.selected!)">
               <Square v-if="store.playing" class="icon" /><Play v-else class="icon" />{{ store.playing ? "Stop" : "Play" }}
@@ -331,12 +440,12 @@ onUnmounted(() => {
           <h3 class="break-all">{{ store.cursorFolder.parent ? store.cursorFolder.name : rootLabel(store.cursorFolder.name) }}</h3>
           <div class="text-fg-dim text-[12px] break-all" v-if="store.cursorFolder.parent">{{ store.cursorFolder.rel }}</div>
           <div class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-[3px] tabular-nums">
-            <span class="text-fg-dim">Samples</span><span>{{ store.cursorFolder.total }}</span>
+            <span class="text-fg-dim">Files</span><span>{{ store.cursorFolder.total }}</span>
             <span class="text-fg-dim">Size</span><span>{{ formatBytes(store.cursorFolder.bytes) }}</span>
           </div>
         </div>
 
-        <div class="text-fg-dim" v-if="!store.selected && !store.cursorFolder && store.listedFor">Pick a sample on the left to listen to it.</div>
+        <div class="text-fg-dim" v-if="!store.selected && !store.cursorFolder && store.listedFor">Pick a sample or a preset on the left to listen to it.</div>
       </div>
     </div>
   </div>
