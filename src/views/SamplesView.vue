@@ -7,6 +7,7 @@ import { useCardStore } from "../stores/card";
 import NoCard from "../components/NoCard.vue";
 import SdCardIcon from "../components/SdCardIcon.vue";
 import { formatBytes, formatDuration, noteName } from "../format";
+import type { SetupSection } from "../types";
 
 const store = useSamplesStore();
 const card = useCardStore();
@@ -54,6 +55,53 @@ const pianoKeys = computed(() => {
     return { code, offset, black: true, left: before * w - w * 0.3, width: w * 0.6 };
   });
 });
+/** Drum presets: one group of sections per pad, one pad shown at a time. */
+const pads = computed(() => [...new Set((store.setup?.sections ?? []).map((x) => x.group).filter((g) => g))]);
+const padChoice = ref(0);
+const shownPad = computed(() => Math.min(padChoice.value, Math.max(0, pads.value.length - 1)));
+watch(() => store.setup, () => (padChoice.value = 0));
+const padName = (group: string) => group.replace(/ \(.*$/, "");
+const sectionTitle = (sec: { group: string; title: string }) => (sec.group ? `${padName(sec.group)} · ${sec.title}` : sec.title);
+/** The preset's own sections, with the shown pad's inserted after "Sound". */
+const shownSections = computed(() => {
+  const all = store.setup?.sections ?? [];
+  const pad = pads.value[shownPad.value];
+  const global = all.filter((x) => !x.group);
+  const padSecs = pad ? all.filter((x) => x.group === pad) : [];
+  const [sound, ...rest] = global;
+  return [...(sound ? [sound] : []), ...padSecs, ...rest];
+});
+/** The envelope a section draws, by its title: the key prefix of its stages. */
+const ENVELOPES: Record<string, string> = { "Amp envelope": "amp_env_", Filter: "filter_env_", "Modulation envelope": "mod_env_" };
+
+/** The shape of an envelope (delay, attack, hold, decay, a fixed stretch at the sustain level,
+ *  release; delay and hold only when the envelope has them) as SVG paths in a 100 × 40 box. Segment
+ *  widths follow the settings' positions on their range: the device's times are not known, so it
+ *  shows the shape, not a time scale. */
+function envelopeShape(sec: SetupSection, prefix: string) {
+  const find = (name: string) => sec.params.find((p) => p.key.endsWith(prefix + name));
+  const v = (name: string) => find(name)?.num ?? 0;
+  const level = Math.min(1, Math.max(0, v("sustain")));
+  const MIN = 0.02; // a zero-length attack or release still shows as a steep edge
+  // [width, level reached at its end]
+  const stages: [number, number][] = [];
+  if (find("delay")) stages.push([v("delay"), 0]);
+  stages.push([Math.max(v("attack"), MIN), 1]);
+  if (find("hold")) stages.push([v("hold"), 1]);
+  stages.push([Math.max(v("decay"), MIN), level], [0.5, level], [Math.max(v("release"), MIN), 0]);
+  const total = stages.reduce((a, [w]) => a + w, 0);
+  const [top, bottom] = [3, 38];
+  const y = (l: number) => bottom - l * (bottom - top);
+  let x = 0;
+  const pts: [number, number][] = [[0, bottom]];
+  for (const [w, l] of stages) {
+    x += (w / total) * 100;
+    pts.push([x, y(l)]);
+  }
+  const line = pts.map(([px, py], i) => `${i ? "L" : "M"}${px.toFixed(2)} ${py.toFixed(2)}`).join("");
+  return { line, fill: `${line}L100 ${bottom}Z`, marks: pts.slice(1, -1).map(([px]) => px) };
+}
+
 const isDown = (offset: number) => [...store.held.values()].includes(store.keyNote(offset));
 
 /** What is printed on each physical key: learnt from the keys pressed, AZERTY or QWERTY until then. */
@@ -307,19 +355,28 @@ onUnmounted(() => {
               <span class="text-fg-dim text-[12px] break-all">{{ folderOf(store.selected) }}</span>
             </div>
           </div>
+          <div class="flex gap-1.5 flex-wrap items-center" v-if="store.setup && (store.setup.category || store.setup.tags.length)">
+            <span v-if="store.setup.category" class="mr-1.5"><span class="text-fg-dim">Category:</span> {{ store.setup.category }}</span>
+            <span v-if="store.setup.tags.length" class="text-fg-dim">Tags:</span>
+            <span v-for="t in store.setup.tags" :key="t" class="px-2 py-px rounded-full text-[11px] border border-line text-fg-dim">{{ t }}</span>
+          </div>
           <div class="msg msg-warn">
             Only the preset's samples are played, without effects or sound settings (tune, filter, envelopes, LFOs,
             arpeggiator): the Tonverk will sound different.
           </div>
-          <div class="flex items-center gap-2 text-fg-dim" v-if="store.arming"><LoaderCircle class="icon animate-spin" />Loading the samples…</div>
-          <div class="msg msg-err" v-else-if="store.auditionError">{{ store.auditionError }}</div>
-          <template v-if="store.armed">
-            <div class="relative h-28 select-none touch-none" aria-label="Keyboard">
+          <div class="msg msg-err" v-if="store.auditionError">{{ store.auditionError }}</div>
+          <template v-else>
+            <!-- Shown at once, played once the samples are loaded: the panel does not jump. -->
+            <div class="relative h-28 select-none touch-none" aria-label="Keyboard" :aria-busy="store.arming">
+              <div v-if="!store.armed" class="absolute inset-0 z-20 flex items-center justify-center gap-2 text-fg">
+                <span class="inline-flex items-center gap-2 bg-bg-2 border border-line rounded px-2.5 py-1"><LoaderCircle class="icon animate-spin" />Loading the samples…</span>
+              </div>
               <div
                 v-for="k in pianoKeys"
                 :key="k.code"
-                class="absolute rounded-b flex flex-col justify-end items-center pb-1 text-[11px] cursor-pointer border"
+                class="absolute rounded-b flex flex-col justify-end items-center pb-1 text-[11px] border"
                 :class="[
+                  store.armed ? 'cursor-pointer' : 'opacity-40 pointer-events-none',
                   k.black ? 'h-[62%] z-10 border-bg' : 'h-full border-line',
                   isDown(k.offset) ? 'bg-accent text-on-accent' : k.black ? 'bg-fg text-bg' : 'bg-bg-3 text-fg',
                 ]"
@@ -334,12 +391,12 @@ onUnmounted(() => {
               </div>
             </div>
             <div class="flex items-center gap-2.5 flex-wrap">
-              <button @click="store.keyDown(OCTAVE_DOWN)"><Minus class="icon" />Octave</button>
+              <button :disabled="!store.armed" @click="store.keyDown(OCTAVE_DOWN)"><Minus class="icon" />Octave</button>
               <span class="tabular-nums">{{ keyLabel("KeyA") }} = {{ noteName(store.keyNote(0)) }}</span>
-              <button @click="store.keyDown(OCTAVE_UP)"><Plus class="icon" />Octave</button>
+              <button :disabled="!store.armed" @click="store.keyDown(OCTAVE_UP)"><Plus class="icon" />Octave</button>
               <span class="text-fg-dim text-[12px]">octave keys {{ keyLabel(OCTAVE_DOWN) }} / {{ keyLabel(OCTAVE_UP) }} · velocity {{ LIVE_VELOCITY }}</span>
             </div>
-            <div class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-[3px] tabular-nums">
+            <div class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-[3px] tabular-nums" v-if="store.armed">
               <span class="text-fg-dim">Machine</span><span>{{ store.armed.machine }}</span>
               <span class="text-fg-dim">Multi-sample</span>
               <span>
@@ -347,11 +404,72 @@ onUnmounted(() => {
               </span>
               <template v-if="selectedFile"><span class="text-fg-dim">Size</span><span>{{ formatBytes(selectedFile.size) }}</span></template>
             </div>
-            <div class="msg msg-err" v-if="store.armed.missing.length">
+            <div class="msg msg-err" v-if="store.armed?.missing.length">
               {{ store.armed.missing.length }} sample file(s) not found, their notes are silent:
               <div v-for="m in store.armed.missing" :key="m" class="break-all text-[12px]">{{ m }}</div>
             </div>
             <div class="text-fg-dim text-[12px]">Play it with the computer keyboard, laid out like a piano as in Ableton Live, or click the keys.</div>
+          </template>
+          <div class="msg msg-err" v-if="store.setupError">{{ store.setupError }}</div>
+          <template v-if="store.setup">
+            <h3 class="mt-1">Setup</h3>
+            <div class="flex gap-1.5 flex-wrap" v-if="pads.length" role="group" aria-label="Pads">
+              <button v-for="(g, i) in pads" :key="g" class="text-[12px] px-2" :class="{ primary: shownPad === i }" :title="g" @click="padChoice = i">
+                {{ padName(g) }}
+              </button>
+            </div>
+            <div class="grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-2 items-start">
+              <template v-for="sec in shownSections" :key="sec.group + sec.title">
+                <div v-if="sec.active" class="bg-bg-3 rounded p-2 flex flex-col gap-1">
+                  <div class="font-semibold">{{ sectionTitle(sec) }}</div>
+                  <svg
+                    v-if="ENVELOPES[sec.title]"
+                    class="w-full h-16 text-accent"
+                    viewBox="0 0 100 40"
+                    preserveAspectRatio="none"
+                    role="img"
+                    :aria-label="`${sec.title} shape`"
+                  >
+                    <title>Shape of the envelope: its stages and sustain level (widths follow the settings, not a time scale)</title>
+                    <line v-for="(m, i) in envelopeShape(sec, ENVELOPES[sec.title]).marks" :key="i" :x1="m" :x2="m" y1="2" y2="38" class="text-line" stroke="currentColor" stroke-width="1" stroke-dasharray="2 2" vector-effect="non-scaling-stroke" />
+                    <path :d="envelopeShape(sec, ENVELOPES[sec.title]).fill" fill="currentColor" fill-opacity="0.18" />
+                    <path :d="envelopeShape(sec, ENVELOPES[sec.title]).line" fill="none" stroke="currentColor" stroke-width="1.5" vector-effect="non-scaling-stroke" stroke-linejoin="round" />
+                  </svg>
+                  <div class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-px text-[12px] tabular-nums">
+                    <template v-for="pr in sec.params" :key="pr.key + pr.label">
+                      <span class="text-fg-dim" :title="pr.key">{{ pr.label }}</span><span class="break-all">{{ pr.value }}</span>
+                    </template>
+                  </div>
+                </div>
+                <details v-else class="bg-bg-3 rounded p-2 opacity-60">
+                  <summary class="cursor-pointer">{{ sectionTitle(sec) }} <span class="text-fg-dim">· off</span></summary>
+                  <div class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-px text-[12px] tabular-nums mt-1">
+                    <template v-for="pr in sec.params" :key="pr.key + pr.label">
+                      <span class="text-fg-dim" :title="pr.key">{{ pr.label }}</span><span class="break-all">{{ pr.value }}</span>
+                    </template>
+                    <span v-if="!sec.params.length" class="text-fg-dim col-span-2">nothing set</span>
+                  </div>
+                </details>
+              </template>
+            </div>
+            <div class="text-fg-dim text-[12px]">
+              Values are the position of each setting on its range (0 to 100 %, or from −100 to +100 % around the centre for
+              depth, pan, tune, fade and spread): the Tonverk shows them on its own scale (ms, Hz, dB…), which is not
+              documented. Numbers marked # are choices from a list whose meaning is not documented either.
+            </div>
+            <details class="text-[12px]">
+              <summary class="cursor-pointer text-fg-dim">All parameters ({{ store.setup.groups.reduce((n, g) => n + g.params.length, 0) }}), as written in the file</summary>
+              <div class="flex flex-col gap-2 mt-2">
+                <div v-for="g in store.setup.groups" :key="g.title">
+                  <div class="font-semibold">{{ g.title }}</div>
+                  <div class="grid grid-cols-[auto_1fr] gap-x-3 font-mono">
+                    <template v-for="pr in g.params" :key="pr.key">
+                      <span class="text-fg-dim">{{ pr.key }}</span><span class="break-all">{{ pr.value === "" ? "''" : pr.value }}</span>
+                    </template>
+                  </div>
+                </div>
+              </div>
+            </details>
           </template>
         </div>
 

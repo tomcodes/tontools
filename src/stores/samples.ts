@@ -1,7 +1,7 @@
 import { defineStore } from "pinia";
 import { computed, reactive, ref, shallowRef, triggerRef, watch } from "vue";
 import { api } from "../api";
-import type { ArmedPreset, AuditionWave, ListProgress, LoopHint, SampleFile, SampleMeta, Waveform } from "../types";
+import type { ArmedPreset, AuditionWave, ListProgress, LoopHint, PresetSetup, SampleFile, SampleMeta, Waveform } from "../types";
 import { useCardStore } from "./card";
 
 /** A folder of the tree: its sub-folders and files mixed in name order, and the number of files below it. */
@@ -140,6 +140,9 @@ export const useSamplesStore = defineStore("samples", () => {
   const armed = shallowRef<ArmedPreset | null>(null);
   const armedRel = ref<string | null>(null);
   const arming = ref(false);
+  /** The setup of the preset shown (machine, FX, envelopes…), read alongside the arming. */
+  const setup = shallowRef<PresetSetup | null>(null);
+  const setupError = ref<string | null>(null);
   /** Octave shift of the computer keyboard (0: its first key is C3). */
   const octave = ref(0);
   /** Keys held down → the note each one started, so an octave change mid-chord still releases them. */
@@ -312,9 +315,22 @@ export const useSamplesStore = defineStore("samples", () => {
     armed.value = null;
     armedRel.value = rel;
     arming.value = true;
+    setup.value = null;
+    setupError.value = null;
+    api
+      .presetSetup(dir, rel)
+      .then((s) => {
+        if (armedRel.value === rel) setup.value = s;
+      })
+      .catch((e) => {
+        if (armedRel.value === rel) setupError.value = String(e);
+      });
     try {
       const a = await api.armPreset(dir, rel);
-      if (armedRel.value === rel) armed.value = a;
+      if (armedRel.value === rel) {
+        armed.value = a;
+        octave.value = bestOctave(a.pitches);
+      }
     } catch (e) {
       if (armedRel.value === rel && !String(e).includes("superseded")) auditionError.value = String(e);
     } finally {
@@ -328,12 +344,30 @@ export const useSamplesStore = defineStore("samples", () => {
     armed.value = null;
     armedRel.value = null;
     arming.value = false;
+    setup.value = null;
     api.disarmLive().catch(() => {});
   }
   // Moving off the armed preset (a fold, ← to the parent…) puts it away.
   watch(cursor, (k) => {
     if (armedRel.value && k !== armedRel.value) disarm();
   });
+
+  /** The octave whose keys cover the most key zones (a drum kit's pads sit on C4…C5), the nearest to
+   *  C3 among equals. */
+  function bestOctave(pitches: number[]): number {
+    let best = 0;
+    let bestCount = -1;
+    for (let o = -4; o <= 6; o++) {
+      const base = BASE_NOTE + o * 12;
+      if (base < 0 || base + 16 > 127) continue;
+      const count = pitches.filter((p) => p >= base && p <= base + 16).length;
+      if (count > bestCount || (count === bestCount && Math.abs(o) < Math.abs(best))) {
+        best = o;
+        bestCount = count;
+      }
+    }
+    return best;
+  }
 
   /** A key of the computer keyboard went down: true when it is one of the instrument's keys. */
   function keyDown(code: string): boolean {
@@ -526,7 +560,7 @@ export const useSamplesStore = defineStore("samples", () => {
   return {
     card, root, followsCard, onCard, setRoot, files, byRel, top, folders, listedFor, listing, listProgress, listPercent, error, used, metas, expanded, query, cursor, selected, wave, loadingWave,
     auditionError, playing, loopOverride, loopHint, looped, toggleLoop, autoLoop, position, searching, rows, cursorRow, cursorFolder,
-    presetCount, armed, armedRel, arming, octave, held, keyDown, keyUp, allOff, keyNote, disarm,
+    presetCount, armed, armedRel, arming, setup, setupError, octave, held, keyDown, keyUp, allOff, keyNote, disarm,
     detect, list, isUsed, pick, toggle, move, right, left, activate, play, seek, stop,
   };
 });

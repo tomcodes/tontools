@@ -25,6 +25,6 @@ tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 thiserror = "2"
-toml = "0.9"
+toml = { version = "0.9", features = ["preserve_order"] }
 toml_edit = { version = "0.23", features = ["serde"] }
 walkdir = "2"

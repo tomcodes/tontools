@@ -200,6 +200,11 @@ pub fn preset(root: &Path, rel: &str) -> Result<(PathBuf, tvpst::PresetSound), S
     Ok((path, sound))
 }
 
+/// The setup of a preset of the folder browsed (see [`crate::preset_setup`]).
+pub fn preset_setup(root: &Path, rel: &str) -> Result<crate::preset_setup::PresetSetup, String> {
+    crate::preset_setup::read(&resolve(&browsed(root)?, rel)?)
+}
+
 /// Headers of the given files (relative to the folder browsed), in the same order.
 pub fn metas(root: &Path, rels: &[String]) -> Result<Vec<SampleMeta>, String> {
     let root = browsed(root)?;

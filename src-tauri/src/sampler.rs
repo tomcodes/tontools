@@ -24,7 +24,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::elmulti::{ElMulti, LoopMode, SampleSlot};
 use crate::templates::NoteEvent;
-use crate::wav::WavFile;
 
 pub const OUT_RATE: u32 = 48_000;
 /// Peak the mix is scaled down to when it would clip.
@@ -48,9 +47,12 @@ impl SlotCache {
     /// Loads `path` if not cached yet (a failure is cached too, so it is reported, not retried).
     pub fn load(&mut self, path: &Path) {
         self.slots.entry(path.to_path_buf()).or_insert_with(|| {
-            let mut wav = WavFile::open(path)?;
-            let samples = wav.read_all()?;
-            Ok(Arc::new(LoadedSlot { channels: wav.spec.channels as usize, sample_rate: wav.spec.sample_rate, samples, frames: wav.frames }))
+            // symphonia rather than hound: it reads the odd layouts the factory library has (a data
+            // chunk one byte longer than its frames), and AIFF / FLAC slots too.
+            let d = crate::decode::decode(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let channels = (d.channels as usize).max(1);
+            let frames = (d.samples.len() / channels) as u64;
+            Ok(Arc::new(LoadedSlot { channels, sample_rate: d.sample_rate, samples: d.samples, frames }))
         });
     }
 
@@ -362,6 +364,31 @@ mod tests {
     use super::*;
     use crate::elmulti::{KeyZone, SampleSlot, VelocityLayer};
     use std::fs;
+
+    #[test]
+    fn loads_a_slot_whose_data_chunk_has_a_stray_byte() {
+        // As in the factory library: 24-bit mono, data chunk one byte longer than its frames.
+        let dir = tmp("odd");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("odd.wav");
+        crate::wav::write_24bit(&path, OUT_RATE, 1, &[0.25; 10]).unwrap();
+        let mut b = fs::read(&path).unwrap();
+        let at = b.windows(4).position(|w| w == b"data").unwrap();
+        let len = u32::from_le_bytes(b[at + 4..at + 8].try_into().unwrap());
+        b[at + 4..at + 8].copy_from_slice(&(len + 1).to_le_bytes());
+        let end = at + 8 + len as usize;
+        b.splice(end..end, [0u8, 0u8]); // the stray byte and its pad byte
+        let riff = u32::from_le_bytes(b[4..8].try_into().unwrap()) + 2;
+        b[4..8].copy_from_slice(&riff.to_le_bytes());
+        fs::write(&path, &b).unwrap();
+        assert!(crate::wav::WavFile::open(&path).is_err(), "hound refuses it");
+        let mut cache = SlotCache::default();
+        cache.load(&path);
+        let slot = cache.get(&path).unwrap().as_ref().expect("read anyway");
+        assert_eq!((slot.frames, slot.channels), (10, 1));
+        assert!((slot.samples[5] - 0.25).abs() < 1e-3);
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("tontools-sampler-{name}-{}", std::process::id()));

@@ -868,6 +868,8 @@ pub struct ArmedPreset {
     /// Lowest and highest key zone (MIDI).
     pub low: u8,
     pub high: u8,
+    /// Pitch of every key zone (MIDI), ascending.
+    pub pitches: Vec<u8>,
     /// Sample files that could not be read: the notes going to them are silent.
     pub missing: Vec<String>,
 }
@@ -915,7 +917,8 @@ pub async fn arm_preset(player: State<'_, Player>, state: State<'_, LiveState>, 
             }
             slots.push(layers);
         }
-        let armed = ArmedPreset { machine: sound.machine.into(), key_zones: sound.multi.key_zones.len() as u32, low, high, missing };
+        let pitches = sound.multi.key_zones.iter().map(|z| z.pitch).collect();
+        let armed = ArmedPreset { machine: sound.machine.into(), key_zones: sound.multi.key_zones.len() as u32, low, high, pitches, missing };
         Ok((Instrument { multi: sound.multi, slots }, armed))
     })
     .await??;
@@ -952,4 +955,10 @@ pub fn live_all_off(state: State<'_, LiveState>) {
     if let Some(tx) = state.tx.lock().unwrap().as_ref() {
         let _ = tx.send(LiveEvent::AllOff);
     }
+}
+
+/// The setup of a preset of the folder browsed (machine, FX, envelopes, LFOs…), for the Samples tool.
+#[tauri::command]
+pub async fn preset_setup(root: PathBuf, rel: String) -> Result<crate::preset_setup::PresetSetup, String> {
+    blocking(move || library::preset_setup(&root, &rel)).await?
 }

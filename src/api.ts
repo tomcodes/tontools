@@ -18,6 +18,7 @@ import type {
   ScanProgress,
   SampleMeta,
   ArmedPreset,
+  PresetSetup,
   Waveform,
   AuditionWave,
   Usage,
@@ -120,6 +121,7 @@ export const api = {
   /** Decodes a preset's samples and arms it for playing from the computer keyboard. */
   armPreset: (root: string, rel: string) => invoke<ArmedPreset>("arm_preset", { root, rel }),
   disarmLive: () => invoke<void>("disarm_live"),
+  presetSetup: (root: string, rel: string) => invoke<PresetSetup>("preset_setup", { root, rel }),
   /** Note on (velocity 1..127) or off (velocity 0) on the armed preset. */
   liveNote: (note: number, velocity: number) => invoke<void>("live_note", { note, velocity }),
   liveAllOff: () => invoke<void>("live_all_off"),

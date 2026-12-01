@@ -13,6 +13,7 @@ pub mod loop_hint;
 pub mod midi;
 pub mod notes;
 pub mod plan;
+pub mod preset_setup;
 pub mod presets;
 pub mod project;
 pub mod sampler;
@@ -78,6 +79,7 @@ pub fn run() {
             commands::seek_audition,
             commands::stop_audition,
             commands::arm_preset,
+            commands::preset_setup,
             commands::disarm_live,
             commands::live_note,
             commands::live_all_off,

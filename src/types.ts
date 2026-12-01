@@ -398,6 +398,27 @@ export interface PresetMeta {
   samples: number;
 }
 
+/** The setup of a preset (src-tauri/src/preset_setup.rs): values as a percentage of their range
+ *  (signed from the centre for two-sided settings), `#n` for undocumented choices. */
+export interface PresetSetup {
+  machine: string;
+  category: string;
+  tags: string[];
+  sections: SetupSection[];
+  /** Every parameter as written in the file, grouped. */
+  groups: { title: string; params: { key: string; value: string }[] }[];
+}
+
+export interface SetupSection {
+  /** "" for the preset as a whole, "Pad 1 (kick.wav)" for a drum pad. */
+  group: string;
+  title: string;
+  /** False for a part that does nothing (empty FX slot, LFO without destination, arpeggiator off). */
+  active: boolean;
+  /** `num`: the value as written when it is a number (0..1 for most settings). */
+  params: { label: string; value: string; key: string; num: number | null }[];
+}
+
 /** A preset armed for playing from the computer keyboard (src-tauri/src/commands.rs). */
 export interface ArmedPreset {
   machine: PresetMeta["machine"];
@@ -405,6 +426,8 @@ export interface ArmedPreset {
   /** Lowest and highest key zone (MIDI). */
   low: number;
   high: number;
+  /** Pitch of every key zone (MIDI), ascending. */
+  pitches: number[];
   /** Sample files that could not be read: their notes are silent. */
   missing: string[];
 }

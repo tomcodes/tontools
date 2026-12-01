@@ -87,6 +87,7 @@ none), drawn in the Lucide style.
    nearest key zone by pitch (tie → lower), highest velocity layer whose `velocity` ≤ vel/127, first sample slot,
    cubic resampling by `2^((note − key_center)/12)`, trims, `Forward` loops with crossfade and
    keep-looping-on-release, linear release, peak scaled to 0.89 when it would clip. Slots are loaded on demand
+   (decoded by symphonia: hound refuses the factory library's data chunks one byte too long)
    into one `SlotCache` per `.elmulti`, and every render of the session is kept in the managed `PreviewState`,
    keyed by (path, template, bpm, release), so switching multi-sample or sequence while playing is instant after
    the first render; `continue_playback` resumes the new buffer at the old one's position (the audio `Player`
@@ -232,7 +233,8 @@ none), drawn in the Lucide style.
    folder; Grainer refused), decodes the first slot of every layer (1.5 GB of f32 at most) and arms it on the audio
    output (`live.rs`, `LiveState`). It is then played from the computer keyboard as in Ableton Live, by physical key
    (`KeyboardEvent.code`, `KEY_NOTES` in `stores/samples.ts`): the middle letter row = white keys from C3 (Q on AZERTY,
-   A on QWERTY), the row above = black keys, W / X on AZERTY (Z / X on QWERTY) = octave down / up, velocity 100;
+   A on QWERTY), the row above = black keys, the octave set at arming to the one whose 17 keys cover the most key zones
+   (nearest to C3 among equals; a drum kit's pads sit on C4…C5), W / X on AZERTY (Z / X on QWERTY) = octave down / up, velocity 100;
    the panel draws the same keys (clickable) with the labels learnt from the keys pressed. `live_note(note,
    velocity)` (0 = off) and `live_all_off` (window blur) feed `live::LiveSource`, a never-ending rodio source the
    `Player` keeps on its own sink (`Cmd::Live`) next to the sound playing: events read every 32 frames, voices
@@ -240,6 +242,14 @@ none), drawn in the Lucide style.
    release, 32 voices, soft clip above 0.8. Leaving the preset, the folder or the tool calls `disarm_live`. A warning
    says only the samples are heard: effects and the synth parameters (tune, filter, envelopes, LFOs, arpeggiator,
    values 0..1 whose scale Elektron does not document) are left out.
+   Under it, the preset's category and tags, then its **setup** (`preset_setup(root, rel)`, `preset_setup.rs`):
+   sections (Sound, Vibrato, Amp envelope, Filter, Modulation envelope, LFO 1 / 2, Velocity and key tracking, FX 1 / 2
+   named after their parameters such as `fx2_compressor_*`, Track LFO 1 / 2, Controllers, Arpeggiator; a Drum preset
+   has these per pad, `group` = "Pad n (sample)", one pad shown at a time), the Amp envelope, Filter and Modulation envelope cards draw their envelope (delay, A, hold, D, a fixed
+   sustain stretch, R, each stage when it exists; widths from the settings' positions, `Param.num`, not a time scale), inactive ones folded (destination empty
+   or `0`, or depth at the centre: 0.5 or 64/127). Values: percentage of the range, signed from the centre for
+   two-sided settings, `#n` for undocumented list choices, integers as written; then every parameter as written
+   (`groups`, in file order: `toml` is built with `preserve_order`).
 
 7a. **Clean Up** (`CleanUpView`, `stores/cleanup.ts`) — `scan_junk(card)` (`health::find_junk`: a walk of `User/`
    only, the same junk / `.asd` files the check reports) lists them on opening; `delete_junk(card, paths)` removes
@@ -365,6 +375,7 @@ src-tauri/src/
   decode.rs      WAV / AIFF / FLAC decoding for auditioning (symphonia)
   loop_hint.rs   loop or one-shot: acid / smpl / INST chunks, then the name
   live.rs        live playing from the computer keyboard (note on / off, voices)
+  preset_setup.rs a preset's setup in readable form (sections, raw parameters)
   loop_finder.rs stub
   notes.rs       note names
 src/
@@ -387,7 +398,7 @@ src/
 - storage: categories by extension / `Projects/`, size tree with descending children, totals and largest files, junk skipped,
   progress reported in two phases
 - project: synthetic SST written by the test helper `project::tests::write_sst`; samples and mappings decoded, deleted key dropped, missing file flagged, warning on unflushed log, refusal of non-project folders, duplicate next to the original, rename refused for the active project read from a synthetic `.system/active_project`
-- preview: templates stay inside the range and sorted, zone/layer selection, transposition measured on a sine, missing slot file reported, loop sustains past the sample end, limiter
+- preview: templates stay inside the range and sorted, zone/layer selection, transposition measured on a sine, missing slot file reported, slot with a stray data byte loaded, loop sustains past the sample end, limiter
 - thin: levels follow the built-in ladder, nearest-zone picking (step 12 and 3 on a step-2 source), layer grouping
   (20→4 = thresholds 0/5/10/15, samples 2/7/12/17), end-to-end on a synthetic folder (only kept samples copied and
   renamed, existing / nested destination refused, missing sample refused)
@@ -395,7 +406,8 @@ src/
   velocities or words inside words; acid (after an odd-sized data chunk), smpl and AIFF INST read
 - samples: User + factory listed without junk, any other folder listed whole relative to it, listing progress in two phases, headers read and paths off the card refused, used by .elmulti and factory
   preset, envelope of a loaded sample, presets listed and read as their multi-sample; tvpst: Multi / Drum / One-Shot
-  presets as a multi-sample with card-relative paths, Grainer / empty / off-card presets refused; live: note held then
+  presets as a multi-sample with card-relative paths, Grainer / empty / off-card presets refused; preset_setup: Multi sections (values, active
+  rules, FX named, controllers, arp steps, raw groups in file order) and Drum pads with their samples; live: note held then
   released to silence, nearest zone and all-off, voice cap and mix within full scale; decode: WAV header and samples, peaks over both channels, 60 Hz / 800 Hz / 10 kHz sines land in the low / mid / high band
 - convert: pitch, length, level and layout kept (16-bit, 24-bit, float; 44.1 and 96 kHz), truncated copy caught, only unused
   files planned (used and wavetable skipped), in place through the work folder, cancel leaves the card untouched,
