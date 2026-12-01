@@ -2,7 +2,7 @@
 import { ChevronDown, ChevronRight, Drum, FileAudio, Folder, FolderOpen, KeyboardMusic, LoaderCircle, Minus, Play, Plus, RefreshCw, Repeat, Search, Square } from "lucide-vue-next";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { open } from "@tauri-apps/plugin-dialog";
-import { KEY_NOTES, LIVE_VELOCITY, OCTAVE_DOWN, OCTAVE_UP, WAVE_POINTS, isPreset, useSamplesStore } from "../stores/samples";
+import { DRUM_KEYS, KEY_NOTES, LIVE_VELOCITY, OCTAVE_DOWN, OCTAVE_UP, WAVE_POINTS, isPreset, useSamplesStore } from "../stores/samples";
 import { useCardStore } from "../stores/card";
 import NoCard from "../components/NoCard.vue";
 import SdCardIcon from "../components/SdCardIcon.vue";
@@ -44,9 +44,10 @@ const selectedMeta = computed(() => (store.selected ? store.metas.get(store.sele
 const selectedIsPreset = computed(() => !!store.selected && isPreset(store.selected));
 
 /** The on-screen keyboard of a preset: one key per computer key, C to E (17 keys), black keys over
- *  the white ones. Positions in percent of the width. */
+ *  the white ones; on a drum kit, 8 pads. Positions in percent of the width. */
 const WHITE = [0, 2, 4, 5, 7, 9, 11, 12, 14, 16];
 const pianoKeys = computed(() => {
+  if (store.isDrum) return DRUM_KEYS.map((code, i) => ({ code, offset: i, black: false, left: i * 12.5, width: 12.5 }));
   const w = 100 / WHITE.length;
   return Object.entries(KEY_NOTES).map(([code, offset]) => {
     const white = WHITE.indexOf(offset);
@@ -102,7 +103,16 @@ function envelopeShape(sec: SetupSection, prefix: string) {
   return { line, fill: `${line}L100 ${bottom}Z`, marks: pts.slice(1, -1).map(([px]) => px) };
 }
 
-const isDown = (offset: number) => [...store.held.values()].includes(store.keyNote(offset));
+/** What a key says under its letter: its note, or its pad on a kit. */
+function keyText(code: string, offset: number): string {
+  if (store.isDrum) return `Pad ${offset + 1}`;
+  const n = store.noteOf(code);
+  return n === null ? "" : noteName(n);
+}
+function keyTitle(code: string, offset: number): string {
+  if (store.isDrum) return `${pads.value[offset] ?? `Pad ${offset + 1}`} · key ${keyLabel(code)}`;
+  return `${keyText(code, offset)} · key ${keyLabel(code)}`;
+}
 
 /** What is printed on each physical key: learnt from the keys pressed, AZERTY or QWERTY until then. */
 const AZERTY: Record<string, string> = { KeyA: "Q", KeyW: "Z", KeyZ: "W", Semicolon: "M" };
@@ -378,19 +388,22 @@ onUnmounted(() => {
                 :class="[
                   store.armed ? 'cursor-pointer' : 'opacity-40 pointer-events-none',
                   k.black ? 'h-[62%] z-10 border-bg' : 'h-full border-line',
-                  isDown(k.offset) ? 'bg-accent text-on-accent' : k.black ? 'bg-fg text-bg' : 'bg-bg-3 text-fg',
+                  store.isDown(k.code) ? 'bg-accent text-on-accent' : k.black ? 'bg-fg text-bg' : 'bg-bg-3 text-fg',
                 ]"
                 :style="{ left: k.left + '%', width: k.width + '%' }"
-                :title="`${noteName(store.keyNote(k.offset))} · key ${keyLabel(k.code)}`"
+                :title="keyTitle(k.code, k.offset)"
                 @pointerdown.prevent="store.keyDown(k.code)"
                 @pointerup="store.keyUp(k.code)"
                 @pointerleave="store.keyUp(k.code)"
               >
                 <span class="font-semibold">{{ keyLabel(k.code) }}</span>
-                <span v-if="!k.black" class="opacity-70">{{ noteName(store.keyNote(k.offset)) }}</span>
+                <span v-if="!k.black" class="opacity-70">{{ keyText(k.code, k.offset) }}</span>
               </div>
             </div>
-            <div class="flex items-center gap-2.5 flex-wrap">
+            <div class="text-fg-dim text-[12px]" v-if="store.isDrum">
+              Keys {{ keyLabel(DRUM_KEYS[0]) }} to {{ keyLabel(DRUM_KEYS[DRUM_KEYS.length - 1]) }} play pads 1 to 8 · velocity {{ LIVE_VELOCITY }}
+            </div>
+            <div class="flex items-center gap-2.5 flex-wrap" v-else>
               <button :disabled="!store.armed" @click="store.keyDown(OCTAVE_DOWN)"><Minus class="icon" />Octave</button>
               <span class="tabular-nums">{{ keyLabel("KeyA") }} = {{ noteName(store.keyNote(0)) }}</span>
               <button :disabled="!store.armed" @click="store.keyDown(OCTAVE_UP)"><Plus class="icon" />Octave</button>

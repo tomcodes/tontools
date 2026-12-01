@@ -234,7 +234,8 @@ none), drawn in the Lucide style.
    output (`live.rs`, `LiveState`). It is then played from the computer keyboard as in Ableton Live, by physical key
    (`KeyboardEvent.code`, `KEY_NOTES` in `stores/samples.ts`): the middle letter row = white keys from C3 (Q on AZERTY,
    A on QWERTY), the row above = black keys, the octave set at arming to the one whose 17 keys cover the most key zones
-   (nearest to C3 among equals; a drum kit's pads sit on C4…C5), W / X on AZERTY (Z / X on QWERTY) = octave down / up, velocity 100;
+   (nearest to C3 among equals; a drum kit's pads sit on C4…C5), W / X on AZERTY (Z / X on QWERTY) = octave down / up, velocity 100; a drum kit (8 samples at
+   most) gets 8 pad keys instead, Q S D F G H J K (`DRUM_KEYS`) playing its key zones in order, no black keys, no octave;
    the panel draws the same keys (clickable) with the labels learnt from the keys pressed. `live_note(note,
    velocity)` (0 = off) and `live_all_off` (window blur) feed `live::LiveSource`, a never-ending rodio source the
    `Player` keeps on its own sink (`Cmd::Live`) next to the sound playing: events read every 32 frames, voices

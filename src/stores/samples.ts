@@ -44,6 +44,9 @@ export const KEY_NOTES: Record<string, number> = {
   KeyA: 0, KeyW: 1, KeyS: 2, KeyE: 3, KeyD: 4, KeyF: 5, KeyT: 6, KeyG: 7, KeyY: 8, KeyH: 9, KeyU: 10, KeyJ: 11,
   KeyK: 12, KeyO: 13, KeyL: 14, KeyP: 15, Semicolon: 16,
 };
+/** A drum kit holds 8 samples at most: one key per pad, in order, on the white keys of the middle
+ *  letter row (Q S D F G H J K on AZERTY). No black keys, no octave. */
+export const DRUM_KEYS = ["KeyA", "KeyS", "KeyD", "KeyF", "KeyG", "KeyH", "KeyJ", "KeyK"];
 /** Octave down / up, as in Ableton Live: W / X on AZERTY, Z / X on QWERTY. */
 export const OCTAVE_DOWN = "KeyZ";
 export const OCTAVE_UP = "KeyX";
@@ -369,18 +372,34 @@ export const useSamplesStore = defineStore("samples", () => {
     return best;
   }
 
+  /** The preset shown is a drum kit (known from its listing before it is armed). */
+  const isDrum = computed(() => (armed.value?.machine ?? (selected.value ? metas.value.get(selected.value)?.preset?.machine : null)) === "Drum");
+
+  /** The note a key plays: on a kit, the pitch of its pad; else its place on the piano at the current
+   *  octave. Null for a key that plays nothing (a black key or a missing pad on a kit). */
+  function noteOf(code: string): number | null {
+    if (isDrum.value) {
+      const pad = DRUM_KEYS.indexOf(code);
+      return pad < 0 ? null : armed.value?.pitches[pad] ?? null;
+    }
+    const offset = KEY_NOTES[code];
+    return offset === undefined ? null : BASE_NOTE + octave.value * 12 + offset;
+  }
+
   /** A key of the computer keyboard went down: true when it is one of the instrument's keys. */
   function keyDown(code: string): boolean {
     if (!armed.value) return false;
+    // On a kit the piano keys that are not pads, and the octave keys, do nothing (but stay taken).
+    if (isDrum.value && (code === OCTAVE_DOWN || code === OCTAVE_UP || KEY_NOTES[code] !== undefined) && !DRUM_KEYS.includes(code)) return true;
     if (code === OCTAVE_DOWN || code === OCTAVE_UP) {
       const next = octave.value + (code === OCTAVE_UP ? 1 : -1);
       if (BASE_NOTE + next * 12 >= 0 && BASE_NOTE + next * 12 + 16 <= 127) octave.value = next;
       return true;
     }
-    const offset = KEY_NOTES[code];
-    if (offset === undefined) return false;
+    if (KEY_NOTES[code] === undefined) return false;
     if (held.has(code)) return true; // auto-repeat
-    const note = BASE_NOTE + octave.value * 12 + offset;
+    const note = noteOf(code);
+    if (note === null) return true;
     held.set(code, note);
     api.liveNote(note, LIVE_VELOCITY).catch(() => {});
     return true;
@@ -402,6 +421,11 @@ export const useSamplesStore = defineStore("samples", () => {
 
   /** The note a key plays at the current octave. */
   const keyNote = (offset: number) => BASE_NOTE + octave.value * 12 + offset;
+  /** Whether the note of `code` is sounding. */
+  const isDown = (code: string) => {
+    const n = noteOf(code);
+    return n !== null && [...held.values()].includes(n);
+  };
 
   function toggle(rel: string) {
     stop();
@@ -560,7 +584,7 @@ export const useSamplesStore = defineStore("samples", () => {
   return {
     card, root, followsCard, onCard, setRoot, files, byRel, top, folders, listedFor, listing, listProgress, listPercent, error, used, metas, expanded, query, cursor, selected, wave, loadingWave,
     auditionError, playing, loopOverride, loopHint, looped, toggleLoop, autoLoop, position, searching, rows, cursorRow, cursorFolder,
-    presetCount, armed, armedRel, arming, setup, setupError, octave, held, keyDown, keyUp, allOff, keyNote, disarm,
+    presetCount, armed, armedRel, arming, setup, setupError, octave, held, keyDown, keyUp, allOff, keyNote, isDrum, noteOf, isDown, disarm,
     detect, list, isUsed, pick, toggle, move, right, left, activate, play, seek, stop,
   };
 });
