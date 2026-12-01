@@ -1,25 +1,30 @@
 //! Live playing: a multi-sample played note by note from the computer keyboard (Samples tool, on a
 //! preset), like Ableton Live's computer MIDI keyboard.
 //!
-//! [`LiveSource`] is a rodio source the audio `Player` keeps on its output stream while an
-//! instrument is armed. Note-on / note-off events arrive through a channel and are read every
-//! [`EVENT_EVERY`] frames, so a key press is heard after a few milliseconds plus the output buffer.
-//! Voices use the offline sampler's [`SlotPlayer`] (same zone / layer choice, transposition, trims
-//! and loops), with a short attack against clicks and a linear release. Every slot is decoded when
-//! the instrument is armed: nothing is read from disk on the audio thread.
+//! The armed instrument gets its own audio output ([`Output`]), apart from the `Player`: a cpal
+//! stream opened on a dedicated thread with a small fixed buffer ([`BUFFER_FRAMES`]), rendering
+//! [`LiveSource`] at the device's own rate. rodio 0.20 opens its streams with the device's default
+//! buffer, measured at ~3700 frames per callback on PipeWire, which added ~75 ms between a key and
+//! its sound. Note-on / note-off events arrive through a channel and are read every
+//! [`EVENT_EVERY`] frames. Voices use the offline sampler's [`SlotPlayer`] (same zone / layer choice,
+//! transposition, trims and loops), with a short attack against clicks and a linear release. Every
+//! slot is decoded when the instrument is armed: nothing is read from disk on the audio thread.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
-use std::time::Duration;
 
-use rodio::Source;
+use rodio::cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use rodio::cpal::{self, BufferSize, SampleFormat};
 
 use crate::elmulti::ElMulti;
-use crate::sampler::{self, LoadedSlot, SlotPlayer, OUT_RATE};
+use crate::sampler::{self, LoadedSlot, SlotPlayer};
 
 /// How often (in output frames) the source reads the events sent to it: ~0.7 ms at 48 kHz.
 const EVENT_EVERY: u32 = 32;
+/// Output buffer asked of the device, in frames (~5 ms at 48 kHz); the default buffer is used when
+/// the device refuses it.
+const BUFFER_FRAMES: u32 = 256;
 /// Voices playing at once at most; a new note beyond it takes the place of the oldest.
 const MAX_VOICES: usize = 32;
 /// Attack of every note, against the click of a sample not starting at zero.
@@ -61,28 +66,25 @@ struct Voice {
     fall: f32,
 }
 
+/// The voices of an armed instrument, rendered frame by frame at `rate`.
 pub struct LiveSource {
     instrument: Arc<Instrument>,
     events: Receiver<LiveEvent>,
     voices: Vec<Voice>,
+    rate: u32,
     master: Arc<AtomicU32>,
     gain: f32,
-    /// Right channel of the current frame, returned after the left one.
-    right: Option<f32>,
     until_events: u32,
     attack_frames: f64,
 }
 
-/// A live source on `instrument`, and the sender its events go through.
-pub fn source(instrument: Arc<Instrument>, master: Arc<AtomicU32>) -> (LiveSource, Sender<LiveEvent>) {
+/// A live source on `instrument` rendering at `rate`, and the sender its events go through.
+pub fn source(instrument: Arc<Instrument>, master: Arc<AtomicU32>, rate: u32) -> (LiveSource, Sender<LiveEvent>) {
     let (tx, rx) = std::sync::mpsc::channel();
     let gain = f32::from_bits(master.load(Ordering::Relaxed));
-    let src = LiveSource { instrument, events: rx, voices: Vec::new(), master, gain, right: None, until_events: 0, attack_frames: ATTACK_SECS * OUT_RATE as f64 };
+    let rate = rate.max(1);
+    let src = LiveSource { instrument, events: rx, voices: Vec::new(), rate, master, gain, until_events: 0, attack_frames: ATTACK_SECS * rate as f64 };
     (src, tx)
-}
-
-fn per_frame_fall(secs: f64) -> f32 {
-    (1.0 / (secs * OUT_RATE as f64).max(1.0)) as f32
 }
 
 /// Smooth limit: unchanged below [`SOFT_KNEE`], then bent towards 1.0, never past it.
@@ -97,18 +99,24 @@ fn soft_clip(x: f32) -> f32 {
 }
 
 impl LiveSource {
+    /// Level lost per frame by a fade lasting `secs`.
+    fn fall_per_frame(&self, secs: f64) -> f32 {
+        (1.0 / (secs * self.rate as f64).max(1.0)) as f32
+    }
+
     fn note_on(&mut self, note: u8, velocity: u8) {
         let inst = &self.instrument;
         let Some(sel) = sampler::select(&inst.multi, note, velocity) else { return };
         let Some(slot) = inst.slots.get(sel.zone).and_then(|z| z.get(sel.layer)).cloned().flatten() else { return };
         let zone = &inst.multi.key_zones[sel.zone];
         let def = &zone.velocity_layers[sel.layer].sample_slots[sel.slot];
-        let play = SlotPlayer::new(def, &slot, note, zone.key_center);
+        let play = SlotPlayer::at_rate(def, &slot, note, zone.key_center, self.rate);
         if self.voices.len() >= MAX_VOICES {
-            // The oldest voice still sounding fully makes room, quickly faded.
-            if let Some(v) = self.voices.iter_mut().find(|v| v.fall < per_frame_fall(STEAL_SECS)) {
+            // The oldest voice not already being taken over makes room, quickly faded.
+            let steal = self.fall_per_frame(STEAL_SECS);
+            if let Some(v) = self.voices.iter_mut().find(|v| v.fall < steal) {
                 v.held = false;
-                v.fall = per_frame_fall(STEAL_SECS);
+                v.fall = steal;
             }
             if self.voices.len() >= MAX_VOICES * 2 {
                 self.voices.remove(0);
@@ -117,10 +125,11 @@ impl LiveSource {
         self.voices.push(Voice { note, slot, play, gain: sampler::velocity_gain(velocity), held: true, age: 0, level: 1.0, fall: 0.0 });
     }
 
-    fn release(v: &mut Voice) {
-        if v.held {
+    fn release(&mut self, note: Option<u8>) {
+        let fall = self.fall_per_frame(RELEASE_SECS);
+        for v in self.voices.iter_mut().filter(|v| v.held && note.is_none_or(|n| v.note == n)) {
             v.held = false;
-            v.fall = per_frame_fall(RELEASE_SECS);
+            v.fall = fall;
         }
     }
 
@@ -128,14 +137,20 @@ impl LiveSource {
         while let Ok(e) = self.events.try_recv() {
             match e {
                 LiveEvent::NoteOn { note, velocity } => self.note_on(note, velocity),
-                LiveEvent::NoteOff { note } => self.voices.iter_mut().filter(|v| v.note == note).for_each(Self::release),
-                LiveEvent::AllOff => self.voices.iter_mut().for_each(Self::release),
+                LiveEvent::NoteOff { note } => self.release(Some(note)),
+                LiveEvent::AllOff => self.release(None),
             }
         }
     }
 
-    /// One stereo frame of every voice, dropping the voices that ended.
-    fn frame(&mut self) -> (f32, f32) {
+    /// The next stereo frame of every voice, reading the pending events every [`EVENT_EVERY`]
+    /// frames and dropping the voices that ended.
+    pub fn next_frame(&mut self) -> (f32, f32) {
+        if self.until_events == 0 {
+            self.read_events();
+            self.until_events = EVENT_EVERY;
+        }
+        self.until_events -= 1;
         let (mut l, mut r) = (0.0, 0.0);
         let attack = self.attack_frames;
         self.voices.retain_mut(|v| {
@@ -157,40 +172,89 @@ impl LiveSource {
         self.gain += (target - self.gain) * MASTER_SMOOTHING;
         (soft_clip(l * self.gain), soft_clip(r * self.gain))
     }
-}
 
-impl Iterator for LiveSource {
-    type Item = f32;
-
-    /// Never ends: the player drops the source when the instrument is disarmed.
-    fn next(&mut self) -> Option<f32> {
-        if let Some(r) = self.right.take() {
-            return Some(r);
+    /// Fills an interleaved buffer of `channels` channels: left and right on the first two, their
+    /// mix on a mono device, silence on the others.
+    fn fill<T>(&mut self, data: &mut [T], channels: usize, convert: impl Fn(f32) -> T) {
+        for frame in data.chunks_mut(channels.max(1)) {
+            let (l, r) = self.next_frame();
+            for (c, out) in frame.iter_mut().enumerate() {
+                *out = convert(match (channels, c) {
+                    (1, _) => 0.5 * (l + r),
+                    (_, 0) => l,
+                    (_, 1) => r,
+                    _ => 0.0,
+                });
+            }
         }
-        if self.until_events == 0 {
-            self.read_events();
-            self.until_events = EVENT_EVERY;
-        }
-        self.until_events -= 1;
-        let (l, r) = self.frame();
-        self.right = Some(r);
-        Some(l)
     }
 }
 
-impl Source for LiveSource {
-    fn current_frame_len(&self) -> Option<usize> {
-        None
+/// The audio output of the armed instrument: a stream kept open on its own thread until this is
+/// dropped.
+pub struct Output {
+    /// Dropping it ends the stream's thread, which closes the stream.
+    _stop: Sender<()>,
+}
+
+/// Opens the default output device with a small buffer and starts rendering `instrument` on it.
+/// Returns the output (close it by dropping it) and the sender of note events.
+pub fn open(instrument: Arc<Instrument>, master: Arc<AtomicU32>) -> Result<(Output, Sender<LiveEvent>), String> {
+    let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<Sender<LiveEvent>, String>>();
+    std::thread::Builder::new()
+        .name("live-audio".into())
+        .spawn(move || {
+            // The cpal stream is not `Send` on every platform: it lives and dies on this thread.
+            let stream = match build_stream(instrument, master) {
+                Ok((stream, events)) => {
+                    let _ = ready_tx.send(Ok(events));
+                    stream
+                }
+                Err(e) => {
+                    let _ = ready_tx.send(Err(e));
+                    return;
+                }
+            };
+            // Blocks until the `Output` is dropped (its sender goes away).
+            let _ = stop_rx.recv();
+            drop(stream);
+        })
+        .map_err(|e| format!("cannot start the live audio thread: {e}"))?;
+    let events = ready_rx.recv().map_err(|_| "the live audio thread stopped".to_string())??;
+    Ok((Output { _stop: stop_tx }, events))
+}
+
+fn build_stream(instrument: Arc<Instrument>, master: Arc<AtomicU32>) -> Result<(cpal::Stream, Sender<LiveEvent>), String> {
+    let device = cpal::default_host().default_output_device().ok_or("no audio output device")?;
+    let supported = device.default_output_config().map_err(|e| format!("cannot read the audio output's settings: {e}"))?;
+    let format = supported.sample_format();
+    let base = supported.config();
+    let channels = base.channels as usize;
+    let rate = base.sample_rate.0;
+    // A small fixed buffer first; the device's default when it refuses one.
+    let mut last_err = String::new();
+    for buffer in [BufferSize::Fixed(BUFFER_FRAMES), BufferSize::Default] {
+        let mut config = base.clone();
+        config.buffer_size = buffer;
+        let (mut src, events) = source(instrument.clone(), master.clone(), rate);
+        let on_error = |e| eprintln!("tontools: live audio: {e}");
+        let built = match format {
+            SampleFormat::F32 => device.build_output_stream(&config, move |d: &mut [f32], _: &_| src.fill(d, channels, |x| x), on_error, None),
+            SampleFormat::I16 => device.build_output_stream(&config, move |d: &mut [i16], _: &_| src.fill(d, channels, |x| (x * i16::MAX as f32) as i16), on_error, None),
+            SampleFormat::U16 => device.build_output_stream(&config, move |d: &mut [u16], _: &_| src.fill(d, channels, |x| ((x * 0.5 + 0.5) * u16::MAX as f32) as u16), on_error, None),
+            SampleFormat::I32 => device.build_output_stream(&config, move |d: &mut [i32], _: &_| src.fill(d, channels, |x| (x as f64 * i32::MAX as f64) as i32), on_error, None),
+            other => return Err(format!("audio output format {other} is not supported for live playing")),
+        };
+        match built {
+            Ok(stream) => {
+                stream.play().map_err(|e| format!("cannot start the audio output: {e}"))?;
+                return Ok((stream, events));
+            }
+            Err(e) => last_err = e.to_string(),
+        }
     }
-    fn channels(&self) -> u16 {
-        2
-    }
-    fn sample_rate(&self) -> u32 {
-        OUT_RATE
-    }
-    fn total_duration(&self) -> Option<Duration> {
-        None
-    }
+    Err(format!("cannot open the audio output: {last_err}"))
 }
 
 #[cfg(test)]
@@ -198,28 +262,33 @@ mod tests {
     use super::*;
     use crate::elmulti::{KeyZone, SampleSlot, VelocityLayer};
 
+    const RATE: u32 = 48_000;
+
     /// One zone at C4 holding a constant 0.5 mono sample of `frames` frames.
     fn instrument(frames: usize) -> Arc<Instrument> {
         let mut multi = ElMulti::new("T");
         multi.key_zones.push(KeyZone { pitch: 60, key_center: 60.0, velocity_layers: vec![VelocityLayer { velocity: 0.0, strategy: "Forward".into(), sample_slots: vec![SampleSlot::new("t.wav")] }] });
-        let slot = Arc::new(LoadedSlot { channels: 1, sample_rate: OUT_RATE, samples: vec![0.5; frames], frames: frames as u64 });
+        let slot = Arc::new(LoadedSlot { channels: 1, sample_rate: RATE, samples: vec![0.5; frames], frames: frames as u64 });
         Arc::new(Instrument { multi, slots: vec![vec![Some(slot)]] })
     }
 
+    fn master() -> Arc<AtomicU32> {
+        Arc::new(AtomicU32::new(1.0f32.to_bits()))
+    }
+
     fn frames(src: &mut LiveSource, n: usize) -> Vec<f32> {
-        (0..n).map(|_| { let l = src.next().unwrap(); src.next().unwrap(); l }).collect()
+        (0..n).map(|_| src.next_frame().0).collect()
     }
 
     #[test]
     fn plays_while_held_then_releases_and_stays_silent() {
-        let master = Arc::new(AtomicU32::new(1.0f32.to_bits()));
-        let (mut src, tx) = source(instrument(48_000), master);
+        let (mut src, tx) = source(instrument(48_000), master(), RATE);
         assert!(frames(&mut src, 64).iter().all(|&s| s == 0.0), "silent before any note");
         tx.send(LiveEvent::NoteOn { note: 60, velocity: 127 }).unwrap();
         let on = frames(&mut src, 2_000);
         assert!(on[1_000] > 0.45 && on[1_000] < 0.55, "full level once the attack is over: {}", on[1_000]);
         tx.send(LiveEvent::NoteOff { note: 60 }).unwrap();
-        let off = frames(&mut src, (RELEASE_SECS * OUT_RATE as f64) as usize + 200);
+        let off = frames(&mut src, (RELEASE_SECS * RATE as f64) as usize + 200);
         assert!(off[100] > 0.4, "the release fades, it does not cut");
         assert_eq!(*off.last().unwrap(), 0.0, "silent after the release");
         assert!(src.voices.is_empty());
@@ -227,22 +296,20 @@ mod tests {
 
     #[test]
     fn a_note_outside_any_layer_and_all_off() {
-        let master = Arc::new(AtomicU32::new(1.0f32.to_bits()));
-        let (mut src, tx) = source(instrument(48_000), master);
+        let (mut src, tx) = source(instrument(48_000), master(), RATE);
         for n in [48, 60, 64] {
             tx.send(LiveEvent::NoteOn { note: n, velocity: 100 }).unwrap();
         }
         frames(&mut src, 64);
         assert_eq!(src.voices.len(), 3, "every note finds the nearest zone");
         tx.send(LiveEvent::AllOff).unwrap();
-        frames(&mut src, (RELEASE_SECS * OUT_RATE as f64) as usize + 100);
+        frames(&mut src, (RELEASE_SECS * RATE as f64) as usize + 100);
         assert!(src.voices.is_empty());
     }
 
     #[test]
     fn voices_are_capped_and_the_mix_stays_in_full_scale() {
-        let master = Arc::new(AtomicU32::new(1.0f32.to_bits()));
-        let (mut src, tx) = source(instrument(480_000), master);
+        let (mut src, tx) = source(instrument(480_000), master(), RATE);
         for _ in 0..(MAX_VOICES * 3) {
             tx.send(LiveEvent::NoteOn { note: 60, velocity: 127 }).unwrap();
         }
@@ -250,4 +317,26 @@ mod tests {
         assert!(src.voices.len() < MAX_VOICES * 2);
         assert!(out.iter().all(|s| s.abs() <= 1.0), "never past full scale");
     }
+
+    #[test]
+    fn follows_the_device_rate_and_fills_its_channels() {
+        // At 44.1 kHz a 48 kHz sample lasts longer in output frames, and the release too.
+        let (mut src, tx) = source(instrument(4_800), master(), 44_100);
+        tx.send(LiveEvent::NoteOn { note: 60, velocity: 127 }).unwrap();
+        let out = frames(&mut src, 4_500);
+        assert!(out[4_350] > 0.4, "4800 frames at 48 kHz = 4410 at 44.1 kHz: still sounding");
+        let mut buf = vec![9.0f32; 3 * 4];
+        src.fill(&mut buf, 3, |x| x);
+        assert!(buf.chunks(3).all(|f| f[2] == 0.0), "a third channel stays silent");
+        let mut mono = vec![9.0f32; 4];
+        src.fill(&mut mono, 1, |x| x);
+        assert!(mono.iter().all(|&x| x != 9.0));
+    }
 }
+#[cfg(test)]
+mod tmp_dev { use super::*; #[test] #[ignore] fn opens() {
+  let mut multi = ElMulti::new("T"); multi.key_zones.push(crate::elmulti::KeyZone { pitch: 60, key_center: 60.0, velocity_layers: vec![] });
+  let (out, tx) = open(Arc::new(Instrument { multi, slots: vec![vec![]] }), Arc::new(AtomicU32::new(0f32.to_bits()))).unwrap();
+  tx.send(LiveEvent::AllOff).unwrap();
+  std::thread::sleep(std::time::Duration::from_secs(4)); drop(out); eprintln!("opened fine");
+} }

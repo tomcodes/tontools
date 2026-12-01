@@ -851,8 +851,8 @@ use crate::live::{self, Instrument, LiveEvent};
 /// The instrument played from the computer keyboard (Samples tool, on a preset).
 #[derive(Default)]
 pub struct LiveState {
-    /// Where note events go while an instrument is armed.
-    tx: std::sync::Mutex<Option<std::sync::mpsc::Sender<LiveEvent>>>,
+    /// Where note events go while an instrument is armed, and its audio output (closed when dropped).
+    tx: std::sync::Mutex<Option<(std::sync::mpsc::Sender<LiveEvent>, live::Output)>>,
     /// Bumped by every arm and disarm: an instrument still loading when the user moved on is dropped.
     generation: std::sync::atomic::AtomicU64,
 }
@@ -925,25 +925,26 @@ pub async fn arm_preset(player: State<'_, Player>, state: State<'_, LiveState>, 
     if state.generation.load(Ordering::SeqCst) != mine {
         return Err("superseded".into());
     }
-    let (source, tx) = live::source(Arc::new(instrument), player.master());
-    *state.tx.lock().unwrap() = Some(tx);
-    player.set_live(Some(source));
+    let master = player.master();
+    let (output, tx) = blocking(move || live::open(Arc::new(instrument), master)).await??;
+    if state.generation.load(Ordering::SeqCst) != mine {
+        return Err("superseded".into()); // dropping `output` closes it
+    }
+    *state.tx.lock().unwrap() = Some((tx, output));
     Ok(armed)
 }
 
-/// Removes the live instrument (leaving a preset, leaving the tool).
+/// Removes the live instrument and closes its audio output (leaving a preset, leaving the tool).
 #[tauri::command]
-pub fn disarm_live(player: State<'_, Player>, state: State<'_, LiveState>) {
+pub fn disarm_live(state: State<'_, LiveState>) {
     state.generation.fetch_add(1, Ordering::SeqCst);
-    if state.tx.lock().unwrap().take().is_some() {
-        player.set_live(None);
-    }
+    state.tx.lock().unwrap().take();
 }
 
 /// A key of the computer keyboard: note on with `velocity` 1..127, note off with 0.
 #[tauri::command]
 pub fn live_note(state: State<'_, LiveState>, note: u8, velocity: u8) {
-    if let Some(tx) = state.tx.lock().unwrap().as_ref() {
+    if let Some((tx, _)) = state.tx.lock().unwrap().as_ref() {
         let note = note.min(127);
         let _ = tx.send(if velocity == 0 { LiveEvent::NoteOff { note } } else { LiveEvent::NoteOn { note, velocity: velocity.min(127) } });
     }
@@ -952,7 +953,7 @@ pub fn live_note(state: State<'_, LiveState>, note: u8, velocity: u8) {
 /// Releases every note (the window lost the focus: key-ups would be missed).
 #[tauri::command]
 pub fn live_all_off(state: State<'_, LiveState>) {
-    if let Some(tx) = state.tx.lock().unwrap().as_ref() {
+    if let Some((tx, _)) = state.tx.lock().unwrap().as_ref() {
         let _ = tx.send(LiveEvent::AllOff);
     }
 }

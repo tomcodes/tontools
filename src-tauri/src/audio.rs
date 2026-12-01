@@ -133,9 +133,6 @@ enum Cmd {
     /// Switches quickly.
     Audition(u16, u32, Samples, bool),
     Stop,
-    /// The instrument played from the keyboard (see `live.rs`): kept on its own sink next to the
-    /// sound playing, until replaced or removed (`None`).
-    Live(Option<crate::live::LiveSource>),
 }
 
 pub struct Player {
@@ -459,8 +456,6 @@ impl Player {
                 // the first milliseconds of the next sound (heard as a missing attack when browsing).
                 let mut stream: Option<(OutputStream, OutputStreamHandle)> = None;
                 let mut current: Option<Playing> = None;
-                // The armed live instrument: it keeps the stream open while it is there.
-                let mut live: Option<Sink> = None;
                 // Since when nothing plays, while the stream is still open.
                 let mut idle_since: Option<Instant> = None;
                 loop {
@@ -477,7 +472,7 @@ impl Player {
                                     current = None;
                                     *shared.lock().unwrap() = None;
                                 }
-                                if current.is_none() && live.is_none() {
+                                if current.is_none() {
                                     let since = *idle_since.get_or_insert_with(Instant::now);
                                     if since.elapsed() >= STREAM_LINGER {
                                         stream = None;
@@ -490,41 +485,12 @@ impl Player {
                         }
                     };
                     let Some(mut cmd) = cmd else { continue };
-                    // A burst of commands (scrubbing the playhead) collapses to the last one; the
-                    // live instrument is applied in order, never skipped.
-                    let set_live = |c: Option<crate::live::LiveSource>, stream: &mut Option<(OutputStream, OutputStreamHandle)>, live: &mut Option<Sink>| {
-                        if let Some(old) = live.take() {
-                            old.stop();
-                        }
-                        let Some(src) = c else { return };
-                        if stream.is_none() {
-                            match OutputStream::try_default() {
-                                Ok(s) => *stream = Some(s),
-                                Err(e) => return eprintln!("tontools: no audio output device: {e}"),
-                            }
-                        }
-                        match Sink::try_new(&stream.as_ref().unwrap().1) {
-                            Ok(sink) => {
-                                sink.append(src);
-                                *live = Some(sink);
-                            }
-                            Err(e) => eprintln!("tontools: cannot open audio sink: {e}"),
-                        }
-                    };
-                    if let Cmd::Live(src) = cmd {
-                        set_live(src, &mut stream, &mut live);
-                        idle_since = None;
-                        continue;
-                    }
+                    // A burst of commands (scrubbing the playhead) collapses to the last one.
                     while let Ok(next) = rx.try_recv() {
-                        match next {
-                            Cmd::Live(src) => set_live(src, &mut stream, &mut live),
-                            other => cmd = other,
-                        }
+                        cmd = next;
                     }
                     // `quick`: auditioning samples one after another (see AUDITION_OUT).
                     let (channels, rate, samples, looped, offset, quick) = match cmd {
-                        Cmd::Live(_) => unreachable!("handled above"),
                         Cmd::Stop => {
                             *shared.lock().unwrap() = None;
                             release(current.take().filter(|p| !p.done()), STOP_FADE);
@@ -619,11 +585,6 @@ impl Player {
 
     pub fn stop(&self) {
         let _ = self.tx.lock().unwrap().send(Cmd::Stop);
-    }
-
-    /// Arms an instrument played live from the keyboard (replacing the previous one), or removes it.
-    pub fn set_live(&self, source: Option<crate::live::LiveSource>) {
-        let _ = self.tx.lock().unwrap().send(Cmd::Live(source));
     }
 
     /// The master volume, for a live source to follow.

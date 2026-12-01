@@ -170,10 +170,15 @@ pub struct SlotPlayer {
 }
 
 impl SlotPlayer {
-    /// `note` played on `slot_def` (its trims and loop) of a key zone centred on `key_center`.
+    /// `note` played on `slot_def` (its trims and loop) of a key zone centred on `key_center`, at [`OUT_RATE`].
     pub fn new(slot_def: &SampleSlot, loaded: &LoadedSlot, note: u8, key_center: f64) -> Self {
+        Self::at_rate(slot_def, loaded, note, key_center, OUT_RATE)
+    }
+
+    /// [`SlotPlayer::new`] for an output running at `out_rate` (the live player follows the device).
+    pub fn at_rate(slot_def: &SampleSlot, loaded: &LoadedSlot, note: u8, key_center: f64, out_rate: u32) -> Self {
         let ratio = 2f64.powf((note as f64 - key_center) / 12.0);
-        let step = ratio * loaded.sample_rate as f64 / OUT_RATE as f64;
+        let step = ratio * loaded.sample_rate as f64 / out_rate.max(1) as f64;
         let trim_start = slot_def.trim_start.unwrap_or(0).min(loaded.frames);
         let end = slot_def.trim_end.map(|t| t.min(loaded.frames)).unwrap_or(loaded.frames).max(trim_start);
         let loop_ = match (slot_def.loop_mode, slot_def.loop_start, slot_def.loop_end) {
