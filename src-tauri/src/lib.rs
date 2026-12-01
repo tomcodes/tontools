@@ -11,6 +11,7 @@ pub mod live;
 pub mod loop_finder;
 pub mod loop_hint;
 pub mod midi;
+pub mod midi_in;
 pub mod notes;
 pub mod plan;
 pub mod preset_setup;
@@ -36,6 +37,7 @@ pub fn run() {
         .manage(commands::PreviewState::default())
         .manage(commands::AuditionState::default())
         .manage(commands::LiveState::default())
+        .manage(midi_in::MidiState::default())
         .invoke_handler(tauri::generate_handler![
             commands::default_params,
             commands::compute_plan,
@@ -83,6 +85,9 @@ pub fn run() {
             commands::disarm_live,
             commands::live_note,
             commands::live_all_off,
+            commands::list_midi_inputs,
+            commands::open_midi_input,
+            commands::current_midi_input,
             commands::set_audition_loop,
             commands::scan_junk,
             commands::delete_junk,

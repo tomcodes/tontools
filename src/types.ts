@@ -419,6 +419,12 @@ export interface SetupSection {
   params: { label: string; value: string; key: string; num: number | null }[];
 }
 
+/** A note from the MIDI input (src-tauri/src/commands.rs): velocity 0 = released, `note` null = all released. */
+export interface MidiNote {
+  note: number | null;
+  velocity: number;
+}
+
 /** A preset armed for playing from the computer keyboard (src-tauri/src/commands.rs). */
 export interface ArmedPreset {
   machine: PresetMeta["machine"];

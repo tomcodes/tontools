@@ -33,6 +33,11 @@ that fixes them (junk / `.asd` → Clean Up, not 48 kHz → Convert to 48 kHz) t
 `openTool`, `goHome`, shared with `App.vue`), and a tool that changed the card calls `health.markStale()` so the
 report asks to be run again.
 On the right of the top bar, `components/CardPicker.vue` shows the current SD card (see "The SD card" below), then
+`components/MidiPicker.vue`, the MIDI input (`midi_in.rs`, crate `midir`, `stores/midi.ts`: one device at a time, its
+full name kept in localStorage and matched without ALSA's client:port numbers, reopened by itself when plugged back
+in, polled every 3 s while missing; ALSA's "Midi Through" hidden; an activity light flashes on every note): its notes
+play the preset armed in Samples (any channel, real velocity, CC 120 / 123 = all off; sent from the MIDI thread
+straight to `LiveState`, and emitted as `midi-note` to light the on-screen keys), then
 `components/VolumeControl.vue`, the master volume of the whole app (`src/volume.ts`: slider 0..100 and mute kept in
 localStorage, gain = (level / 100)², sent by `set_master_volume`; the `Player` applies it inside every source with
 ~20 ms smoothing, so it acts at once on what plays, fades included), then the theme toggle; an "About" button opens `components/AboutDialog.vue` (version from the Tauri app API, author link,
@@ -235,7 +240,8 @@ none), drawn in the Lucide style.
    (`KeyboardEvent.code`, `KEY_NOTES` in `stores/samples.ts`): the middle letter row = white keys from C3 (Q on AZERTY,
    A on QWERTY), the row above = black keys, the octave set at arming to the one whose 17 keys cover the most key zones
    (nearest to C3 among equals; a drum kit's pads sit on C4…C5), W / X on AZERTY (Z / X on QWERTY) = octave down / up, velocity 100; a drum kit (8 samples at
-   most) gets 8 pad keys instead, Q S D F G H J K (`DRUM_KEYS`) playing its key zones in order, no black keys, no octave;
+   most) gets 8 pad keys instead, Q S D F G H J K (`DRUM_KEYS`) playing its key zones in order, no black keys, no octave (a kit, `Instrument.exact`, plays only notes on
+   a pad's own pitch, from a MIDI keyboard too);
    the panel draws the same keys (clickable) with the labels learnt from the keys pressed. `live_note(note,
    velocity)` (0 = off) and `live_all_off` (window blur) feed `live::LiveSource`, the voices the instrument's
    own audio output plays (`live::open`: a cpal stream on its own thread, buffer fixed at 256 frames, the device's
@@ -377,7 +383,8 @@ src-tauri/src/
   library.rs     Samples: every audio file of the card, headers, used flags, audition
   decode.rs      WAV / AIFF / FLAC decoding for auditioning (symphonia)
   loop_hint.rs   loop or one-shot: acid / smpl / INST chunks, then the name
-  live.rs        live playing from the computer keyboard (note on / off, voices)
+  live.rs        live playing from the computer keyboard or a MIDI keyboard (note on / off, voices)
+  midi_in.rs     MIDI input device (midir): note messages to the live instrument
   preset_setup.rs a preset's setup in readable form (sections, raw parameters)
   loop_finder.rs stub
   notes.rs       note names
@@ -385,10 +392,10 @@ src/
   api.ts         invoke/listen wrappers
   types.ts       TS mirrors
   nav.ts         current screen (Home or a tool), openTool / goHome
-  stores/        card.ts (the app's SD card), cleanup.ts, convert.ts, samples.ts, generate.ts, slice.ts, edit.ts, backup.ts, storage.ts, project.ts, health.ts, preview.ts, thin.ts (Pinia)
+  stores/        card.ts (the app's SD card), midi.ts (MIDI input), cleanup.ts, convert.ts, samples.ts, generate.ts, slice.ts, edit.ts, backup.ts, storage.ts, project.ts, health.ts, preview.ts, thin.ts (Pinia)
   tools.ts       tool registry (Home cards + tabs)
   views/         HomeView, GenerateView, SliceView, EditView, BackupView, StorageView, ProjectView, HealthView, SamplesView, CleanUpView, ConvertView, PreviewView, ThinView
-  components/    DropZone, SlotGrid, VelocityBar, SampleEditor, AboutDialog, Treemap, StorageTree, CardPicker, NoCard, SdCardIcon
+  components/    MidiPicker, DropZone, SlotGrid, VelocityBar, SampleEditor, AboutDialog, Treemap, StorageTree, CardPicker, NoCard, SdCardIcon
 ```
 
 ## Required tests (cargo)
@@ -412,7 +419,8 @@ src/
   presets as a multi-sample with card-relative paths, Grainer / empty / off-card presets refused; preset_setup: Multi sections (values, active
   rules, FX named, controllers, arp steps, raw groups in file order) and Drum pads with their samples; live: note held then
   released to silence, nearest zone and all-off, voice cap and mix within full scale, six-note chord limited without
-  flattening the wave, device rate and channels; decode: WAV header and samples, peaks over both channels, 60 Hz / 800 Hz / 10 kHz sines land in the low / mid / high band
+  flattening the wave, device rate and channels, a drum kit plays only on its pads' notes; midi_in: note on / off on every
+  channel, velocity 0 = off, CC 120 / 123, other messages ignored, a device recognised when its ALSA numbers change; decode: WAV header and samples, peaks over both channels, 60 Hz / 800 Hz / 10 kHz sines land in the low / mid / high band
 - convert: pitch, length, level and layout kept (16-bit, 24-bit, float; 44.1 and 96 kHz), truncated copy caught, only unused
   files planned (used and wavetable skipped), in place through the work folder, cancel leaves the card untouched,
   unreadable reference blocks the run, interrupted work folder refused, metadata chunks carried over in order with

@@ -57,6 +57,8 @@ pub enum LiveEvent {
 pub struct Instrument {
     pub multi: ElMulti,
     pub slots: Vec<Vec<Option<Arc<LoadedSlot>>>>,
+    /// Only a note on a key zone's own pitch plays (a drum kit: one note per pad, nothing between).
+    pub exact: bool,
 }
 
 struct Voice {
@@ -132,6 +134,9 @@ impl LiveSource {
 
     fn note_on(&mut self, note: u8, velocity: u8) {
         let inst = &self.instrument;
+        if inst.exact && !inst.multi.key_zones.iter().any(|z| z.pitch == note) {
+            return;
+        }
         let Some(sel) = sampler::select(&inst.multi, note, velocity) else { return };
         let Some(slot) = inst.slots.get(sel.zone).and_then(|z| z.get(sel.layer)).cloned().flatten() else { return };
         let zone = &inst.multi.key_zones[sel.zone];
@@ -306,7 +311,7 @@ mod tests {
         let mut multi = ElMulti::new("T");
         multi.key_zones.push(KeyZone { pitch: 60, key_center: 60.0, velocity_layers: vec![VelocityLayer { velocity: 0.0, strategy: "Forward".into(), sample_slots: vec![SampleSlot::new("t.wav")] }] });
         let slot = Arc::new(LoadedSlot { channels: 1, sample_rate: RATE, samples: vec![0.5; frames], frames: frames as u64 });
-        Arc::new(Instrument { multi, slots: vec![vec![Some(slot)]] })
+        Arc::new(Instrument { multi, slots: vec![vec![Some(slot)]], exact: false })
     }
 
     fn master() -> Arc<AtomicU32> {
@@ -345,6 +350,19 @@ mod tests {
     }
 
     #[test]
+    fn a_drum_kit_plays_only_on_its_pads() {
+        let inst = instrument(48_000);
+        let kit = Arc::new(Instrument { multi: inst.multi.clone(), slots: inst.slots.clone(), exact: true });
+        let (mut src, tx) = source(kit, master(), RATE);
+        tx.send(LiveEvent::NoteOn { note: 61, velocity: 100 }).unwrap();
+        frames(&mut src, 64);
+        assert!(src.voices.is_empty(), "between two pads: nothing");
+        tx.send(LiveEvent::NoteOn { note: 60, velocity: 100 }).unwrap();
+        frames(&mut src, 64);
+        assert_eq!(src.voices.len(), 1, "on the pad");
+    }
+
+    #[test]
     fn voices_are_capped_and_the_mix_stays_in_full_scale() {
         let (mut src, tx) = source(instrument(480_000), master(), RATE);
         for _ in 0..(MAX_VOICES * 3) {
@@ -363,7 +381,7 @@ mod tests {
         let mut multi = ElMulti::new("S");
         multi.key_zones.push(KeyZone { pitch: 60, key_center: 60.0, velocity_layers: vec![VelocityLayer { velocity: 0.0, strategy: "Forward".into(), sample_slots: vec![SampleSlot::new("s.wav")] }] });
         let slot = Arc::new(LoadedSlot { channels: 1, sample_rate: RATE, samples: sine, frames: len as u64 });
-        let (mut src, tx) = source(Arc::new(Instrument { multi, slots: vec![vec![Some(slot)]] }), master(), RATE);
+        let (mut src, tx) = source(Arc::new(Instrument { multi, slots: vec![vec![Some(slot)]], exact: false }), master(), RATE);
         for _ in 0..6 {
             tx.send(LiveEvent::NoteOn { note: 60, velocity: 127 }).unwrap();
         }

@@ -857,6 +857,15 @@ pub struct LiveState {
     generation: std::sync::atomic::AtomicU64,
 }
 
+impl LiveState {
+    /// Sends a note event to the armed instrument; nothing happens when none is armed.
+    pub fn send(&self, e: LiveEvent) {
+        if let Some((tx, _)) = self.tx.lock().unwrap().as_ref() {
+            let _ = tx.send(e);
+        }
+    }
+}
+
 /// Decoded audio kept in memory at most for one live instrument (f32 samples): beyond, arming is refused.
 const LIVE_MAX_BYTES: u64 = 1_500_000_000;
 
@@ -919,7 +928,8 @@ pub async fn arm_preset(player: State<'_, Player>, state: State<'_, LiveState>, 
         }
         let pitches = sound.multi.key_zones.iter().map(|z| z.pitch).collect();
         let armed = ArmedPreset { machine: sound.machine.into(), key_zones: sound.multi.key_zones.len() as u32, low, high, pitches, missing };
-        Ok((Instrument { multi: sound.multi, slots }, armed))
+        let exact = sound.machine == "Drum";
+        Ok((Instrument { multi: sound.multi, slots, exact }, armed))
     })
     .await??;
     if state.generation.load(Ordering::SeqCst) != mine {
@@ -944,18 +954,63 @@ pub fn disarm_live(state: State<'_, LiveState>) {
 /// A key of the computer keyboard: note on with `velocity` 1..127, note off with 0.
 #[tauri::command]
 pub fn live_note(state: State<'_, LiveState>, note: u8, velocity: u8) {
-    if let Some((tx, _)) = state.tx.lock().unwrap().as_ref() {
-        let note = note.min(127);
-        let _ = tx.send(if velocity == 0 { LiveEvent::NoteOff { note } } else { LiveEvent::NoteOn { note, velocity: velocity.min(127) } });
-    }
+    let note = note.min(127);
+    state.send(if velocity == 0 { LiveEvent::NoteOff { note } } else { LiveEvent::NoteOn { note, velocity: velocity.min(127) } });
 }
 
 /// Releases every note (the window lost the focus: key-ups would be missed).
 #[tauri::command]
 pub fn live_all_off(state: State<'_, LiveState>) {
-    if let Some((tx, _)) = state.tx.lock().unwrap().as_ref() {
-        let _ = tx.send(LiveEvent::AllOff);
-    }
+    state.send(LiveEvent::AllOff);
+}
+
+use crate::midi_in::MidiState;
+
+/// Emitted for every note received from the MIDI input (payload: `MidiNote`), to light the keyboard.
+pub const EVT_MIDI_NOTE: &str = "midi-note";
+
+/// A note from the MIDI input: velocity 0 = released; `note` null = every note released.
+#[derive(Clone, serde::Serialize)]
+pub struct MidiNote {
+    pub note: Option<u8>,
+    pub velocity: u8,
+}
+
+/// The MIDI input devices present.
+#[tauri::command]
+pub async fn list_midi_inputs() -> Result<Vec<String>, String> {
+    blocking(crate::midi_in::list).await?
+}
+
+/// Opens the MIDI input called `name` (closing the one in use), or closes it with `None`. Its notes
+/// play the armed instrument. Returns the device's full name.
+#[tauri::command]
+pub async fn open_midi_input(app: AppHandle, name: Option<String>) -> Result<Option<String>, String> {
+    blocking(move || {
+        let midi = app.state::<MidiState>();
+        let Some(name) = name else {
+            midi.close();
+            return Ok(None);
+        };
+        let handle = app.clone();
+        midi.open(&name, move |e| {
+            handle.state::<LiveState>().send(e);
+            let note = match e {
+                LiveEvent::NoteOn { note, velocity } => MidiNote { note: Some(note), velocity },
+                LiveEvent::NoteOff { note } => MidiNote { note: Some(note), velocity: 0 },
+                LiveEvent::AllOff => MidiNote { note: None, velocity: 0 },
+            };
+            let _ = handle.emit(EVT_MIDI_NOTE, note);
+        })
+        .map(Some)
+    })
+    .await?
+}
+
+/// The MIDI input in use, if any.
+#[tauri::command]
+pub fn current_midi_input(midi: State<'_, MidiState>) -> Option<String> {
+    midi.current()
 }
 
 /// The setup of a preset of the folder browsed (machine, FX, envelopes, LFOs…), for the Samples tool.

@@ -13,6 +13,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 hound = "3"
+midir = "0.11.2"
 midly = "0.5"
 rodio = { version = "0.20", default-features = false }
 rubato = "0.16"

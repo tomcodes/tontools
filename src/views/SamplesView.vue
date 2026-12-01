@@ -4,6 +4,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { open } from "@tauri-apps/plugin-dialog";
 import { DRUM_KEYS, KEY_NOTES, LIVE_VELOCITY, OCTAVE_DOWN, OCTAVE_UP, WAVE_POINTS, isPreset, useSamplesStore } from "../stores/samples";
 import { useCardStore } from "../stores/card";
+import { shortName, useMidiStore } from "../stores/midi";
 import NoCard from "../components/NoCard.vue";
 import SdCardIcon from "../components/SdCardIcon.vue";
 import { formatBytes, formatDuration, noteName } from "../format";
@@ -101,6 +102,14 @@ function envelopeShape(sec: SetupSection, prefix: string) {
   }
   const line = pts.map(([px, py], i) => `${i ? "L" : "M"}${px.toFixed(2)} ${py.toFixed(2)}`).join("");
   return { line, fill: `${line}L100 ${bottom}Z`, marks: pts.slice(1, -1).map(([px]) => px) };
+}
+
+const midi = useMidiStore();
+/** A key is lit while its note sounds, from the computer keyboard or the MIDI keyboard. */
+function keyDown(code: string): boolean {
+  if (store.isDown(code)) return true;
+  const n = store.noteOf(code);
+  return n !== null && midi.notes.has(n);
 }
 
 /** What a key says under its letter: its note, or its pad on a kit. */
@@ -388,7 +397,7 @@ onUnmounted(() => {
                 :class="[
                   store.armed ? 'cursor-pointer' : 'opacity-40 pointer-events-none',
                   k.black ? 'h-[62%] z-10 border-bg' : 'h-full border-line',
-                  store.isDown(k.code) ? 'bg-accent text-on-accent' : k.black ? 'bg-fg text-bg' : 'bg-bg-3 text-fg',
+                  keyDown(k.code) ? 'bg-accent text-on-accent' : k.black ? 'bg-fg text-bg' : 'bg-bg-3 text-fg',
                 ]"
                 :style="{ left: k.left + '%', width: k.width + '%' }"
                 :title="keyTitle(k.code, k.offset)"
@@ -421,7 +430,10 @@ onUnmounted(() => {
               {{ store.armed.missing.length }} sample file(s) not found, their notes are silent:
               <div v-for="m in store.armed.missing" :key="m" class="break-all text-[12px]">{{ m }}</div>
             </div>
-            <div class="text-fg-dim text-[12px]">Play it with the computer keyboard, laid out like a piano as in Ableton Live, or click the keys.</div>
+            <div class="text-fg-dim text-[12px]">
+              Play it with the computer keyboard, laid out like a piano as in Ableton Live, or click the keys<template v-if="midi.current">, or
+              with {{ shortName(midi.current) }}</template><template v-else>; a MIDI keyboard can be picked in the top bar</template>.
+            </div>
           </template>
           <div class="msg msg-err" v-if="store.setupError">{{ store.setupError }}</div>
           <template v-if="store.setup">

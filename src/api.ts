@@ -18,6 +18,7 @@ import type {
   ScanProgress,
   SampleMeta,
   ArmedPreset,
+  MidiNote,
   PresetSetup,
   Waveform,
   AuditionWave,
@@ -125,6 +126,11 @@ export const api = {
   /** Note on (velocity 1..127) or off (velocity 0) on the armed preset. */
   liveNote: (note: number, velocity: number) => invoke<void>("live_note", { note, velocity }),
   liveAllOff: () => invoke<void>("live_all_off"),
+  listMidiInputs: () => invoke<string[]>("list_midi_inputs"),
+  /** Opens the MIDI input called `name` (null closes it); returns its full name. */
+  openMidiInput: (name: string | null) => invoke<string | null>("open_midi_input", { name }),
+  currentMidiInput: () => invoke<string | null>("current_midi_input"),
+  onMidiNote: (cb: (n: MidiNote) => void): Promise<UnlistenFn> => listen<MidiNote>("midi-note", (e) => cb(e.payload)),
   seekAudition: (rel: string, secs: number, looped: boolean) => invoke<void>("seek_audition", { rel, secs, looped }),
   onAuditionWave: (cb: (w: AuditionWave) => void): Promise<UnlistenFn> =>
     listen<AuditionWave>("audition-wave", (e) => cb(e.payload)),
