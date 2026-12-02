@@ -342,7 +342,7 @@ onUnmounted(() => {
                   <KeyboardMusic v-else class="icon shrink-0" :class="store.cursor === r.key ? '' : 'text-fg-dim'" />
                 </template>
                 <FileAudio v-else class="icon shrink-0" :class="store.cursor === r.key ? '' : 'text-fg-dim'" />
-                <span class="truncate flex-1" :class="{ 'opacity-60': store.metas.get(r.key)?.error && store.cursor !== r.key }">{{ r.name }}</span>
+                <span class="truncate flex-1" :class="{ 'opacity-60': store.metas.get(r.key)?.error && !store.metas.get(r.key)?.preset && store.cursor !== r.key }">{{ r.name }}</span>
                 <span class="tabular-nums text-[12px]" :class="store.cursor === r.key ? '' : 'text-fg-dim'">{{ rowInfo(r.key) }}</span>
               </template>
             </div>

@@ -100,6 +100,15 @@ pub fn machine_name(id: &str) -> &'static str {
     }
 }
 
+/// The machine of the preset at `path` ([`machine_name`] of its `gen_machine`), `None` when the
+/// file is not a readable preset. Works for presets [`sound`] refuses (Grainer, Wavetable).
+pub fn machine(path: &Path) -> Option<&'static str> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let table: toml::Table = toml::from_str(&text).ok()?;
+    let id = table.get("parameters")?.as_table()?.get("gen_machine").and_then(Value::as_str).unwrap_or("");
+    Some(machine_name(id))
+}
+
 /// The card root a preset sits on: the parent of its nearest `User` or `Elektron` folder (a card, a
 /// copy of one, or a sound pack laid out like one).
 fn card_root_of(path: &Path) -> Option<PathBuf> {

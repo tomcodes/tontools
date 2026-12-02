@@ -395,14 +395,15 @@ export interface AudioMeta {
 export interface SampleMeta {
   rel: string;
   meta: AudioMeta | null;
-  /** For a preset (`.tvpst`): its machine and the size of its multi-sample. */
+  /** For a preset (`.tvpst`): its machine and the size of its multi-sample, also when it cannot be played. */
   preset: PresetMeta | null;
   error: string | null;
 }
 
 /** A Tonverk preset listed in Samples (src-tauri/src/library.rs). */
 export interface PresetMeta {
-  machine: "One-Shot" | "Multi" | "Drum";
+  machine: "One-Shot" | "Multi" | "Drum" | "Grainer" | "Wavetable" | "Unknown";
+  /** 0 for a preset that cannot be played here (Grainer, Wavetable…), which also has an `error`. */
   key_zones: number;
   /** Distinct sample files it plays. */
   samples: number;

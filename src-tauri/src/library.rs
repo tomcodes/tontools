@@ -44,7 +44,8 @@ const PROGRESS_EVERY: std::time::Duration = std::time::Duration::from_millis(100
 pub struct SampleMeta {
     pub rel: String,
     pub meta: Option<AudioMeta>,
-    /// For a preset (`.tvpst`): its machine and the size of its multi-sample.
+    /// For a preset (`.tvpst`): its machine and the size of its multi-sample (0 key zones for a
+    /// preset that cannot be played here, which then also has an `error`).
     #[serde(default)]
     pub preset: Option<PresetMeta>,
     /// Why the header could not be read.
@@ -212,9 +213,15 @@ pub fn metas(root: &Path, rels: &[String]) -> Result<Vec<SampleMeta>, String> {
         .iter()
         .map(|rel| {
             if is_preset(rel) {
-                return match resolve(&root, rel).and_then(|p| tvpst::sound(&p)) {
+                let path = resolve(&root, rel);
+                return match path.as_ref().map_err(Clone::clone).and_then(|p| tvpst::sound(p)) {
                     Ok(s) => SampleMeta { rel: rel.clone(), meta: None, preset: Some(preset_meta(&s)), error: None },
-                    Err(e) => SampleMeta { rel: rel.clone(), meta: None, preset: None, error: Some(e) },
+                    // Not playable here (Grainer, Wavetable…) but readable: keep its machine for the list.
+                    Err(e) => {
+                        let machine = path.ok().and_then(|p| tvpst::machine(&p));
+                        let preset = machine.map(|m| PresetMeta { machine: m.into(), key_zones: 0, samples: 0 });
+                        SampleMeta { rel: rel.clone(), meta: None, preset, error: Some(e) }
+                    }
                 };
             }
             match resolve(&root, rel).and_then(|p| decode::meta(&p)) {
@@ -369,6 +376,23 @@ mod tests {
         assert_eq!(sound.card_root, root);
         assert_eq!(sound.multi.key_zones[0].velocity_layers[0].sample_slots[0].sample, "Elektron/Lib/factory.WAV");
         assert!(preset(&root, "../KIT.tvpst").is_err());
+    }
+
+    #[test]
+    fn keeps_the_machine_of_a_preset_it_cannot_play() {
+        let root = card("unplayable");
+        fs::create_dir_all(root.join("User/Presets")).unwrap();
+        fs::write(
+            root.join("User/Presets/WT.tvpst"),
+            "[parameters]\ngen_machine = '5'\ngen_wavetable_slot_osc1 = '/mnt/sdcard/User/Wavetables/born.wav'\n",
+        )
+        .unwrap();
+        fs::write(root.join("User/Presets/Broken.tvpst"), "version = [").unwrap();
+        let m = metas(&root, &["User/Presets/WT.tvpst".into(), "User/Presets/Broken.tvpst".into()]).unwrap();
+        assert_eq!(m[0].preset, Some(PresetMeta { machine: "Wavetable".into(), key_zones: 0, samples: 0 }));
+        assert!(m[0].error.as_deref().unwrap().contains("Wavetable presets cannot be played"));
+        assert_eq!(m[1].preset, None, "an unreadable file has no machine");
+        assert!(m[1].error.is_some());
     }
 
     #[test]
