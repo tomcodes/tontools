@@ -13,6 +13,10 @@ on:
         default: all
         options: [all, windows, macos]
 
+# tauri-action creates the draft release on a v* tag: the default GITHUB_TOKEN is read-only.
+permissions:
+  contents: write
+
 jobs:
   test:
     # Manual single-platform runs are for iterating on a packaging job: skip the tests.
