@@ -5,13 +5,14 @@ import type { HealthProgress, HealthReport, IssueKind } from "../types";
 import { useCardStore } from "./card";
 
 export const KIND_LABEL: Record<IssueKind, string> = {
-  missing_project_sample: "Samples missing from projects",
+  missing_project_sample: "Samples and wavetables missing from projects",
   missing_mapping_source: "Multi-sample source files gone",
   missing_elmulti_sample: "Samples missing from .elmulti files",
   unreadable_elmulti: "Unreadable .elmulti files",
   missing_preset_sample: "Samples missing from presets",
   unreadable_preset: "Unreadable presets",
   unreadable_project: "Unreadable projects",
+  unsupported_project: "Projects in an unknown format",
   unflushed_project_log: "Projects with unwritten changes",
   unreadable_wav: "Unreadable WAV files",
   not48k: "Not 48 kHz",
@@ -27,6 +28,8 @@ export const KIND_HINT: Record<IssueKind, string> = {
   missing_preset_sample: "The preset references this file by its full path on the card. Put it back at that exact place, or load the preset on the Tonverk, point it at the sample again and save it.",
   unreadable_preset: "The .tvpst file could not be parsed.",
   unreadable_project: "The project database could not be read.",
+  unsupported_project:
+    "Saved by a Tonverk firmware this version of Tontools does not know yet: the files it uses could not be checked, and the unused list may include some of them. Look for a newer Tontools.",
   unflushed_project_log: "The device did not write out its last changes; the report may miss what they reference.",
   unreadable_wav: "Not a readable WAV file.",
   not48k: "The Tonverk prefers 48 kHz (these play, resampled on the fly). The ones nothing uses can be converted in place with Convert to 48 kHz.",

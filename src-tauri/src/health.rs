@@ -29,6 +29,9 @@ pub enum IssueKind {
     MissingPresetSample,
     UnreadablePreset,
     UnreadableProject,
+    /// A project saved in a format Tontools does not know (a newer firmware): what it uses could
+    /// not be listed, so its missing files and the "unused" list cannot be trusted.
+    UnsupportedProject,
     /// A project has unsaved changes in its write-ahead log (the device did not flush it).
     UnflushedProjectLog,
     UnreadableWav,
@@ -52,7 +55,7 @@ pub enum Severity {
 impl IssueKind {
     pub fn severity(self) -> Severity {
         match self {
-            IssueKind::MissingProjectSample | IssueKind::MissingElmultiSample | IssueKind::UnreadableElmulti | IssueKind::MissingPresetSample | IssueKind::UnreadablePreset | IssueKind::UnreadableProject | IssueKind::UnreadableWav => Severity::Error,
+            IssueKind::MissingProjectSample | IssueKind::MissingElmultiSample | IssueKind::UnreadableElmulti | IssueKind::MissingPresetSample | IssueKind::UnreadablePreset | IssueKind::UnreadableProject | IssueKind::UnsupportedProject | IssueKind::UnreadableWav => Severity::Error,
             IssueKind::MissingMappingSource | IssueKind::UnflushedProjectLog => Severity::Warning,
             IssueKind::Not48k | IssueKind::JunkFile | IssueKind::AsdFile => Severity::Info,
         }
@@ -143,6 +146,11 @@ pub fn check_with_progress(card: &Path, mut on_progress: impl FnMut(&HealthProgr
         let rel_dir = rel_string(dir.strip_prefix(&root).unwrap_or(dir));
         match project::inspect(dir) {
             Ok(info) => {
+                // Named with the firmware that saved it: "project X (firmware 1.5.0 or later)".
+                let name = match &info.firmware {
+                    Some(fw) => format!("{name} (firmware {fw})"),
+                    None => name.clone(),
+                };
                 for s in &info.samples {
                     referenced.insert(s.path.to_lowercase());
                     if s.exists == Some(false) {
@@ -154,6 +162,27 @@ pub fn check_with_progress(card: &Path, mut on_progress: impl FnMut(&HealthProgr
                             size: 0,
                         });
                     }
+                }
+                for w in &info.wavetables {
+                    referenced.insert(w.path.to_lowercase());
+                    if w.exists == Some(false) {
+                        issues.push(Issue {
+                            kind: IssueKind::MissingProjectSample,
+                            severity: Severity::Error,
+                            path: w.path.clone(),
+                            detail: format!("wavetable used by project {name}"),
+                            size: 0,
+                        });
+                    }
+                }
+                if !info.format_supported {
+                    issues.push(Issue {
+                        kind: IssueKind::UnsupportedProject,
+                        severity: Severity::Error,
+                        path: rel_dir.clone(),
+                        detail: format!("project format {} is not known to Tontools: the files it uses could not be checked", info.version_tag),
+                        size: 0,
+                    });
                 }
                 for m in &info.mappings {
                     if let (Some(src), Some(false)) = (&m.loaded_from, m.source_exists) {
@@ -490,6 +519,50 @@ mod tests {
         assert_eq!(r.errors, 8, "2 missing project samples, 1 missing .elmulti sample, 1 unreadable .elmulti, 2 missing preset samples, 1 unreadable preset, 1 unreadable WAV");
         assert_eq!(r.warnings, 1);
         assert_eq!(r.by_kind.iter().map(|k| k.count).sum::<u32>(), r.issues.len() as u32);
+    }
+
+    /// A card holding one firmware 1.5.0 project (`tag` = `ProjectV19`) or a project in another
+    /// format: a sample and a wavetable it uses, plus a missing wavetable.
+    fn firmware_card(name: &str, tag: &[u8]) -> PathBuf {
+        let root = tmp(name);
+        fs::create_dir_all(root.join("Elektron")).unwrap();
+        let user = root.join("User");
+        wav(&user.join("Single Samples/kick.wav"), 44_100);
+        wav(&user.join("Wavetables/Set/born.wav"), 44_100);
+        let proj = user.join("Projects/NEW");
+        fs::create_dir_all(&proj).unwrap();
+        fs::write(proj.join("CURRENT"), "MANIFEST-000005\n").unwrap();
+        let mut sample = vec![0x02, 28];
+        sample.extend_from_slice(b"User/Single Samples/kick.wav");
+        let entries: Vec<(&str, Option<&[u8]>, u64)> = vec![
+            ("/project/tag", Some(tag), 1),
+            ("/project/data/samples/0000000001", Some(&sample), 1),
+            ("/project/data/wavetables/0000000001", Some(b"User/Wavetables/Set/born.wav"), 1),
+            ("/project/data/wavetables/0000000002", Some(b"User/Wavetables/Set/gone.wav"), 1),
+        ];
+        write_sst(&proj.join("000009.sst"), &entries, 4);
+        root
+    }
+
+    #[test]
+    fn checks_a_firmware_1_5_project() {
+        let root = firmware_card("v19", b"ProjectV19");
+        let r = check(&root).unwrap();
+        let missing: Vec<(&str, &str)> =
+            r.issues.iter().filter(|i| i.kind == IssueKind::MissingProjectSample).map(|i| (i.path.as_str(), i.detail.as_str())).collect();
+        assert_eq!(missing, [("User/Wavetables/Set/gone.wav", "wavetable used by project NEW (firmware 1.5.0 or later)")]);
+        assert!(kinds(&r, IssueKind::UnsupportedProject).is_empty());
+        assert!(r.unused.is_empty(), "the sample and the wavetable are used by the project");
+    }
+
+    #[test]
+    fn reports_a_project_in_an_unknown_format() {
+        let root = firmware_card("v99", b"ProjectV99");
+        let r = check(&root).unwrap();
+        assert_eq!(kinds(&r, IssueKind::UnsupportedProject), ["User/Projects/NEW"]);
+        assert_eq!(IssueKind::UnsupportedProject.severity(), Severity::Error);
+        let plan = crate::convert::plan(&root).unwrap();
+        assert_eq!(plan.blockers, ["User/Projects/NEW"], "Convert to 48 kHz cannot trust the unused list");
     }
 
     #[test]

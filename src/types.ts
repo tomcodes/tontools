@@ -283,8 +283,17 @@ export interface ProjectInfo {
   version_tag: string;
   card_root: string | null;
   samples: ProjectSample[];
+  /** Wavetables the project uses (firmware 1.5.0 projects); `slot_uses` is 0. */
+  wavetables: ProjectSample[];
   mappings: ProjectMapping[];
+  /** Samples and wavetables not found on the card. */
   missing_samples: number;
+  /** The project's format is one Tontools knows. */
+  format_supported: boolean;
+  /** Firmware that saved it, from the format tag: "before 1.5.0", "1.5.0 or later"; null if unknown. */
+  firmware: string | null;
+  /** Key zones, layers and slots of the multi-samples were read (false for firmware 1.5.0 projects). */
+  mappings_decoded: boolean;
   warnings: string[];
   /** Unix seconds, from the project folder's files. */
   created: number | null;
@@ -316,6 +325,7 @@ export type IssueKind =
   | "missing_preset_sample"
   | "unreadable_preset"
   | "unreadable_project"
+  | "unsupported_project"
   | "unflushed_project_log"
   | "unreadable_wav"
   | "not48k"

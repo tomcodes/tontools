@@ -41,7 +41,7 @@ struct RangeDel {
     seq: u64,
 }
 
-fn varint(buf: &[u8], pos: &mut usize) -> Result<u64, String> {
+pub(crate) fn varint(buf: &[u8], pos: &mut usize) -> Result<u64, String> {
     let mut v = 0u64;
     let mut shift = 0;
     loop {

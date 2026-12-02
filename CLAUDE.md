@@ -159,7 +159,7 @@ none), drawn in the Lucide style.
    `/project/data/sample_mappings/<m>/…` = the multi-samples embedded in the project with key zones, velocity
    layers, sample slots, loop and trim fields, and `loaded_from` = source `.elmulti`/`.eldrum` as a device path
    `/mnt/sdcard/…`, exposed relative to the card root and checked for existence; the layout is documented at the top of the file) into
-   `ProjectInfo { dir, name, version_tag, card_root, samples[], mappings[], missing_samples, warnings, created,
+   `ProjectInfo { dir, name, version_tag, firmware, format_supported, mappings_decoded, card_root, samples[], wavetables[], mappings[], missing_samples, warnings, created,
    last_saved, project_bytes, user/factory_sample_bytes/count, patterns, sequences, songs }`. When the project
    sits in `<card>/User/Projects/`, each sample is checked for existence on the card and weighed. Dates come from
    the folder, not the database: `IDENTITY` mtime = creation (written once), newest of `CURRENT` and `*.sst` =
@@ -170,8 +170,14 @@ none), drawn in the Lucide style.
    `active_project(card)`. Names are checked case-insensitively against sibling folders (exFAT). The card's
    `.system/active_project` is another RocksDB database (`ActiveDbV2`): its
    `/project/data/info/data/saved_project_name/some` is the project loaded on the device, which remembers it by
-   name, so **renaming the active project is refused**; duplicating it is fine. Verified on
-   firmware writing `ProjectV15`; another tag only warns.
+   name, so **renaming the active project is refused**; duplicating it is fine. Formats: `ProjectV15`
+   (firmware before 1.5.0, a key tree) and `ProjectV19` (1.5.0, `project::SUPPORTED_FORMATS`), where objects are packed into one
+   value per key: `samples/<id>` = 0x02 + varint length + path, a new `wavetables/<id>` table = the path as is, and each
+   `sample_mappings/<m>` a blob of which only the tail is read (`loaded_from` then the name, each a length byte + text), so
+   its key zones are not decoded (`mappings_decoded` false, `slot_uses` 0, the view hides those columns). The database
+   holds no firmware version: `firmware` ("before 1.5.0", "1.5.0 or later") is derived from the tag, shown in the
+   Inspector and in the Health Check's details ("project X (firmware 1.5.0 or later)"). Any other tag sets
+   `format_supported` false.
 
 7. **Card Health Check** — one read-only pass over a card (`health.rs`; `start_card_check` runs it in
    a thread and emits `health-progress` { phase, done, total } then `health-done`): reads every
@@ -180,8 +186,10 @@ none), drawn in the Lucide style.
    a reference; checked on the 175 factory presets: One-Shot, Multi and Drum machines) and every WAV header (`wav::peek_format`, a
    tolerant RIFF walk because hound chokes on odd-sized chunks), and reports `Issue { kind, severity, path, detail,
    size }` grouped in `by_kind`. Kinds: `missing_project_sample`, `missing_mapping_source`, `missing_elmulti_sample`,
-   `unreadable_elmulti`, `missing_preset_sample`, `unreadable_preset`, `unreadable_project`, `unflushed_project_log`, `unreadable_wav` (errors / warnings), `not48k`,
-   `junk_file`, `asd_file` (info). `unused` = audio files under `User/` referenced by no project sample table, no
+   `unreadable_elmulti`, `missing_preset_sample`, `unreadable_preset`, `unreadable_project`, `unsupported_project` (a
+   format Tontools does not know: nothing it uses could be listed), `unflushed_project_log`, `unreadable_wav` (errors / warnings), `not48k`,
+   `junk_file`, `asd_file` (info). `missing_project_sample` covers project wavetables too.
+   `unused` = audio files under `User/` referenced by no project sample or wavetable table, no
    `.elmulti` slot and no preset (paths compared case-insensitively, exFAT), largest first; the UI stresses that "unused" means
    "never loaded", not "junk". It writes nothing.
 
@@ -268,7 +276,7 @@ none), drawn in the Lucide style.
    **and that nothing uses** (in the health check's `unused` list: no project, `.elmulti` or preset), so no project,
    preset or multi-sample ever changes (their loop / trim points count samples). Skipped and listed: used files, files
    under a `Wavetables` folder (fixed-length cycles), files hound cannot read. Refused while any project, `.elmulti`
-   or preset is unreadable or has an unflushed log (`blockers`: "unused" cannot be trusted), on a read-only card,
+   or preset is unreadable, in an unsupported format or has an unflushed log (`blockers`: "unused" cannot be trusted), on a read-only card,
    or without room. `plan_convert_48k(card)` → `ConvertPlan` (candidates, skipped, needed vs available bytes:
    copies + 128 KiB per file + 64 MiB). `start_convert_48k(card)` (thread; `convert-progress` { phase, done, total,
    file } then `convert-done`; `cancel_convert_48k` until the swap starts) runs four phases: convert into
@@ -407,7 +415,7 @@ src/
 - backup: card saved in `card.json`, taken from an older `backup.json` source, dropped when gone; mirror then skip unchanged, scan progress phases, extras kept unless `delete_extras`, cancel between files, refuse nested folders, only a card (root or its `User` folder) as source, whole card mirrored (`User/`, `Elektron/`, `.system/`, OS root folders skipped)
 - storage: categories by extension / `Projects/`, size tree with descending children, totals and largest files, junk skipped,
   progress reported in two phases
-- project: synthetic SST written by the test helper `project::tests::write_sst`; samples and mappings decoded, deleted key dropped, missing file flagged, warning on unflushed log, refusal of non-project folders, duplicate next to the original, rename refused for the active project read from a synthetic `.system/active_project`
+- project: synthetic SST written by the test helper `project::tests::write_sst`; samples and mappings decoded, deleted key dropped, missing file flagged, warning on unflushed log, refusal of non-project folders, duplicate next to the original, rename refused for the active project read from a synthetic `.system/active_project`, a `ProjectV19` project (packed samples, wavetables, multi-sample name and source, firmware from the tag), unknown format reported
 - preview: templates stay inside the range and sorted, zone/layer selection, transposition measured on a sine, missing slot file reported, slot with a stray data byte loaded, loop sustains past the sample end, limiter
 - thin: levels follow the built-in ladder, nearest-zone picking (step 12 and 3 on a step-2 source), layer grouping
   (20→4 = thresholds 0/5/10/15, samples 2/7/12/17), end-to-end on a synthetic folder (only kept samples copied and
@@ -425,7 +433,7 @@ src/
   files planned (used and wavetable skipped), in place through the work folder, cancel leaves the card untouched,
   unreadable reference blocks the run, interrupted work folder refused, metadata chunks carried over in order with
   smpl / cue / ltxt positions rescaled and acid / INFO copied as is
-- health: synthetic card with every issue kind (presets included), Clean Up finds the same junk as the check, unused list order, junk deletion limited to junk under `User/`, odd-chunk WAV header
+- health: synthetic card with every issue kind (presets included), a `ProjectV19` project's missing wavetable and used files, an unknown project format reported and blocking Convert to 48 kHz, Clean Up finds the same junk as the check, unused list order, junk deletion limited to junk under `User/`, odd-chunk WAV header
 
 ## Windows and macOS builds
 

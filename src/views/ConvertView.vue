@@ -85,7 +85,7 @@ async function convert() {
               </span>
             </div>
             <div class="msg msg-err" v-if="store.plan.blockers.length">
-              {{ store.plan.blockers.length }} project(s), .elmulti or preset file(s) cannot be fully read (first: {{ store.plan.blockers[0] }}), so it is not
+              {{ store.plan.blockers.length }} project(s), .elmulti or preset file(s) cannot be fully read or are in a format Tontools does not know (first: {{ store.plan.blockers[0] }}), so it is not
               certain which samples are unused. Fix them first (see the Health Check).
             </div>
             <div class="msg msg-warn" v-if="store.plan.read_only">The card is mounted read-only. Unlock the SD card (the switch on its side) or remount the disk read-write, then refresh.</div>

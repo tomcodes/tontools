@@ -36,7 +36,9 @@ export const useProjectStore = defineStore("project", () => {
     await api.onProjectProgress((p) => (progress.value = p));
   }
 
-  const missing = computed(() => info.value?.samples.filter((s) => s.exists === false) ?? []);
+  const missing = computed(() =>
+    info.value ? [...info.value.samples, ...info.value.wavetables].filter((s) => s.exists === false) : [],
+  );
   const unusedByMappings = computed(() => info.value?.samples.filter((s) => s.slot_uses === 0) ?? []);
 
   async function detect() {

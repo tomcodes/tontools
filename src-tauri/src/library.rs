@@ -235,6 +235,7 @@ pub fn usage(card: &Path) -> Result<Usage, String> {
     for dir in project::list_projects(&root)? {
         if let Ok(info) = project::inspect(&dir) {
             set.extend(info.samples.iter().map(|s| s.path.to_lowercase()));
+            set.extend(info.wavetables.iter().map(|w| w.path.to_lowercase()));
             for slot in info.mappings.iter().flat_map(|m| &m.key_zones).flat_map(|z| &z.velocity_layers).flat_map(|l| &l.sample_slots) {
                 if slot.loop_mode.as_deref() == Some("Forward") {
                     if let Some(s) = info.samples.iter().find(|s| Some(s.id) == slot.sample_id) {

@@ -21,6 +21,22 @@
 //! ```
 //!
 //! Kits, presets, tracks and sequencer data are present too but not decoded (numeric ids only).
+//!
+//! Firmware 1.5.0 writes `ProjectV19`, where most objects are packed into one binary value per key
+//! instead of a key tree:
+//!
+//! ```text
+//! /project/tag                              'ProjectV19'
+//! /project/data/samples/<id>                0x02, varint length, path relative to the card root
+//! /project/data/wavetables/<id>             path relative to the card root, as is
+//! /project/data/sample_mappings/<m>         packed multi-sample: key zones, layers, slots, then
+//!                                           `loaded_from` (`/mnt/sdcard/...`) and the name, each
+//!                                           a length byte then the text, at the very end
+//! ```
+//!
+//! Only the sample and wavetable tables and the multi-samples' name and source are read from it:
+//! key zones, layers and slots of a `ProjectV19` multi-sample are not decoded
+//! ([`ProjectInfo::mappings_decoded`] is false).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -28,6 +44,20 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::sst;
+
+/// Project formats whose layout is known. Any other tag is reported as unsupported: its samples
+/// cannot be listed, so nothing can be said about what it uses.
+pub const SUPPORTED_FORMATS: [&str; 2] = ["ProjectV15", "ProjectV19"];
+
+/// The firmware that writes a project format, as far as it is known: the database does not store
+/// the firmware version itself, only the format tag. `ProjectV19` appeared with 1.5.0.
+pub fn firmware_of(tag: &str) -> Option<&'static str> {
+    match tag {
+        "ProjectV15" => Some("before 1.5.0"),
+        "ProjectV19" => Some("1.5.0 or later"),
+        _ => None,
+    }
+}
 
 /// A sample the project references, by its index in the project's sample table.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -92,8 +122,18 @@ pub struct ProjectInfo {
     /// Card root the sample paths are relative to, when the project sits in `<root>/User/Projects/`.
     pub card_root: Option<PathBuf>,
     pub samples: Vec<ProjectSample>,
+    /// Wavetables the project uses (`ProjectV19`), relative to the card root; `slot_uses` is 0.
+    pub wavetables: Vec<ProjectSample>,
     pub mappings: Vec<ProjectMapping>,
+    /// Samples and wavetables not found on the card.
     pub missing_samples: u32,
+    /// The project's format is one of [`SUPPORTED_FORMATS`].
+    pub format_supported: bool,
+    /// Firmware that saved it, from the format tag ([`firmware_of`]): "1.5.0 or later"…
+    pub firmware: Option<String>,
+    /// Key zones, layers and slots of the multi-samples were read (false for `ProjectV19`, whose
+    /// packed multi-samples only give their name and source; sample `slot_uses` are then 0).
+    pub mappings_decoded: bool,
     pub warnings: Vec<String>,
     /// Unix seconds. Creation = mtime of `IDENTITY` (written once when the database is created).
     pub created: Option<u64>,
@@ -299,6 +339,45 @@ impl<'a> Tree<'a> {
     }
 }
 
+fn utf8_path(bytes: &[u8]) -> Option<String> {
+    let s = std::str::from_utf8(bytes).ok()?;
+    (!s.is_empty() && !s.chars().any(char::is_control)).then(|| s.to_owned())
+}
+
+/// A path stored as one value (`ProjectV19`): either a tag byte, a varint length and the path
+/// (`samples`), or the path alone (`wavetables`).
+fn packed_path(v: &[u8]) -> Option<String> {
+    if v.len() > 2 {
+        let mut pos = 1;
+        if let Ok(len) = sst::varint(v, &mut pos) {
+            if pos + len as usize == v.len() {
+                if let Some(p) = utf8_path(&v[pos..]) {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    utf8_path(v)
+}
+
+/// Name and source file of a packed (`ProjectV19`) multi-sample: the value ends with the name,
+/// a length byte then the text, preceded by `loaded_from` when the multi-sample was loaded from a
+/// file (`/mnt/sdcard/...`). The key zones before them are not decoded.
+fn packed_mapping_tail(v: &[u8]) -> (Option<String>, Option<String>) {
+    let n = v.len();
+    let Some(len_at) = (n.saturating_sub(128)..n).rev().find(|&i| v[i] as usize == n - i - 1 && n - i - 1 > 0) else {
+        return (None, None);
+    };
+    let Some(name) = utf8_path(&v[len_at + 1..]) else { return (None, None) };
+    const DEVICE: &[u8] = b"/mnt/sdcard/";
+    let head = &v[..len_at];
+    let source = head
+        .windows(DEVICE.len())
+        .rposition(|w| w == DEVICE)
+        .and_then(|at| utf8_path(&head[at..]));
+    (Some(name), source)
+}
+
 /// Card root when `dir` is `<root>/User/Projects/<Name>` and `<root>` looks like a card.
 fn card_root_of(dir: &Path) -> Option<PathBuf> {
     let root = dir.parent()?.parent()?.parent()?;
@@ -320,9 +399,20 @@ pub fn inspect_with_progress(dir: &Path, on_progress: &mut dyn FnMut(u64, u64)) 
     if db.unflushed_log {
         warnings.push("The project has unsaved changes in its write-ahead log; they are not read.".to_string());
     }
-    if version_tag != "ProjectV15" {
-        warnings.push(format!("Project format {version_tag} has not been verified with this tool (expected ProjectV15)."));
+    let format_supported = SUPPORTED_FORMATS.contains(&version_tag.as_str());
+    if !format_supported {
+        warnings.push(format!(
+            "Project format {version_tag} is not supported by this tool: the samples it uses could not be listed or checked."
+        ));
     }
+    let packed = version_tag == "ProjectV19";
+    if packed {
+        warnings.push(
+            "This project was saved by firmware 1.5.0 or later: its samples and wavetables are checked, but the details of its multi-samples (key zones, layers, loops) are not read yet."
+                .to_string(),
+        );
+    }
+    let firmware = firmware_of(&version_tag).map(str::to_owned);
     let card_root = card_root_of(dir);
 
     let mut uses: BTreeMap<u32, u32> = BTreeMap::new();
@@ -369,8 +459,11 @@ pub fn inspect_with_progress(dir: &Path, on_progress: &mut dyn FnMut(u64, u64)) 
                 velocity_layers,
             });
         }
+        let packed_blob = tree.get(&format!("/project/data/sample_mappings/{m}")).filter(|b| !b.is_empty());
+        let (packed_name, packed_source) = packed_blob.map(packed_mapping_tail).unwrap_or_default();
         let loaded_from = tree
             .string(&format!("{mp}/loaded_from/some"))
+            .or(packed_source)
             .filter(|p| !p.is_empty())
             .map(|p| p.strip_prefix("/mnt/sdcard/").map(str::to_owned).unwrap_or(p));
         let source_exists = match (&card_root, &loaded_from) {
@@ -379,7 +472,7 @@ pub fn inspect_with_progress(dir: &Path, on_progress: &mut dyn FnMut(u64, u64)) 
         };
         mappings.push(ProjectMapping {
             id: mid,
-            name: tree.string(&format!("{mp}/name")).unwrap_or_default(),
+            name: tree.string(&format!("{mp}/name")).or(packed_name).unwrap_or_default(),
             loaded_from,
             source_exists,
             key_zones,
@@ -391,14 +484,19 @@ pub fn inspect_with_progress(dir: &Path, on_progress: &mut dyn FnMut(u64, u64)) 
     let mut samples = Vec::new();
     let mut missing_samples = 0;
     let (mut user_sample_bytes, mut user_sample_count, mut factory_sample_bytes, mut factory_sample_count) = (0, 0, 0, 0);
+    let check = |path: &str| {
+        let meta = card_root.as_ref().and_then(|root| std::fs::metadata(root.join(path)).ok()).filter(|m| m.is_file());
+        (card_root.as_ref().map(|_| meta.is_some()), meta.map(|m| m.len()).unwrap_or(0))
+    };
     for (id, s) in tree.children("/project/data/samples") {
-        let Some(path) = tree.string(&format!("/project/data/samples/{s}/data/data")) else { continue };
-        let meta = card_root.as_ref().and_then(|root| std::fs::metadata(root.join(&path)).ok()).filter(|m| m.is_file());
-        let exists = card_root.as_ref().map(|_| meta.is_some());
+        let path = tree
+            .string(&format!("/project/data/samples/{s}/data/data"))
+            .or_else(|| tree.get(&format!("/project/data/samples/{s}")).and_then(packed_path));
+        let Some(path) = path else { continue };
+        let (exists, size) = check(&path);
         if exists == Some(false) {
             missing_samples += 1;
         }
-        let size = meta.map(|m| m.len()).unwrap_or(0);
         if path.starts_with("User/") {
             user_sample_count += 1;
             user_sample_bytes += size;
@@ -407,6 +505,15 @@ pub fn inspect_with_progress(dir: &Path, on_progress: &mut dyn FnMut(u64, u64)) 
             factory_sample_bytes += size;
         }
         samples.push(ProjectSample { id, path, exists, slot_uses: uses.get(&id).copied().unwrap_or(0) });
+    }
+    let mut wavetables = Vec::new();
+    for (id, w) in tree.children("/project/data/wavetables") {
+        let Some(path) = tree.get(&format!("/project/data/wavetables/{w}")).and_then(packed_path) else { continue };
+        let (exists, _) = check(&path);
+        if exists == Some(false) {
+            missing_samples += 1;
+        }
+        wavetables.push(ProjectSample { id, path, exists, slot_uses: 0 });
     }
     let (created, last_saved, project_bytes) = folder_facts(dir);
     let count = |list: &str| tree.children(&format!("/project/data/{list}")).len() as u32;
@@ -427,8 +534,12 @@ pub fn inspect_with_progress(dir: &Path, on_progress: &mut dyn FnMut(u64, u64)) 
         version_tag,
         card_root,
         samples,
+        wavetables,
         mappings,
         missing_samples,
+        format_supported,
+        firmware,
+        mappings_decoded: !packed,
         warnings,
     })
 }
@@ -677,6 +788,106 @@ pub mod tests {
         assert_eq!(slot.trim_start, None);
         assert_eq!(m.key_zones[0].velocity_layers[0].strategy.as_deref(), Some("Forward"));
         assert_eq!(m.key_zones[1].velocity_layers[0].sample_slots[0].loop_mode, None);
+    }
+
+    /// A `ProjectV19` value: tag byte, varint length, text (lengths < 128 here).
+    fn packed(text: &str) -> Vec<u8> {
+        let mut v = vec![0x02, text.len() as u8];
+        v.extend_from_slice(text.as_bytes());
+        v
+    }
+
+    /// A `ProjectV19` packed multi-sample: opaque zone bytes, then `loaded_from` and the name,
+    /// each a length byte and the text.
+    fn packed_mapping(source: Option<&str>, name: &str) -> Vec<u8> {
+        let mut v = vec![0x02, 0x08, 0x3c, 0x00, 0x00, 0x70, 0x42, 0x01, 0xff, 0x01, 0x00, 0x00];
+        match source {
+            Some(src) => {
+                v.extend_from_slice(&[0x01, src.len() as u8]);
+                v.extend_from_slice(src.as_bytes());
+            }
+            None => v.push(0x00),
+        }
+        v.push(name.len() as u8);
+        v.extend_from_slice(name.as_bytes());
+        v
+    }
+
+    /// A firmware 1.5.0 project (`ProjectV19`) on the synthetic card, in place of DEMO's database.
+    fn firmware_1_5_card(name: &str, tag: &str) -> PathBuf {
+        let root = synthetic_card(name);
+        let proj = root.join("User/Projects/DEMO");
+        fs::remove_file(proj.join("000009.sst")).unwrap();
+        fs::create_dir_all(root.join("User/Wavetables/Set")).unwrap();
+        fs::write(root.join("User/Wavetables/Set/born.wav"), "xxx").unwrap();
+        let entries: Vec<(String, Option<Vec<u8>>, u64)> = vec![
+            ("/project/tag".into(), Some(tag.as_bytes().to_vec()), 1),
+            ("/project/data/sample_mappings".into(), Some(vec![]), 1),
+            (
+                "/project/data/sample_mappings/0000000000".into(),
+                Some(packed_mapping(Some("/mnt/sdcard/User/Multi-sampled Instruments/Demo/Demo.elmulti"), "Demo")),
+                1,
+            ),
+            ("/project/data/sample_mappings/0000000001".into(), Some(packed_mapping(None, "New")), 1),
+            ("/project/data/samples".into(), Some(vec![]), 1),
+            ("/project/data/samples/0000000001".into(), Some(packed("User/Multi-sampled Instruments/Demo/Demo_C4_v127.wav")), 1),
+            ("/project/data/samples/0000000002".into(), Some(packed("User/Single Samples/gone.wav")), 1),
+            ("/project/data/samples/0000000003".into(), Some(packed("Elektron/Lib/kick.wav")), 1),
+            ("/project/data/wavetables".into(), Some(vec![]), 1),
+            ("/project/data/wavetables/0000000001".into(), Some(b"User/Wavetables/Set/born.wav".to_vec()), 1),
+            ("/project/data/wavetables/0000000002".into(), Some(b"User/Wavetables/Set/gone.wav".to_vec()), 1),
+        ];
+        let refs: Vec<(&str, Option<&[u8]>, u64)> = entries.iter().map(|(k, v, s)| (k.as_str(), v.as_deref(), *s)).collect();
+        write_sst(&proj.join("000020.sst"), &refs, 4);
+        root
+    }
+
+    #[test]
+    fn inspects_a_firmware_1_5_project() {
+        let root = firmware_1_5_card("v19", "ProjectV19");
+        let info = inspect(&root.join("User/Projects/DEMO")).unwrap();
+        assert!(info.format_supported);
+        assert!(!info.mappings_decoded);
+        assert_eq!(info.firmware.as_deref(), Some("1.5.0 or later"));
+        let paths: Vec<(&str, Option<bool>)> = info.samples.iter().map(|s| (s.path.as_str(), s.exists)).collect();
+        assert_eq!(
+            paths,
+            [
+                ("User/Multi-sampled Instruments/Demo/Demo_C4_v127.wav", Some(true)),
+                ("User/Single Samples/gone.wav", Some(false)),
+                ("Elektron/Lib/kick.wav", Some(true)),
+            ]
+        );
+        let tables: Vec<(&str, Option<bool>)> = info.wavetables.iter().map(|w| (w.path.as_str(), w.exists)).collect();
+        assert_eq!(tables, [("User/Wavetables/Set/born.wav", Some(true)), ("User/Wavetables/Set/gone.wav", Some(false))]);
+        assert_eq!(info.missing_samples, 2, "one sample and one wavetable");
+        let maps: Vec<(&str, Option<&str>, Option<bool>)> =
+            info.mappings.iter().map(|m| (m.name.as_str(), m.loaded_from.as_deref(), m.source_exists)).collect();
+        assert_eq!(
+            maps,
+            [
+                ("Demo", Some("User/Multi-sampled Instruments/Demo/Demo.elmulti"), Some(true)),
+                ("New", None, None),
+            ]
+        );
+        assert!(info.mappings.iter().all(|m| m.key_zones.is_empty()));
+        assert_eq!(info.warnings.len(), 1, "multi-sample details not read");
+    }
+
+    #[test]
+    fn reports_an_unknown_project_format() {
+        let root = firmware_1_5_card("v99", "ProjectV99");
+        let info = inspect(&root.join("User/Projects/DEMO")).unwrap();
+        assert!(!info.format_supported);
+        assert_eq!(info.firmware, None);
+        assert!(info.warnings.iter().any(|w| w.contains("ProjectV99") && w.contains("not supported")));
+    }
+
+    #[test]
+    fn reads_the_firmware_from_the_format_tag() {
+        assert_eq!(firmware_of("ProjectV15"), Some("before 1.5.0"));
+        assert_eq!(firmware_of("ProjectV19"), Some("1.5.0 or later"));
+        assert_eq!(firmware_of("ProjectV20"), None);
     }
 
     #[test]

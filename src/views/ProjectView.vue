@@ -167,7 +167,7 @@ function toggle(id: number) {
             </div>
             <div class="stat">
               <div class="stat-value">{{ store.info.samples.length }}</div>
-              <div class="stat-label">samples referenced</div>
+              <div class="stat-label">samples referenced<template v-if="store.info.wavetables.length"> · {{ store.info.wavetables.length }} wavetable(s)</template></div>
             </div>
             <div class="stat">
               <div class="stat-value" :class="{ 'text-bad': store.info.missing_samples }">{{ store.info.missing_samples }}</div>
@@ -177,6 +177,7 @@ function toggle(id: number) {
           <div class="panel">
             <div class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-[3px]">
               <span class="text-fg-dim">Project</span><span>{{ store.info.name }} <span class="text-fg-dim tabular-nums">{{ store.info.version_tag }}</span></span>
+              <span class="text-fg-dim">Saved by firmware</span><span>{{ store.info.firmware ?? "unknown" }}</span>
               <span class="text-fg-dim">Created</span><span>{{ formatDate(store.info.created) }}</span>
               <span class="text-fg-dim">Last saved</span><span>{{ formatDate(store.info.last_saved) }}</span>
               <span class="text-fg-dim">Project folder</span><span class="tabular-nums">{{ formatBytes(store.info.project_bytes) }}</span>
@@ -194,7 +195,7 @@ function toggle(id: number) {
             <h3>Missing samples</h3>
             <div class="text-fg-dim">Referenced by the project but not found on the card. The Tonverk will play silence for these.</div>
             <div class="list-box max-h-50 tabular-nums">
-              <div v-for="s in store.missing" :key="s.id" class="truncate" :title="s.path">{{ s.path }}</div>
+              <div v-for="s in store.missing" :key="s.path" class="truncate" :title="s.path">{{ s.path }}</div>
             </div>
           </div>
 
@@ -206,26 +207,30 @@ function toggle(id: number) {
                 <tr>
                   <th>Name</th>
                   <th>Loaded from</th>
-                  <th>Key range</th>
-                  <th class="num">Key zones</th>
-                  <th class="num">Layers</th>
-                  <th class="num">Slots</th>
-                  <th class="num">Samples</th>
+                  <template v-if="store.info.mappings_decoded">
+                    <th>Key range</th>
+                    <th class="num">Key zones</th>
+                    <th class="num">Layers</th>
+                    <th class="num">Slots</th>
+                    <th class="num">Samples</th>
+                  </template>
                 </tr>
               </thead>
               <tbody>
                 <template v-for="m in store.info.mappings" :key="m.id">
-                  <tr class="cursor-pointer hover:[&>td]:bg-bg-3" @click="toggle(m.id)">
+                  <tr :class="{ 'cursor-pointer hover:[&>td]:bg-bg-3': store.info.mappings_decoded }" @click="store.info.mappings_decoded && toggle(m.id)">
                     <td>{{ m.name || "(unnamed)" }} <span class="text-fg-dim" v-if="instances(m) > 1" title="Loaded on several tracks, each with its own copy">×{{ instances(m) }}</span></td>
                     <td class="tabular-nums truncate" :class="{ 'text-bad': m.source_exists === false }" :title="m.loaded_from ?? ''">
                       <template v-if="m.loaded_from">{{ m.loaded_from }}<template v-if="m.source_exists === false"> (missing)</template></template>
                       <span class="text-fg-dim" v-else>—</span>
                     </td>
-                    <td class="tabular-nums">{{ keyRange(m) }}</td>
-                    <td class="num tabular-nums">{{ m.key_zones.length }}</td>
-                    <td class="num tabular-nums">{{ layersSummary(m) }}</td>
-                    <td class="num tabular-nums">{{ m.slot_count }}</td>
-                    <td class="num tabular-nums">{{ m.sample_ids.length }}</td>
+                    <template v-if="store.info.mappings_decoded">
+                      <td class="tabular-nums">{{ keyRange(m) }}</td>
+                      <td class="num tabular-nums">{{ m.key_zones.length }}</td>
+                      <td class="num tabular-nums">{{ layersSummary(m) }}</td>
+                      <td class="num tabular-nums">{{ m.slot_count }}</td>
+                      <td class="num tabular-nums">{{ m.sample_ids.length }}</td>
+                    </template>
                   </tr>
                   <tr v-if="store.openMapping === m.id">
                     <td colspan="7">
@@ -255,23 +260,43 @@ function toggle(id: number) {
 
           <div class="panel flex flex-col gap-2.5">
             <h3>Samples</h3>
-            <div class="text-fg-dim">
+            <div class="text-fg-dim" v-if="store.info.mappings_decoded">
               Every sample the project knows about, with the number of multi-sample slots pointing at it. A count of 0
               means the sample is used elsewhere in the project, such as a drum set or a preset.
             </div>
+            <div class="text-fg-dim" v-else>Every sample the project knows about.</div>
             <table class="table">
               <thead>
                 <tr>
                   <th>Path on the card</th>
-                  <th class="num">Slots</th>
+                  <th class="num" v-if="store.info.mappings_decoded">Slots</th>
                   <th class="w-[72px]">On card</th>
                 </tr>
               </thead>
               <tbody>
                 <tr v-for="s in store.info.samples" :key="s.id" :class="{ 'text-bad': s.exists === false }">
                   <td class="tabular-nums truncate" :title="s.path">{{ s.path }}</td>
-                  <td class="num tabular-nums">{{ s.slot_uses }}</td>
+                  <td class="num tabular-nums" v-if="store.info.mappings_decoded">{{ s.slot_uses }}</td>
                   <td>{{ s.exists === null ? "?" : s.exists ? "yes" : "missing" }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="panel flex flex-col gap-2.5" v-if="store.info.wavetables.length">
+            <h3>Wavetables</h3>
+            <div class="text-fg-dim">Wavetables the project uses.</div>
+            <table class="table">
+              <thead>
+                <tr>
+                  <th>Path on the card</th>
+                  <th class="w-[72px]">On card</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="w in store.info.wavetables" :key="w.id" :class="{ 'text-bad': w.exists === false }">
+                  <td class="tabular-nums truncate" :title="w.path">{{ w.path }}</td>
+                  <td>{{ w.exists === null ? "?" : w.exists ? "yes" : "missing" }}</td>
                 </tr>
               </tbody>
             </table>
