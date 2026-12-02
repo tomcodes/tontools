@@ -76,6 +76,7 @@ export const api = {
     invoke<void>("start_backup", { source, dest, deleteExtras }),
   cancelBackup: () => invoke<void>("cancel_backup"),
   isReadOnly: (path: string) => invoke<boolean>("is_read_only", { path }),
+  keyboardLayout: () => invoke<string | null>("keyboard_layout"),
   loadCard: () => invoke<string | null>("load_card"),
   saveCard: (root: string | null) => invoke<void>("save_card", { root }),
   loadBackupSettings: () => invoke<BackupSettings>("load_backup_settings"),

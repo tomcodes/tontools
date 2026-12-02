@@ -39,7 +39,8 @@ jobs:
 
   windows:
     needs: test
-    if: ${{ !cancelled() && needs.test.result != 'failure' && needs.test.result != 'cancelled' && (github.event_name != 'workflow_dispatch' || contains(fromJSON('["all","windows"]'), inputs.platform)) }}
+    # Installers only for a v* tag (which also creates the draft release) or a manual run.
+    if: ${{ !cancelled() && needs.test.result != 'failure' && needs.test.result != 'cancelled' && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && (github.event_name != 'workflow_dispatch' || contains(fromJSON('["all","windows"]'), inputs.platform)) }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -79,7 +80,8 @@ jobs:
 
   macos:
     needs: test
-    if: ${{ !cancelled() && needs.test.result != 'failure' && needs.test.result != 'cancelled' && (github.event_name != 'workflow_dispatch' || contains(fromJSON('["all","macos"]'), inputs.platform)) }}
+    # Installers only for a v* tag (which also creates the draft release) or a manual run.
+    if: ${{ !cancelled() && needs.test.result != 'failure' && needs.test.result != 'cancelled' && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && (github.event_name != 'workflow_dispatch' || contains(fromJSON('["all","macos"]'), inputs.platform)) }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4

@@ -192,6 +192,13 @@ pub async fn is_read_only(path: PathBuf) -> Result<bool, String> {
     blocking(move || backup::is_read_only(&path)).await
 }
 
+/// The keyboard layout the desktop is set to (`fr`, `de(nodeadkeys)`…), when it can be read
+/// (KDE / GNOME settings on Linux; see [`crate::keyboard`]).
+#[tauri::command]
+pub async fn keyboard_layout() -> Result<Option<String>, String> {
+    blocking(crate::keyboard::system_layout).await
+}
+
 #[tauri::command]
 pub async fn scan_backup(app: AppHandle, source: PathBuf, dest: PathBuf) -> Result<BackupScan, String> {
     blocking(move || {

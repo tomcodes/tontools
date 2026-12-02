@@ -8,6 +8,7 @@ import { shortName, useMidiStore } from "../stores/midi";
 import NoCard from "../components/NoCard.vue";
 import SdCardIcon from "../components/SdCardIcon.vue";
 import { formatBytes, formatDuration, noteName } from "../format";
+import { keyLabel } from "../keyboardLayout";
 import type { SetupSection } from "../types";
 
 const store = useSamplesStore();
@@ -123,14 +124,6 @@ function keyTitle(code: string, offset: number): string {
   return `${keyText(code, offset)} · key ${keyLabel(code)}`;
 }
 
-/** What is printed on each physical key: learnt from the keys pressed, AZERTY or QWERTY until then. */
-const AZERTY: Record<string, string> = { KeyA: "Q", KeyW: "Z", KeyZ: "W", Semicolon: "M" };
-const QWERTY: Record<string, string> = { Semicolon: ";" };
-const azerty = navigator.language.toLowerCase().startsWith("fr");
-const learnt = ref<Record<string, string>>({});
-function keyLabel(code: string): string {
-  return learnt.value[code] ?? (azerty ? AZERTY : QWERTY)[code] ?? code.replace(/^Key/, "");
-}
 
 /** Waveform display, as on a DJ player: "3band" draws the lows, mids and highs as three layers; "rgb"
  * draws the (min, max) envelope, each column coloured by its balance of lows (red), mids (green) and
@@ -222,7 +215,6 @@ function onKey(e: KeyboardEvent) {
   const handled = () => e.preventDefault();
   // An armed preset turns the letter keys into a piano.
   if (store.armed && !typing && !e.ctrlKey && !e.metaKey && !e.altKey) {
-    if (e.key.length === 1 && e.key !== " ") learnt.value = { ...learnt.value, [e.code]: e.key.toUpperCase() };
     if (e.repeat && (e.code === OCTAVE_DOWN || e.code === OCTAVE_UP)) return handled(); // held: one step only
     if (store.keyDown(e.code)) return handled();
   }

@@ -251,7 +251,11 @@ none), drawn in the Lucide style.
    (nearest to C3 among equals; a drum kit's pads sit on C4…C5), W / X on AZERTY (Z / X on QWERTY) = octave down / up, velocity 100; a drum kit (8 samples at
    most) gets 8 pad keys instead, Q S D F G H J K (`DRUM_KEYS`) playing its key zones in order, no black keys, no octave (a kit, `Instrument.exact`, plays only notes on
    a pad's own pitch, from a MIDI keyboard too);
-   the panel draws the same keys (clickable) with the labels learnt from the keys pressed. `live_note(note,
+   the panel draws the same keys (clickable) with their labels from `src/keyboardLayout.ts`: the keys pressed anywhere
+   in the app without modifiers (kept in localStorage), else `navigator.keyboard.getLayoutMap()` (Windows), else the
+   desktop's layout (`keyboard_layout`, `keyboard.rs`: KDE `kxkbrc` then GNOME `gsettings`, Linux only; Wayland gives
+   apps no way to ask) mapped to AZERTY / QWERTZ / QWERTY (variants that move letters, bépo, Dvorak…, count as unknown),
+   else the interface language. `live_note(note,
    velocity)` (0 = off) and `live_all_off` (window blur) feed `live::LiveSource`, the voices the instrument's
    own audio output plays (`live::open`: a cpal stream on its own thread, buffer fixed at 256 frames, the device's
    default if refused, rendered at the device's rate; rodio's default buffer added ~75 ms), apart from the `Player`: events read every 32 frames, voices
@@ -393,6 +397,7 @@ src-tauri/src/
   library.rs     Samples: every audio file of the card, headers, used flags, audition
   decode.rs      WAV / AIFF / FLAC decoding for auditioning (symphonia)
   loop_hint.rs   loop or one-shot: acid / smpl / INST chunks, then the name
+  keyboard.rs    the desktop's keyboard layout (KDE / GNOME settings), for the key labels
   live.rs        live playing from the computer keyboard or a MIDI keyboard (note on / off, voices)
   midi_in.rs     MIDI input device (midir): note messages to the live instrument
   preset_setup.rs a preset's setup in readable form (sections, raw parameters)
@@ -429,7 +434,7 @@ src/
   presets as a multi-sample with card-relative paths, Grainer / Wavetable / empty / off-card presets refused; preset_setup: Multi sections (values, active
   rules, FX named, controllers, arp steps, raw groups in file order), Drum pads with their samples, Wavetable oscillators, Grainer sections; live: note held then
   released to silence, nearest zone and all-off, voice cap and mix within full scale, six-note chord limited without
-  flattening the wave, device rate and channels, a drum kit plays only on its pads' notes; midi_in: note on / off on every
+  flattening the wave, device rate and channels, a drum kit plays only on its pads' notes; keyboard: first KDE layout (variant, `Use=false`) and GNOME source read; midi_in: note on / off on every
   channel, velocity 0 = off, CC 120 / 123, other messages ignored, a device recognised when its ALSA numbers change; decode: WAV header and samples, peaks over both channels, 60 Hz / 800 Hz / 10 kHz sines land in the low / mid / high band
 - convert: pitch, length, level and layout kept (16-bit, 24-bit, float; 44.1 and 96 kHz), truncated copy caught, only unused
   files planned (used and wavetable skipped), in place through the work folder, cancel leaves the card untouched,
@@ -441,7 +446,9 @@ src/
 
 No Windows or macOS build locally: `.github/workflows/build.yml` runs tests on Ubuntu, then builds the Windows
 installers (`.exe` NSIS, `.msi`) on `windows-latest` and a universal macOS `.dmg` (Apple Silicon + Intel, target
-`universal-apple-darwin`) on `macos-latest` via `tauri-apps/tauri-action`. Every push to `main`
-uploads them as the `tontools-windows` and `tontools-macos` artifacts; a `v*` tag also attaches them to a draft GitHub
-release. The `.dmg` is signed and notarized only when the `APPLE_*` secrets are set (certificate, signing identity,
+`universal-apple-darwin`) on `macos-latest` via `tauri-apps/tauri-action`. A push to `main` or a pull
+request only runs the tests; the installers are built for a `v*` tag, which also attaches them to a draft GitHub release,
+or a manual run (`workflow_dispatch`, all / windows / macos), both uploading them as the `tontools-windows` and
+`tontools-macos` artifacts. Release: bump the version in `package.json`, `src-tauri/tauri.conf.json` and
+`src-tauri/Cargo.toml`, push the tag `vX.Y.Z`, then publish the draft. The `.dmg` is signed and notarized only when the `APPLE_*` secrets are set (certificate, signing identity,
 Apple ID, app-specific password, team ID); otherwise Gatekeeper needs right-click > Open on first launch.

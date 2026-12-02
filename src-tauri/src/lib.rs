@@ -6,6 +6,7 @@ pub mod decode;
 pub mod elmulti;
 pub mod generate;
 pub mod health;
+pub mod keyboard;
 pub mod library;
 pub mod live;
 pub mod loop_finder;
@@ -60,6 +61,7 @@ pub fn run() {
             commands::detect_sd_cards,
             commands::validate_card,
             commands::is_read_only,
+            commands::keyboard_layout,
             commands::scan_backup,
             commands::start_backup,
             commands::cancel_backup,
