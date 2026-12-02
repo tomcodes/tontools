@@ -243,7 +243,8 @@ none), drawn in the Lucide style.
    Highlighting one plays nothing: `arm_preset(root, rel)` reads it as a multi-sample (`tvpst::sound`: the embedded
    `gen_multi_mapping_slot` / `gen_drum_mapping_slot`, or one key zone at C4 holding `gen_oneshot_sample_slot`;
    sample paths made relative to the card root, found as the parent of the preset's nearest `User` / `Elektron`
-   folder; Grainer refused), decodes the first slot of every layer (1.5 GB of f32 at most) and arms it on the audio
+   folder; Grainer and Wavetable refused, machines read from `gen_machine`: 0 One-Shot, 1 Multi, 2 Drum, 4 Grainer
+   (keys `gen_granular_*`), 5 Wavetable (`gen_wavetable_*`, two oscillators `_osc1` / `_osc2` with `gen_wavetable_slot_oscN`)), decodes the first slot of every layer (1.5 GB of f32 at most) and arms it on the audio
    output (`live.rs`, `LiveState`). It is then played from the computer keyboard as in Ableton Live, by physical key
    (`KeyboardEvent.code`, `KEY_NOTES` in `stores/samples.ts`): the middle letter row = white keys from C3 (Q on AZERTY,
    A on QWERTY), the row above = black keys, the octave set at arming to the one whose 17 keys cover the most key zones
@@ -260,7 +261,8 @@ none), drawn in the Lucide style.
    says only the samples are heard: effects and the synth parameters (tune, filter, envelopes, LFOs, arpeggiator,
    values 0..1 whose scale Elektron does not document) are left out.
    Under it, the preset's category and tags, then its **setup** (`preset_setup(root, rel)`, `preset_setup.rs`):
-   sections (Sound, Vibrato, Amp envelope, Filter, Modulation envelope, LFO 1 / 2, Velocity and key tracking, FX 1 / 2
+   sections (Sound, Oscillator 1 / 2 for a Wavetable preset (wavetable file name, position, tune, level, modulation),
+   Vibrato (left out when the machine has none), Amp envelope, Filter, Modulation envelope, LFO 1 / 2, Velocity and key tracking, FX 1 / 2
    named after their parameters such as `fx2_compressor_*`, Track LFO 1 / 2, Controllers, Arpeggiator; a Drum preset
    has these per pad, `group` = "Pad n (sample)", one pad shown at a time), the Amp envelope, Filter and Modulation envelope cards draw their envelope (delay, A, hold, D, a fixed
    sustain stretch, R, each stage when it exists; widths from the settings' positions, `Param.num`, not a time scale), inactive ones folded (destination empty
@@ -424,8 +426,8 @@ src/
   velocities or words inside words; acid (after an odd-sized data chunk), smpl and AIFF INST read
 - samples: User + factory listed without junk, any other folder listed whole relative to it, listing progress in two phases, headers read and paths off the card refused, used by .elmulti and factory
   preset, envelope of a loaded sample, presets listed and read as their multi-sample; tvpst: Multi / Drum / One-Shot
-  presets as a multi-sample with card-relative paths, Grainer / empty / off-card presets refused; preset_setup: Multi sections (values, active
-  rules, FX named, controllers, arp steps, raw groups in file order) and Drum pads with their samples; live: note held then
+  presets as a multi-sample with card-relative paths, Grainer / Wavetable / empty / off-card presets refused; preset_setup: Multi sections (values, active
+  rules, FX named, controllers, arp steps, raw groups in file order), Drum pads with their samples, Wavetable oscillators, Grainer sections; live: note held then
   released to silence, nearest zone and all-off, voice cap and mix within full scale, six-note chord limited without
   flattening the wave, device rate and channels, a drum kit plays only on its pads' notes; midi_in: note on / off on every
   channel, velocity 0 = off, CC 120 / 123, other messages ignored, a device recognised when its ALSA numbers change; decode: WAV header and samples, peaks over both channels, 60 Hz / 800 Hz / 10 kHz sines land in the low / mid / high band

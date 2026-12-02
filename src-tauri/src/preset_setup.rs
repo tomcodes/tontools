@@ -202,6 +202,39 @@ const LFO: &[(&str, &str, Kind)] = &[
 ];
 
 /// A machine's envelopes, filter, LFOs and velocity / key tracking routes, under `prefix`, in `group`.
+/// One oscillator of the Wavetable machine: its wavetable (file name; the path is in `key`'s
+/// value), position, tune, level and the modulation the machine applies to it (time, shape, depth
+/// on position and level). Off when it has no wavetable or its level is 0.
+fn oscillator_section(p: &Params, n: u8) -> Section {
+    let suffix = format!("_osc{n}");
+    let slot_key = format!("gen_wavetable_slot{suffix}");
+    let slot = p.raw(&slot_key).unwrap_or_default();
+    let mut params = Vec::new();
+    params.push(Param {
+        label: "wavetable".into(),
+        value: if slot.is_empty() { "none".into() } else { slot.rsplit('/').next().unwrap_or(&slot).to_owned() },
+        key: slot_key,
+        num: None,
+    });
+    for (name, label, kind) in [
+        ("pos", "position", Kind::Pct),
+        ("tune", "tune", Kind::Bi),
+        ("level", "level", Kind::Pct),
+        ("mod_time", "modulation time", Kind::Pct),
+        ("mod_shape", "modulation shape", Kind::Code),
+        ("mod_depth_position", "modulation → position", Kind::Bi),
+        ("mod_depth_level", "modulation → level", Kind::Bi),
+    ] {
+        params.extend(p.param(&format!("gen_wavetable_{name}{suffix}"), label, kind));
+    }
+    Section {
+        group: String::new(),
+        title: format!("Oscillator {n}"),
+        active: !slot.is_empty() && p.num(&format!("gen_wavetable_level{suffix}")).is_none_or(|l| l > 0.0),
+        params,
+    }
+}
+
 fn voice_sections(p: &Params, prefix: &str, group: &str, out: &mut Vec<Section>) {
     let g = group.to_owned();
     out.push(Section { group: g.clone(), title: "Amp envelope".into(), active: true, params: p.list(prefix, AMP_ENV) });
@@ -363,11 +396,12 @@ pub fn read(path: &Path) -> Result<PresetSetup, String> {
     let machine = tvpst::machine_name(&id).to_owned();
     let mut sections = Vec::new();
     match machine.as_str() {
-        "Multi" | "One-Shot" | "Grainer" => {
+        "Multi" | "One-Shot" | "Grainer" | "Wavetable" => {
             let prefix = match machine.as_str() {
                 "Multi" => "gen_multi_",
                 "One-Shot" => "gen_oneshot_",
-                _ => "gen_grainer_",
+                "Wavetable" => "gen_wavetable_",
+                _ => "gen_granular_",
             };
             let mut sound = vec![];
             sound.extend(p.list(
@@ -388,13 +422,22 @@ pub fn read(path: &Path) -> Result<PresetSetup, String> {
             ));
             sound.extend(p.list("gen_", &[("portamento_enabled", "portamento", Kind::Flag), ("portamento_time", "portamento time", Kind::Pct)]));
             sections.push(Section { group: String::new(), title: "Sound".into(), active: true, params: sound });
+            if machine == "Wavetable" {
+                for n in 1..=2 {
+                    sections.push(oscillator_section(&p, n));
+                }
+            }
             let vib = format!("{prefix}vibrato_");
-            sections.push(Section {
-                group: String::new(),
-                title: "Vibrato".into(),
-                active: p.num(&format!("{vib}depth")).is_some_and(|d| d > 0.0),
-                params: p.list(&vib, &[("depth", "depth", Kind::Pct), ("speed", "speed", Kind::Pct), ("fade", "fade", Kind::Bi)]),
-            });
+            let vibrato = p.list(&vib, &[("depth", "depth", Kind::Pct), ("speed", "speed", Kind::Pct), ("fade", "fade", Kind::Bi)]);
+            // The Wavetable machine has no vibrato settings.
+            if !vibrato.is_empty() {
+                sections.push(Section {
+                    group: String::new(),
+                    title: "Vibrato".into(),
+                    active: p.num(&format!("{vib}depth")).is_some_and(|d| d > 0.0),
+                    params: vibrato,
+                });
+            }
             voice_sections(&p, prefix, "", &mut sections);
         }
         "Drum" => {
@@ -549,6 +592,40 @@ mod tests {
         let groups: Vec<&str> = s.groups.iter().map(|g| g.title.as_str()).collect();
         assert_eq!(groups, ["Arpeggiator", "Track LFOs", "Controllers", "FX 1", "FX 2", "Machine"], "mapping left out, file order");
         assert!(s.groups.iter().flat_map(|g| &g.params).any(|r| r.key == "fx2_compressor_ratio" && r.value == "0.71428573"), "raw values as written");
+        std::fs::remove_file(p).unwrap();
+    }
+
+    #[test]
+    fn reads_a_wavetable_preset_setup() {
+        let p = write(
+            "wavetable",
+            "[parameters]\ngen_machine = '5'\ngen_wavetable_octave = '-1'\ngen_wavetable_volume = '0.5'\n\
+             gen_wavetable_slot_osc1 = '/mnt/sdcard/User/Wavetables/Set/born.wav'\ngen_wavetable_pos_osc1 = '0.25'\ngen_wavetable_level_osc1 = '1'\n\
+             gen_wavetable_mod_shape_osc1 = '3'\ngen_wavetable_mod_depth_position_osc1 = '0.75'\n\
+             gen_wavetable_slot_osc2 = ''\ngen_wavetable_level_osc2 = '1'\n\
+             gen_wavetable_amp_env_decay = '0.5'\ngen_wavetable_filter_frequency = '0.25'\n",
+        );
+        let s = read(&p).unwrap();
+        assert_eq!(s.machine, "Wavetable");
+        assert_eq!((value(section(&s, "Sound"), "octave"), value(section(&s, "Sound"), "volume")), ("-1", "50 %"));
+        let osc1 = section(&s, "Oscillator 1");
+        assert!(osc1.active);
+        assert_eq!(value(osc1, "wavetable"), "born.wav");
+        assert_eq!(osc1.params[0].key, "gen_wavetable_slot_osc1");
+        assert_eq!((value(osc1, "position"), value(osc1, "modulation shape"), value(osc1, "modulation → position")), ("25 %", "#3", "+50 %"));
+        assert!(!section(&s, "Oscillator 2").active, "no wavetable");
+        assert!(s.sections.iter().all(|x| x.title != "Vibrato"), "the machine has no vibrato");
+        assert_eq!(value(section(&s, "Amp envelope"), "decay"), "50 %");
+        std::fs::remove_file(p).unwrap();
+    }
+
+    #[test]
+    fn reads_a_grainer_preset_setup() {
+        let p = write("grainer", "[parameters]\ngen_machine = '4'\ngen_granular_octave = '1'\ngen_granular_amp_env_decay = '0.5'\n");
+        let s = read(&p).unwrap();
+        assert_eq!(s.machine, "Grainer");
+        assert_eq!(value(section(&s, "Sound"), "octave"), "1");
+        assert_eq!(value(section(&s, "Amp envelope"), "decay"), "50 %");
         std::fs::remove_file(p).unwrap();
     }
 

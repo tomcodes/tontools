@@ -7,7 +7,7 @@
 //!
 //! ```text
 //! [parameters]
-//! gen_machine = '0'                                         0 One-Shot, 1 Multi, 2 Drum, 4 Grainer
+//! gen_machine = '0'                                         0 One-Shot, 1 Multi, 2 Drum, 4 Grainer, 5 Wavetable
 //! gen_oneshot_sample_slot = '/mnt/sdcard/User/Single Samples/kick.wav'
 //!
 //! [[parameters.gen_multi_mapping_slot.key-zones.velocity-layers.sample-slots]]
@@ -95,6 +95,7 @@ pub fn machine_name(id: &str) -> &'static str {
         "1" => "Multi",
         "2" => "Drum",
         "4" => "Grainer",
+        "5" => "Wavetable",
         _ => "Unknown",
     }
 }
@@ -109,8 +110,8 @@ fn card_root_of(path: &Path) -> Option<PathBuf> {
 }
 
 /// The multi-sample `path` plays: the embedded mapping of a Multi or Drum preset, or one key zone at
-/// C4 holding the sample of a One-Shot preset. Grainer presets are refused: their sound is the
-/// granular engine's, the sample alone would mislead.
+/// C4 holding the sample of a One-Shot preset. Grainer and Wavetable presets are refused: their sound
+/// is the granular engine's or the oscillators', the sample alone would mislead.
 pub fn sound(path: &Path) -> Result<PresetSound, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let table: toml::Table = toml::from_str(&text).map_err(|e| format!("not a valid preset: {e}"))?;
@@ -139,6 +140,9 @@ pub fn sound(path: &Path) -> Result<PresetSound, String> {
             Value::Table(mapping).try_into::<ElMulti>().map_err(|e| format!("cannot read the preset's multi-sample: {e}"))?
         }
         "Grainer" => return Err("Grainer presets cannot be previewed: their sound comes from the granular engine, not from the sample alone".into()),
+        "Wavetable" => {
+            return Err("Wavetable presets cannot be played here: their sound comes from the wavetable oscillators, not from a sample".into())
+        }
         _ => return Err(format!("unknown machine in this preset (gen_machine = '{id}')")),
     };
     if multi.key_zones.is_empty() {
@@ -221,7 +225,7 @@ mod tests {
         assert_eq!(s.multi.key_zones[0].velocity_layers[0].sample_slots[0].sample, "User/Single Samples/kick.wav");
 
         // Refused: Grainer, a One-Shot without sample, a Multi without mapping, a preset off any card.
-        for body in ["gen_machine = '4'", "gen_machine = '0'\ngen_oneshot_sample_slot = ''", "gen_machine = '1'"] {
+        for body in ["gen_machine = '4'", "gen_machine = '5'", "gen_machine = '0'\ngen_oneshot_sample_slot = ''", "gen_machine = '1'"] {
             std::fs::write(&p, format!("[parameters]\n{body}\n")).unwrap();
             assert!(sound(&p).is_err(), "{body}");
         }
