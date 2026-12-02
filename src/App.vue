@@ -15,6 +15,7 @@ import ThinView from "./views/ThinView.vue";
 import CleanUpView from "./views/CleanUpView.vue";
 import ConvertView from "./views/ConvertView.vue";
 import SamplesView from "./views/SamplesView.vue";
+import KitView from "./views/KitView.vue";
 import AboutDialog from "./components/AboutDialog.vue";
 import CardPicker from "./components/CardPicker.vue";
 import MidiPicker from "./components/MidiPicker.vue";
@@ -70,5 +71,6 @@ const THEME_LABEL = { system: "Theme: system", dark: "Theme: dark", light: "Them
     <CleanUpView v-else-if="screen === 'clean_up'" />
     <ConvertView v-else-if="screen === 'convert_48k'" />
     <SamplesView v-else-if="screen === 'samples'" />
+    <KitView v-else-if="screen === 'kit_generator'" />
   </div>
 </template>

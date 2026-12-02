@@ -662,3 +662,28 @@ export interface ThinSummary {
 }
 
 export type ThinDone = ({ kind: "finished" } & ThinSummary) | { kind: "failed"; message: string };
+
+// ---------------------------------------------------------------- Kit Generator (kit.rs)
+
+export type KitRole = "kick" | "snare" | "clap" | "rim" | "closed_hat" | "open_hat" | "tom" | "cymbal" | "perc";
+
+/** A one-shot of the card the kits are drawn from. */
+export interface PoolFile {
+  /** Relative to the card root. */
+  rel: string;
+  size: number;
+  role: KitRole | null;
+}
+
+/** What the live output got for a pad. */
+export interface PadState {
+  secs: number | null;
+  error: string | null;
+}
+
+export interface SavedKit {
+  path: string;
+  /** Relative to the card root. */
+  rel: string;
+  samples: number;
+}

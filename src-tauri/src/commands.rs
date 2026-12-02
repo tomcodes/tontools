@@ -942,13 +942,62 @@ pub async fn arm_preset(player: State<'_, Player>, state: State<'_, LiveState>, 
     if state.generation.load(Ordering::SeqCst) != mine {
         return Err("superseded".into());
     }
+    install(&player, &state, instrument, mine).await?;
+    Ok(armed)
+}
+
+/// Puts `instrument` on the live output: swapped in when one is open (no gap, the notes ringing
+/// finish), else on a newly opened one. `mine` = the arm's generation: a newer arm wins.
+async fn install(player: &Player, state: &LiveState, instrument: Instrument, mine: u64) -> Result<(), String> {
+    let instrument = Arc::new(instrument);
+    if let Some((_, output)) = state.tx.lock().unwrap().as_ref() {
+        if state.generation.load(Ordering::SeqCst) != mine {
+            return Err("superseded".into());
+        }
+        output.swap(instrument);
+        return Ok(());
+    }
     let master = player.master();
-    let (output, tx) = blocking(move || live::open(Arc::new(instrument), master)).await??;
+    let (output, tx) = blocking(move || live::open(instrument, master)).await??;
     if state.generation.load(Ordering::SeqCst) != mine {
         return Err("superseded".into()); // dropping `output` closes it
     }
     *state.tx.lock().unwrap() = Some((tx, output));
-    Ok(armed)
+    Ok(())
+}
+
+use crate::kit::{self, KitCache, PadState, PoolFile, SavedKit};
+
+/// The one-shots of the card the Kit Generator draws from, with their role.
+#[tauri::command]
+pub async fn kit_pool(card: PathBuf, user: bool, factory: bool) -> Result<Vec<PoolFile>, String> {
+    blocking(move || {
+        let card = crate::backup::card_root(&card)?;
+        kit::pool(&card, user, factory)
+    })
+    .await?
+}
+
+/// Arms a kit of 8 pads (card-relative paths, null = empty pad) on the live output, in place of the
+/// instrument playing: a replaced pad sounds at once.
+#[tauri::command]
+pub async fn arm_kit(app: AppHandle, player: State<'_, Player>, state: State<'_, LiveState>, card: PathBuf, pads: Vec<Option<String>>) -> Result<Vec<PadState>, String> {
+    let mine = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
+    let (instrument, states) = blocking(move || kit::instrument(&card, &pads, &app.state::<KitCache>())).await??;
+    install(&player, &state, instrument, mine).await?;
+    Ok(states)
+}
+
+/// Decodes the samples of the kits on screen ahead of time.
+#[tauri::command]
+pub async fn preload_kits(app: AppHandle, card: PathBuf, rels: Vec<String>) -> Result<(), String> {
+    blocking(move || kit::preload(&card, &rels, &app.state::<KitCache>())).await?
+}
+
+/// Writes the kit to `User/Drum Sets/<name>/` on the card.
+#[tauri::command]
+pub async fn save_kit(card: PathBuf, name: String, pads: Vec<Option<String>>) -> Result<SavedKit, String> {
+    blocking(move || kit::save(&card, &name, &pads)).await?
 }
 
 /// Removes the live instrument and closes its audio output (leaving a preset, leaving the tool).

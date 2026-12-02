@@ -7,6 +7,7 @@ pub mod elmulti;
 pub mod generate;
 pub mod health;
 pub mod keyboard;
+pub mod kit;
 pub mod library;
 pub mod live;
 pub mod loop_finder;
@@ -38,6 +39,7 @@ pub fn run() {
         .manage(commands::PreviewState::default())
         .manage(commands::AuditionState::default())
         .manage(commands::LiveState::default())
+        .manage(kit::KitCache::default())
         .manage(midi_in::MidiState::default())
         .invoke_handler(tauri::generate_handler![
             commands::default_params,
@@ -85,6 +87,10 @@ pub fn run() {
             commands::arm_preset,
             commands::preset_setup,
             commands::disarm_live,
+            commands::kit_pool,
+            commands::arm_kit,
+            commands::preload_kits,
+            commands::save_kit,
             commands::live_note,
             commands::live_all_off,
             commands::list_midi_inputs,

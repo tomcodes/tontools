@@ -18,6 +18,9 @@ import type {
   ScanProgress,
   SampleMeta,
   ArmedPreset,
+  PadState,
+  PoolFile,
+  SavedKit,
   MidiNote,
   PresetSetup,
   Waveform,
@@ -123,6 +126,12 @@ export const api = {
   /** Decodes a preset's samples and arms it for playing from the computer keyboard. */
   armPreset: (root: string, rel: string) => invoke<ArmedPreset>("arm_preset", { root, rel }),
   disarmLive: () => invoke<void>("disarm_live"),
+  /** One-shots of the card for the Kit Generator. */
+  kitPool: (card: string, user: boolean, factory: boolean) => invoke<PoolFile[]>("kit_pool", { card, user, factory }),
+  /** Arms 8 pads (card-relative paths, null = empty) in place of the instrument playing. */
+  armKit: (card: string, pads: (string | null)[]) => invoke<PadState[]>("arm_kit", { card, pads }),
+  preloadKits: (card: string, rels: string[]) => invoke<void>("preload_kits", { card, rels }),
+  saveKit: (card: string, name: string, pads: (string | null)[]) => invoke<SavedKit>("save_kit", { card, name, pads }),
   presetSetup: (root: string, rel: string) => invoke<PresetSetup>("preset_setup", { root, rel }),
   /** Note on (velocity 1..127) or off (velocity 0) on the armed preset. */
   liveNote: (note: number, velocity: number) => invoke<void>("live_note", { note, velocity }),

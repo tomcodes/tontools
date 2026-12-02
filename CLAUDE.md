@@ -25,7 +25,7 @@ roadmap: kept in the registry but hidden from Home (`SHOW_PLANNED = false` in `H
 out as "Coming soon"). Home is built from `src/tools.ts` (`TOOLS`): to add a feature, add an entry there and a view branch in
 `App.vue`. There are no tool tabs: the top bar shows "Tontools / <group> / <tool>" and the brand goes back to Home.
 Groups (`TOOL_GROUPS`, each with a one-line `hint` under its title): **Multi-samples** (Generate → Slice → Edit /
-Preview → Thin Out, `step` shown as "Step n"), **SD Card · Inspect** (read only: Health Check, Samples, Storage Report, Projects),
+Preview → Thin Out, `step` shown as "Step n"), **Drum kits** (Kit Generator), **SD Card · Inspect** (read only: Health Check, Samples, Storage Report, Projects),
 **SD Card · Fix** (write to the card: Clean Up, Convert to 48 kHz, Rename & Relink), **SD Card · Backup** (Backup,
 Restore). A tool that changes the card has `writes: true`: Home badges it "Writes to the card" and dims it with
 "Card is write-protected" while `card.readOnly`. The Health Check is a diagnosis only: its findings link to the tool
@@ -274,6 +274,28 @@ none), drawn in the Lucide style.
    two-sided settings, `#n` for undocumented list choices, integers as written; then every parameter as written
    (`groups`, in file order: `toml` is built with `preserve_order`).
 
+6c. **Kit Generator** (`KitView`, `stores/kits.ts`, `kit.rs`) — draws drum kits at random from the card's one-shots,
+   plays them, saves one as a drum set. `kit_pool(card, user, factory)` lists the pool (`library::list`, `User/` and / or
+   `Elektron/`): audio files up to 3 MB (`MAX_ONE_SHOT_BYTES`), minus loops (`loop_hint::from_name`), presets, anything
+   under a `Multi-sampled…` or wavetable folder and rendered slots (`Name_C#4_v127`); each with a `Role` (`kick`,
+   `snare`, `clap`, `rim`, `closed_hat`, `open_hat`, `tom`, `cymbal`, `perc`) from its name, then its folders nearest
+   first (words split on non-letters and inside glued words, "SnareHigh"; a few long words also as prefixes, "kickdrum";
+   a hat word with "open" / "oh" = open hat). Modes: **Drums** (each pad draws from its role, 8 roles editable per pad,
+   kept in localStorage with the mode, the kit count and the folders) and **Chaos** (any one-shot). Roll draws N kits
+   (1…12) at once, every pad not locked; a kit or a pad can be drawn again alone (dice icons, Lucide `Dices` / `Dice5`).
+   The active kit is armed on the live output (`arm_kit(card, pads)`: 8 card-relative paths or null, decoded through the
+   managed `KitCache`, shared by all kits, dropped down to the kit asked for past 600 MB; `preload_kits` decodes the
+   other kits after a roll). Arming when an output is open swaps the instrument on it (`live::Output::swap`, read with the
+   events: no gap, ringing notes finish), so switching kits (click, ← / →) and replacing a pad are heard at once; arm
+   commands share `install` with `arm_preset`. Replacing (Ableton's hot-swap): a pad's Replace button opens a list of the
+   pad's role (or every one-shot), searchable, 500 rows at most; every file highlighted (click, ↑ / ↓) is put on the pad
+   at once, Enter / double click keeps it, Esc puts back the one before. Pads play from Q S D F G H J K (`DRUM_KEYS`), a
+   click, or C4…C5 on the MIDI keyboard. `save_kit(card, name, pads)` writes `<card>/User/Drum Sets/<Name>/<Name>.eldrum`
+   + copies `<pad>_<file>` (through a `<Name>.tontools-part` folder; refused when the name exists, case-insensitive, or
+   the card is read-only). `.eldrum` = the `.elmulti` TOML under `# ELEKTRON DRUM SET MAPPING FORMAT`: 8 key zones on
+   C4 D4 E4 F4 G4 A4 B4 C5 (`PAD_PITCHES`), one layer at velocity 0.0, one slot without loop mode, `sample = ''` for an
+   empty pad (as the device writes it).
+
 7a. **Clean Up** (`CleanUpView`, `stores/cleanup.ts`) — `scan_junk(card)` (`health::find_junk`: a walk of `User/`
    only, the same junk / `.asd` files the check reports) lists them on opening; `delete_junk(card, paths)` removes
    only files that still qualify as junk / `.asd` and sit under `User/`, after a native confirmation.
@@ -397,6 +419,7 @@ src-tauri/src/
   library.rs     Samples: every audio file of the card, headers, used flags, audition
   decode.rs      WAV / AIFF / FLAC decoding for auditioning (symphonia)
   loop_hint.rs   loop or one-shot: acid / smpl / INST chunks, then the name
+  kit.rs         Kit Generator: one-shot pool and roles, kit decoding, .eldrum writing
   keyboard.rs    the desktop's keyboard layout (KDE / GNOME settings), for the key labels
   live.rs        live playing from the computer keyboard or a MIDI keyboard (note on / off, voices)
   midi_in.rs     MIDI input device (midir): note messages to the live instrument
@@ -407,9 +430,9 @@ src/
   api.ts         invoke/listen wrappers
   types.ts       TS mirrors
   nav.ts         current screen (Home or a tool), openTool / goHome
-  stores/        card.ts (the app's SD card), midi.ts (MIDI input), cleanup.ts, convert.ts, samples.ts, generate.ts, slice.ts, edit.ts, backup.ts, storage.ts, project.ts, health.ts, preview.ts, thin.ts (Pinia)
+  stores/        card.ts (the app's SD card), midi.ts (MIDI input), cleanup.ts, convert.ts, samples.ts, kits.ts, generate.ts, slice.ts, edit.ts, backup.ts, storage.ts, project.ts, health.ts, preview.ts, thin.ts (Pinia)
   tools.ts       tool registry (Home cards + tabs)
-  views/         HomeView, GenerateView, SliceView, EditView, BackupView, StorageView, ProjectView, HealthView, SamplesView, CleanUpView, ConvertView, PreviewView, ThinView
+  views/         HomeView, GenerateView, SliceView, EditView, BackupView, StorageView, ProjectView, HealthView, SamplesView, KitView, CleanUpView, ConvertView, PreviewView, ThinView
   components/    MidiPicker, DropZone, SlotGrid, VelocityBar, SampleEditor, AboutDialog, Treemap, StorageTree, CardPicker, NoCard, SdCardIcon
 ```
 
@@ -434,7 +457,10 @@ src/
   presets as a multi-sample with card-relative paths, Grainer / Wavetable / empty / off-card presets refused; preset_setup: Multi sections (values, active
   rules, FX named, controllers, arp steps, raw groups in file order), Drum pads with their samples, Wavetable oscillators, Grainer sections; live: note held then
   released to silence, nearest zone and all-off, voice cap and mix within full scale, six-note chord limited without
-  flattening the wave, device rate and channels, a drum kit plays only on its pads' notes; keyboard: first KDE layout (variant, `Use=false`) and GNOME source read; midi_in: note on / off on every
+  flattening the wave, device rate and channels, a drum kit plays only on its pads' notes, a swapped instrument plays the next
+  notes while the old ones ring; kit: roles from name then folders (glued words, prefixes, open hats), loops / multi-sample
+  slots / long files / wavetables left out of the pool, pool per folder, a kit decoded with an empty pad and a missing file,
+  `.eldrum` saved with its copied samples (header, pitches, `''` pad), existing name and empty kit refused; keyboard: first KDE layout (variant, `Use=false`) and GNOME source read; midi_in: note on / off on every
   channel, velocity 0 = off, CC 120 / 123, other messages ignored, a device recognised when its ALSA numbers change; decode: WAV header and samples, peaks over both channels, 60 Hz / 800 Hz / 10 kHz sines land in the low / mid / high band
 - convert: pitch, length, level and layout kept (16-bit, 24-bit, float; 44.1 and 96 kHz), truncated copy caught, only unused
   files planned (used and wavetable skipped), in place through the work folder, cancel leaves the card untouched,

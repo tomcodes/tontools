@@ -9,6 +9,7 @@ import {
   BrushCleaning,
   AudioLines,
   ChartPie,
+  Dices,
   Combine,
   Feather,
   FileMusic,
@@ -37,6 +38,7 @@ export type ToolId =
   | "normalize"
   | "thin_out"
   | "kit_from_folder"
+  | "kit_generator"
   | "round_robin"
   | "merge"
   | "root_detect"
@@ -79,6 +81,7 @@ export interface ToolGroup {
 
 export const TOOL_GROUPS: ToolGroup[] = [
   { name: "Multi-samples", hint: "From a VST render to a multi-sample on the card, step by step." },
+  { name: "Drum kits", hint: "Drum sets for the Drum machine, built from the samples on the card." },
   { name: "SD Card · Inspect", hint: "Read only: these work on a write-protected card too." },
   { name: "SD Card · Fix", hint: "These change files on the card. Back it up first." },
   { name: "SD Card · Backup", hint: "Keep a copy of the whole card on disk." },
@@ -137,6 +140,15 @@ export const TOOLS: Tool[] = [
     status: "available",
     icon: Feather,
     step: 4,
+  },
+  {
+    id: "kit_generator",
+    title: "Kit Generator",
+    description: "Draw drum kits at random from the one-shots of the card, by sound (kick, snare, hats…) or in chaos, play them, replace a pad on the fly, and save the one you like as a drum set.",
+    group: "Drum kits",
+    status: "available",
+    icon: Dices,
+    writes: true,
   },
   {
     id: "kit_from_folder",

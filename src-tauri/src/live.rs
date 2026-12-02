@@ -78,6 +78,9 @@ struct Voice {
 pub struct LiveSource {
     instrument: Arc<Instrument>,
     events: Receiver<LiveEvent>,
+    /// A new instrument to play from the next event read on (a kit whose pad was replaced): the
+    /// voices playing go on with their own samples, the stream stays open.
+    swaps: Option<Receiver<Arc<Instrument>>>,
     voices: Vec<Voice>,
     rate: u32,
     master: Arc<AtomicU32>,
@@ -101,6 +104,7 @@ pub fn source(instrument: Arc<Instrument>, master: Arc<AtomicU32>, rate: u32) ->
     let src = LiveSource {
         instrument,
         events: rx,
+        swaps: None,
         voices: Vec::new(),
         rate,
         master,
@@ -164,7 +168,19 @@ impl LiveSource {
         }
     }
 
+    /// The sender of the instruments that replace this one (see `swaps`).
+    pub fn swapper(&mut self) -> Sender<Arc<Instrument>> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.swaps = Some(rx);
+        tx
+    }
+
     fn read_events(&mut self) {
+        if let Some(swaps) = &self.swaps {
+            while let Ok(next) = swaps.try_recv() {
+                self.instrument = next;
+            }
+        }
         while let Ok(e) = self.events.try_recv() {
             match e {
                 LiveEvent::NoteOn { note, velocity } => self.note_on(note, velocity),
@@ -237,20 +253,29 @@ impl LiveSource {
 pub struct Output {
     /// Dropping it ends the stream's thread, which closes the stream.
     _stop: Sender<()>,
+    swap: Sender<Arc<Instrument>>,
+}
+
+impl Output {
+    /// Plays `instrument` from now on, on the same stream: no gap, no new device to open.
+    pub fn swap(&self, instrument: Arc<Instrument>) {
+        let _ = self.swap.send(instrument);
+    }
 }
 
 /// Opens the default output device with a small buffer and starts rendering `instrument` on it.
 /// Returns the output (close it by dropping it) and the sender of note events.
 pub fn open(instrument: Arc<Instrument>, master: Arc<AtomicU32>) -> Result<(Output, Sender<LiveEvent>), String> {
     let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
-    let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<Sender<LiveEvent>, String>>();
+    type Ready = Result<(Sender<LiveEvent>, Sender<Arc<Instrument>>), String>;
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Ready>();
     std::thread::Builder::new()
         .name("live-audio".into())
         .spawn(move || {
             // The cpal stream is not `Send` on every platform: it lives and dies on this thread.
             let stream = match build_stream(instrument, master) {
-                Ok((stream, events)) => {
-                    let _ = ready_tx.send(Ok(events));
+                Ok((stream, events, swap)) => {
+                    let _ = ready_tx.send(Ok((events, swap)));
                     stream
                 }
                 Err(e) => {
@@ -263,11 +288,13 @@ pub fn open(instrument: Arc<Instrument>, master: Arc<AtomicU32>) -> Result<(Outp
             drop(stream);
         })
         .map_err(|e| format!("cannot start the live audio thread: {e}"))?;
-    let events = ready_rx.recv().map_err(|_| "the live audio thread stopped".to_string())??;
-    Ok((Output { _stop: stop_tx }, events))
+    let (events, swap) = ready_rx.recv().map_err(|_| "the live audio thread stopped".to_string())??;
+    Ok((Output { _stop: stop_tx, swap }, events))
 }
 
-fn build_stream(instrument: Arc<Instrument>, master: Arc<AtomicU32>) -> Result<(cpal::Stream, Sender<LiveEvent>), String> {
+type Built = (cpal::Stream, Sender<LiveEvent>, Sender<Arc<Instrument>>);
+
+fn build_stream(instrument: Arc<Instrument>, master: Arc<AtomicU32>) -> Result<Built, String> {
     let device = cpal::default_host().default_output_device().ok_or("no audio output device")?;
     let supported = device.default_output_config().map_err(|e| format!("cannot read the audio output's settings: {e}"))?;
     let format = supported.sample_format();
@@ -280,6 +307,7 @@ fn build_stream(instrument: Arc<Instrument>, master: Arc<AtomicU32>) -> Result<(
         let mut config = base.clone();
         config.buffer_size = buffer;
         let (mut src, events) = source(instrument.clone(), master.clone(), rate);
+        let swap = src.swapper();
         let on_error = |e| eprintln!("tontools: live audio: {e}");
         let built = match format {
             SampleFormat::F32 => device.build_output_stream(&config, move |d: &mut [f32], _: &_| src.fill(d, channels, |x| x), on_error, None),
@@ -291,7 +319,7 @@ fn build_stream(instrument: Arc<Instrument>, master: Arc<AtomicU32>) -> Result<(
         match built {
             Ok(stream) => {
                 stream.play().map_err(|e| format!("cannot start the audio output: {e}"))?;
-                return Ok((stream, events));
+                return Ok((stream, events, swap));
             }
             Err(e) => last_err = e.to_string(),
         }
@@ -360,6 +388,24 @@ mod tests {
         tx.send(LiveEvent::NoteOn { note: 60, velocity: 100 }).unwrap();
         frames(&mut src, 64);
         assert_eq!(src.voices.len(), 1, "on the pad");
+    }
+
+    #[test]
+    fn a_swapped_instrument_plays_the_next_notes_and_lets_the_old_ones_ring() {
+        let (mut src, tx) = source(instrument(48_000), master(), RATE);
+        let swap = src.swapper();
+        tx.send(LiveEvent::NoteOn { note: 60, velocity: 127 }).unwrap();
+        frames(&mut src, 64);
+        let mut multi = ElMulti::new("K");
+        multi.key_zones.push(KeyZone { pitch: 62, key_center: 62.0, velocity_layers: vec![VelocityLayer { velocity: 0.0, strategy: "Forward".into(), sample_slots: vec![SampleSlot::new("k.wav")] }] });
+        let slot = Arc::new(LoadedSlot { channels: 1, sample_rate: RATE, samples: vec![0.25; 48_000], frames: 48_000 });
+        swap.send(Arc::new(Instrument { multi, slots: vec![vec![Some(slot)]], exact: true })).unwrap();
+        tx.send(LiveEvent::NoteOn { note: 60, velocity: 127 }).unwrap();
+        frames(&mut src, 64);
+        assert_eq!(src.voices.len(), 1, "the old note rings on, the new kit has no pad on C4");
+        tx.send(LiveEvent::NoteOn { note: 62, velocity: 127 }).unwrap();
+        frames(&mut src, 64);
+        assert_eq!(src.voices.len(), 2, "the new kit plays its pad");
     }
 
     #[test]
