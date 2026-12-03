@@ -262,6 +262,10 @@ pub fn open_with_progress(dir: &Path, on_progress: &mut dyn FnMut(u64, u64)) -> 
     for entry in fs::read_dir(dir).map_err(|e| format!("cannot list {}: {e}", dir.display()))? {
         let entry = entry.map_err(|e| e.to_string())?;
         let path = entry.path();
+        // macOS leaves AppleDouble companions (`._000123.sst`) on exFAT cards: not tables.
+        if entry.file_name().to_string_lossy().starts_with("._") {
+            continue;
+        }
         match path.extension().and_then(|e| e.to_str()) {
             Some("sst") => ssts.push(path),
             Some("log") => {

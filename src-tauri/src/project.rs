@@ -173,7 +173,8 @@ fn folder_facts(dir: &Path) -> (Option<u64>, Option<u64>, u64) {
                 continue;
             }
             bytes += meta.len();
-            if e.path().extension().and_then(|x| x.to_str()) == Some("sst") {
+            let apple_double = e.file_name().to_string_lossy().starts_with("._");
+            if !apple_double && e.path().extension().and_then(|x| x.to_str()) == Some("sst") {
                 if let Some(t) = mtime_secs(&e.path()) {
                     last_saved = Some(last_saved.map_or(t, |c| c.max(t)));
                 }
@@ -898,6 +899,17 @@ pub mod tests {
         let info = inspect(&proj).unwrap();
         assert_eq!(info.warnings.len(), 1);
         assert!(info.warnings[0].contains("write-ahead log"));
+    }
+
+    #[test]
+    fn ignores_macos_apple_double_files() {
+        let root = synthetic_card("appledouble");
+        let proj = root.join("User/Projects/DEMO");
+        fs::write(proj.join("._000009.sst"), [0u8; 4096]).unwrap();
+        fs::write(proj.join("._000008.log"), [0u8; 4096]).unwrap();
+        let info = inspect(&proj).unwrap();
+        assert!(!info.samples.is_empty());
+        assert!(info.warnings.is_empty(), "{:?}", info.warnings);
     }
 
     #[test]
