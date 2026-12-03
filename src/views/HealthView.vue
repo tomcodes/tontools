@@ -107,9 +107,15 @@ const SEVERITY_CLASS: Record<string, string> = { error: "text-bad", warning: "te
               <template v-if="store.openKind === k.kind">
                 <div class="text-fg-dim mt-1 mb-1.5 ml-[74px]">{{ KIND_HINT[k.kind] }}</div>
                 <div class="list-box max-h-80 tabular-nums">
-                  <div v-for="i in store.issuesOf(k.kind).slice(0, SHOWN)" :key="i.path" class="grid grid-cols-[minmax(0,3fr)_minmax(0,2fr)] gap-3" :title="`${i.path}\n${i.detail}`">
+                  <div
+                    v-for="i in store.issuesOf(k.kind).slice(0, SHOWN)"
+                    :key="i.path"
+                    class="grid grid-cols-[minmax(0,3fr)_minmax(0,2fr)] gap-x-3"
+                    :title="[i.path, i.detail, ...i.places].join('\n')"
+                  >
                     <span class="truncate">{{ i.path }}</span>
                     <span class="text-fg-dim truncate text-right">{{ i.detail }}</span>
+                    <span v-if="i.places.length" class="col-span-2 text-fg-dim truncate pl-3 mb-0.5">on {{ i.places.join(", ") }}</span>
                   </div>
                   <div class="text-fg-dim" v-if="k.count > SHOWN">… and {{ k.count - SHOWN }} more</div>
                 </div>

@@ -21,7 +21,8 @@ export const KIND_LABEL: Record<IssueKind, string> = {
 };
 
 export const KIND_HINT: Record<IssueKind, string> = {
-  missing_project_sample: "The project will play silence for these. Put the file back or reload the sound on the Tonverk.",
+  missing_project_sample:
+    "The project will play silence for these. Put the file back or reload the sound on the Tonverk. The pattern and track come from each pattern's sound settings, read the way Tontools understands them (Elektron does not document this).",
   missing_mapping_source: "The project still holds its own copy of the multi-sample, so it plays, but the .elmulti it came from is gone.",
   missing_elmulti_sample: "The multi-sample references a file that is not next to it. Those key zones will be silent.",
   unreadable_elmulti: "The file could not be parsed. Open it in Edit or fix it by hand.",

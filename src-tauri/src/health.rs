@@ -70,6 +70,9 @@ pub struct Issue {
     pub path: String,
     pub detail: String,
     pub size: u64,
+    /// Where the file is played, for a project sample: "A02 track 5 (One-Shot)"…
+    #[serde(default)]
+    pub places: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -160,6 +163,7 @@ pub fn check_with_progress(card: &Path, mut on_progress: impl FnMut(&HealthProgr
                             path: s.path.clone(),
                             detail: format!("referenced by project {name}"),
                             size: 0,
+                            places: s.uses.iter().map(project::SoundUse::label).collect(),
                         });
                     }
                 }
@@ -172,6 +176,7 @@ pub fn check_with_progress(card: &Path, mut on_progress: impl FnMut(&HealthProgr
                             path: w.path.clone(),
                             detail: format!("wavetable used by project {name}"),
                             size: 0,
+                            places: w.uses.iter().map(project::SoundUse::label).collect(),
                         });
                     }
                 }
@@ -182,6 +187,7 @@ pub fn check_with_progress(card: &Path, mut on_progress: impl FnMut(&HealthProgr
                         path: rel_dir.clone(),
                         detail: format!("project format {} is not known to Tontools: the files it uses could not be checked", info.version_tag),
                         size: 0,
+                        places: Vec::new(),
                     });
                 }
                 for m in &info.mappings {
@@ -192,6 +198,7 @@ pub fn check_with_progress(card: &Path, mut on_progress: impl FnMut(&HealthProgr
                             path: src.clone(),
                             detail: format!("multi-sample {} in project {name} was loaded from it", m.name),
                             size: 0,
+                            places: m.uses.iter().map(project::SoundUse::label).collect(),
                         });
                     }
                 }
@@ -202,10 +209,11 @@ pub fn check_with_progress(card: &Path, mut on_progress: impl FnMut(&HealthProgr
                         path: rel_dir.clone(),
                         detail: "the project has unsaved changes the device did not write out; its contents could not be fully read".into(),
                         size: 0,
+                        places: Vec::new(),
                     });
                 }
             }
-            Err(e) => issues.push(Issue { kind: IssueKind::UnreadableProject, severity: Severity::Error, path: rel_dir, detail: e, size: 0 }),
+            Err(e) => issues.push(Issue { kind: IssueKind::UnreadableProject, severity: Severity::Error, path: rel_dir, detail: e, size: 0, places: Vec::new() }),
         }
     }
 
@@ -231,12 +239,12 @@ pub fn check_with_progress(card: &Path, mut on_progress: impl FnMut(&HealthProgr
         let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
         let file_name = entry.file_name().to_string_lossy();
         if backup::is_junk(&file_name) {
-            issues.push(Issue { kind: IssueKind::JunkFile, severity: Severity::Info, path: rel_string(rel), detail: "left by the computer, ignored by the Tonverk".into(), size });
+            issues.push(Issue { kind: IssueKind::JunkFile, severity: Severity::Info, path: rel_string(rel), detail: "left by the computer, ignored by the Tonverk".into(), size, places: Vec::new() });
             continue;
         }
         let ext = ext_of(path);
         if ext == "asd" {
-            issues.push(Issue { kind: IssueKind::AsdFile, severity: Severity::Info, path: rel_string(rel), detail: "Ableton Live analysis file".into(), size });
+            issues.push(Issue { kind: IssueKind::AsdFile, severity: Severity::Info, path: rel_string(rel), detail: "Ableton Live analysis file".into(), size, places: Vec::new() });
         } else if ext == "elmulti" {
             elmultis.push(path.to_path_buf());
         } else if ext == "tvpst" {
@@ -251,9 +259,10 @@ pub fn check_with_progress(card: &Path, mut on_progress: impl FnMut(&HealthProgr
                         path: rel_string(rel),
                         detail: format!("{} Hz, {}-bit, {} ch", info.sample_rate, info.bits_per_sample, info.channels),
                         size,
+                        places: Vec::new(),
                     }),
                     Ok(_) => {}
-                    Err(e) => issues.push(Issue { kind: IssueKind::UnreadableWav, severity: Severity::Error, path: rel_string(rel), detail: e, size }),
+                    Err(e) => issues.push(Issue { kind: IssueKind::UnreadableWav, severity: Severity::Error, path: rel_string(rel), detail: e, size, places: Vec::new() }),
                 }
             }
         }
@@ -280,13 +289,14 @@ pub fn check_with_progress(card: &Path, mut on_progress: impl FnMut(&HealthProgr
                                     path: rel_string(&sample_rel),
                                     detail: format!("sample slot of {rel}"),
                                     size: 0,
+                                    places: Vec::new(),
                                 });
                             }
                         }
                     }
                 }
             }
-            Err(e) => issues.push(Issue { kind: IssueKind::UnreadableElmulti, severity: Severity::Error, path: rel, detail: e, size: 0 }),
+            Err(e) => issues.push(Issue { kind: IssueKind::UnreadableElmulti, severity: Severity::Error, path: rel, detail: e, size: 0, places: Vec::new() }),
         }
     }
 
@@ -309,11 +319,11 @@ pub fn check_with_progress(card: &Path, mut on_progress: impl FnMut(&HealthProgr
                     let key = r.to_lowercase();
                     referenced.insert(key.clone());
                     if !audio.contains_key(&key) && !root.join(&r).is_file() {
-                        issues.push(Issue { kind: IssueKind::MissingPresetSample, severity: Severity::Error, path: r, detail: format!("referenced by preset {rel}"), size: 0 });
+                        issues.push(Issue { kind: IssueKind::MissingPresetSample, severity: Severity::Error, path: r, detail: format!("referenced by preset {rel}"), size: 0, places: Vec::new() });
                     }
                 }
             }
-            Err(e) => issues.push(Issue { kind: IssueKind::UnreadablePreset, severity: Severity::Error, path: rel, detail: e, size: 0 }),
+            Err(e) => issues.push(Issue { kind: IssueKind::UnreadablePreset, severity: Severity::Error, path: rel, detail: e, size: 0, places: Vec::new() }),
         }
     }
 
@@ -534,11 +544,16 @@ mod tests {
         fs::write(proj.join("CURRENT"), "MANIFEST-000005\n").unwrap();
         let mut sample = vec![0x02, 28];
         sample.extend_from_slice(b"User/Single Samples/kick.wav");
+        const FIVE: [u8; 4] = 5.0f32.to_le_bytes();
+        const TWO: [u8; 4] = 2.0f32.to_le_bytes();
         let entries: Vec<(&str, Option<&[u8]>, u64)> = vec![
             ("/project/tag", Some(tag), 1),
             ("/project/data/samples/0000000001", Some(&sample), 1),
             ("/project/data/wavetables/0000000001", Some(b"User/Wavetables/Set/born.wav"), 1),
             ("/project/data/wavetables/0000000002", Some(b"User/Wavetables/Set/gone.wav"), 1),
+            // A03 track 6: a Wavetable machine (5) with the missing wavetable on oscillator 1.
+            ("/project/data/kits/00002/data/presets/00604/data/parameters/00000", Some(&FIVE), 1),
+            ("/project/data/kits/00002/data/presets/00604/data/parameters/00940", Some(&TWO), 1),
         ];
         write_sst(&proj.join("000009.sst"), &entries, 4);
         root
@@ -551,6 +566,8 @@ mod tests {
         let missing: Vec<(&str, &str)> =
             r.issues.iter().filter(|i| i.kind == IssueKind::MissingProjectSample).map(|i| (i.path.as_str(), i.detail.as_str())).collect();
         assert_eq!(missing, [("User/Wavetables/Set/gone.wav", "wavetable used by project NEW (firmware 1.5.0 or later)")]);
+        let places = &r.issues.iter().find(|i| i.kind == IssueKind::MissingProjectSample).unwrap().places;
+        assert_eq!(places, &["A03 track 6 oscillator 1 (Wavetable)"]);
         assert!(kinds(&r, IssueKind::UnsupportedProject).is_empty());
         assert!(r.unused.is_empty(), "the sample and the wavetable are used by the project");
     }

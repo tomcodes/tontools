@@ -20,7 +20,25 @@
 //! .../sample_slots/<s>/data/keep_looping_on_release/some | /none                 u8
 //! ```
 //!
-//! Kits, presets, tracks and sequencer data are present too but not decoded (numeric ids only).
+//! Kits hold the sound of each track, one kit per pattern (kit n = pattern n, A01 = 0 … H16 = 127).
+//! A kit stores only the parameters that were set, each by number, as an `f32`:
+//!
+//! ```text
+//! /project/data/kits/<k>/data/presets/<node>/data/parameters/<p>/data/data   f32 (ProjectV15)
+//! /project/data/kits/<k>/data/presets/<node>/data/parameters/<p>             f32 (ProjectV19)
+//! ```
+//!
+//! `<node>` is `TTNN`: track `TT` (01-16), element `NN`; `04` is the track's machine. Its
+//! parameter 0 is the machine (0 One-Shot, the value when absent; 1 Multi; 2 Drum; 5 Wavetable;
+//! the numbering of the presets' `gen_machine`), and the sound it plays is a number in a table:
+//! One-Shot → parameter 7 (`samples`), Multi → 86 and Drum → 168 (`sample_mappings`), Wavetable →
+//! 940 / 941 (`wavetables`, oscillators 1 / 2). A parameter of another machine stays in the kit
+//! when the machine changes, so only the one of the current machine is read. Only the audio
+//! tracks 1-8 play samples. None of this is documented by Elektron: it was read off real projects
+//! and matches what they play ([`track_sounds`]). The Grainer's sample parameter is not known
+//! yet, and sample locks on sequencer steps are not read.
+//!
+//! Presets, patterns and sequencer data are present too but not decoded.
 //!
 //! Firmware 1.5.0 writes `ProjectV19`, where most objects are packed into one binary value per key
 //! instead of a key tree:
@@ -34,9 +52,24 @@
 //!                                           a length byte then the text, at the very end
 //! ```
 //!
-//! Only the sample and wavetable tables and the multi-samples' name and source are read from it:
-//! key zones, layers and slots of a `ProjectV19` multi-sample are not decoded
-//! ([`ProjectInfo::mappings_decoded`] is false).
+//! The values follow the `postcard` encoding (Rust serde): `u8` and `bool` as one byte, other
+//! integers as varints, `f32` as 4 bytes, an `Option` as 0 or 1 then the value, a list or a
+//! string as a varint length then the items, an enum as its variant number, fields in the order
+//! of the `ProjectV15` keys. A packed multi-sample ([`packed_mapping`]):
+//!
+//! ```text
+//! 0x02, key zones: count, then per zone
+//!   nominal_pitch u8, pitch_keycenter f32, velocity layers: count, then per layer
+//!     nominal_velocity u8, sample slots: count, then per slot
+//!       keep_looping_on_release Option<bool>, loop_crossfade / loop_end Option<varint>,
+//!       loop_mode Option<variant> (0 = Forward), loop_start Option<varint>, sample_slot varint
+//!       (0 = empty), trim_end / trim_start Option<varint>
+//!     strategy variant (0 = Forward)
+//! an Option<varint> of unknown meaning, loaded_from Option<string>, name string
+//! ```
+//!
+//! When a value does not parse that way, only its name and source are read from its tail
+//! ([`ProjectInfo::mappings_decoded`] is then false).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -69,6 +102,38 @@ pub struct ProjectSample {
     pub exists: Option<bool>,
     /// Number of sample slots across all multi-samples pointing at this sample.
     pub slot_uses: u32,
+    /// The patterns and tracks that play it, directly or through a multi-sample or drum set.
+    #[serde(default)]
+    pub uses: Vec<SoundUse>,
+}
+
+/// One track of one pattern that plays a sound (see the module notes on kits).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct SoundUse {
+    /// Pattern as the device names it: `A01` … `H16`.
+    pub pattern: String,
+    /// Audio track, 1-8.
+    pub track: u8,
+    /// `One-Shot`, `Multi`, `Drum` or `Wavetable`.
+    pub machine: String,
+    /// Drum subtrack (1-8, the key zones of the drum set in order) holding the sample.
+    pub subtrack: Option<u8>,
+    /// Wavetable oscillator, 1 or 2.
+    pub oscillator: Option<u8>,
+}
+
+impl SoundUse {
+    /// "A02 track 5 subtrack 3 (Drum)".
+    pub fn label(&self) -> String {
+        let mut s = format!("{} track {}", self.pattern, self.track);
+        if let Some(n) = self.subtrack {
+            s.push_str(&format!(" subtrack {n}"));
+        }
+        if let Some(n) = self.oscillator {
+            s.push_str(&format!(" oscillator {n}"));
+        }
+        format!("{s} ({})", self.machine)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -111,6 +176,9 @@ pub struct ProjectMapping {
     pub slot_count: u32,
     /// Distinct sample ids used by its slots.
     pub sample_ids: Vec<u32>,
+    /// The patterns and tracks that play it.
+    #[serde(default)]
+    pub uses: Vec<SoundUse>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -131,8 +199,9 @@ pub struct ProjectInfo {
     pub format_supported: bool,
     /// Firmware that saved it, from the format tag ([`firmware_of`]): "1.5.0 or later"…
     pub firmware: Option<String>,
-    /// Key zones, layers and slots of the multi-samples were read (false for `ProjectV19`, whose
-    /// packed multi-samples only give their name and source; sample `slot_uses` are then 0).
+    /// Key zones, layers and slots of the multi-samples were read (false when a packed
+    /// `ProjectV19` multi-sample did not parse: only its name and source are then known, and
+    /// sample `slot_uses` are 0).
     pub mappings_decoded: bool,
     pub warnings: Vec<String>,
     /// Unix seconds. Creation = mtime of `IDENTITY` (written once when the database is created).
@@ -379,6 +448,210 @@ fn packed_mapping_tail(v: &[u8]) -> (Option<String>, Option<String>) {
     (Some(name), source)
 }
 
+/// Reader for the `postcard` encoding of `ProjectV19` values (see the module notes).
+struct Packed<'a> {
+    buf: &'a [u8],
+    pos: usize,
+}
+
+impl Packed<'_> {
+    fn u8(&mut self) -> Option<u8> {
+        let b = *self.buf.get(self.pos)?;
+        self.pos += 1;
+        Some(b)
+    }
+    fn varint(&mut self) -> Option<u32> {
+        sst::varint(self.buf, &mut self.pos).ok().and_then(|v| u32::try_from(v).ok())
+    }
+    fn f32(&mut self) -> Option<f32> {
+        let b = self.buf.get(self.pos..self.pos + 4)?;
+        self.pos += 4;
+        Some(f32::from_le_bytes(b.try_into().ok()?))
+    }
+    /// `Some(None)` when absent, `None` when the bytes do not fit.
+    fn opt<T>(&mut self, read: impl FnOnce(&mut Self) -> Option<T>) -> Option<Option<T>> {
+        match self.u8()? {
+            0 => Some(None),
+            1 => read(self).map(Some),
+            _ => None,
+        }
+    }
+    fn string(&mut self) -> Option<String> {
+        let len = self.varint()? as usize;
+        let b = self.buf.get(self.pos..self.pos + len)?;
+        self.pos += len;
+        String::from_utf8(b.to_vec()).ok()
+    }
+    /// A list count, bounded by the bytes left so a wrong guess cannot allocate much.
+    fn count(&mut self) -> Option<usize> {
+        let n = self.varint()? as usize;
+        (n <= self.buf.len() - self.pos).then_some(n)
+    }
+}
+
+/// Variant names of the enums in a packed multi-sample, as the `ProjectV15` tags spell them. Only
+/// variant 0 has been seen; another number is kept as `#n`.
+fn packed_variant(n: u32) -> String {
+    if n == 0 { "Forward".into() } else { format!("#{n}") }
+}
+
+/// A packed (`ProjectV19`) multi-sample decoded whole: key zones, `loaded_from`, name. `None`
+/// when the value does not follow the layout in the module notes or leaves bytes over.
+fn packed_mapping(v: &[u8]) -> Option<(Vec<ProjectKeyZone>, Option<String>, String)> {
+    let mut r = Packed { buf: v, pos: 0 };
+    r.u8()?;
+    let mut zones = Vec::new();
+    for _ in 0..r.count()? {
+        let pitch = r.u8()?;
+        let key_center = r.f32()?;
+        let mut velocity_layers = Vec::new();
+        for _ in 0..r.count()? {
+            let nominal_velocity = r.u8()?;
+            let mut sample_slots = Vec::new();
+            for _ in 0..r.count()? {
+                let keep_looping_on_release = r.opt(|r| r.u8().map(|b| b != 0))?;
+                let loop_crossfade = r.opt(Packed::varint)?;
+                let loop_end = r.opt(Packed::varint)?;
+                let loop_mode = r.opt(|r| r.varint().map(packed_variant))?;
+                let loop_start = r.opt(Packed::varint)?;
+                let sample = r.varint()?;
+                let trim_end = r.opt(Packed::varint)?;
+                let trim_start = r.opt(Packed::varint)?;
+                sample_slots.push(ProjectSampleSlot {
+                    sample_id: (sample != 0).then_some(sample),
+                    loop_mode,
+                    loop_start,
+                    loop_end,
+                    loop_crossfade,
+                    keep_looping_on_release,
+                    trim_start,
+                    trim_end,
+                });
+            }
+            let strategy = Some(packed_variant(r.varint()?));
+            velocity_layers.push(ProjectVelocityLayer { nominal_velocity, strategy, sample_slots });
+        }
+        zones.push(ProjectKeyZone { pitch, key_center, velocity_layers });
+    }
+    r.opt(Packed::varint)?;
+    let loaded_from = r.opt(Packed::string)?;
+    let name = r.string()?;
+    (r.pos == v.len()).then_some((zones, loaded_from, name))
+}
+
+/// What a track's machine plays, by its number in the project's tables.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sound {
+    OneShot(u32),
+    Multi(u32),
+    Drum(u32),
+    Wavetable { oscillator: u8, id: u32 },
+}
+
+/// Machine parameters (see the module notes).
+const P_MACHINE: u32 = 0;
+const P_ONE_SHOT_SAMPLE: u32 = 7;
+const P_MULTI_MAPPING: u32 = 86;
+const P_DRUM_MAPPING: u32 = 168;
+const P_WAVETABLE: [u32; 2] = [940, 941];
+/// Audio tracks: the ones whose machine plays samples.
+const AUDIO_TRACKS: std::ops::RangeInclusive<u32> = 1..=8;
+
+/// Pattern name of kit `k`: 16 patterns per bank, banks A to H.
+fn pattern_name(kit: u32) -> String {
+    let bank = (b'A' + (kit / 16).min(25) as u8) as char;
+    format!("{bank}{:02}", kit % 16 + 1)
+}
+
+/// The sound of every audio track of every kit: `(kit, track, sound)`, in kit then track order.
+/// Numbers that are not whole are skipped; whether they name an entry of their table is left to
+/// the caller.
+fn track_sounds(tree: &Tree) -> Vec<(u32, u8, Sound)> {
+    let mut out = Vec::new();
+    for (kit, k) in tree.children("/project/data/kits") {
+        let presets = format!("/project/data/kits/{k}/data/presets");
+        for (node, n) in tree.children(&presets) {
+            let track = node / 100;
+            if node % 100 != 4 || !AUDIO_TRACKS.contains(&track) {
+                continue;
+            }
+            let params = format!("{presets}/{n}/data/parameters");
+            // Parameter ids are written with 5 digits; a value is either under `/data/data`
+            // (ProjectV15, next to a `Value` tag) or the key's own value (ProjectV19).
+            let param = |p: u32| -> Option<u32> {
+                let key = format!("{params}/{p:05}");
+                let v = tree.f32(&format!("{key}/data/data")).or_else(|| tree.get(&key).filter(|b| b.len() == 4).and_then(|_| tree.f32(&key)))?;
+                (v >= 0.0 && v.fract() == 0.0 && v < u32::MAX as f32).then_some(v as u32)
+            };
+            let track = track as u8;
+            let mut push = |s: Sound| out.push((kit, track, s));
+            match param(P_MACHINE).unwrap_or(0) {
+                0 => param(P_ONE_SHOT_SAMPLE).map(Sound::OneShot).map(&mut push).unwrap_or(()),
+                1 => param(P_MULTI_MAPPING).map(Sound::Multi).map(&mut push).unwrap_or(()),
+                2 => param(P_DRUM_MAPPING).map(Sound::Drum).map(&mut push).unwrap_or(()),
+                5 => {
+                    for (i, p) in P_WAVETABLE.iter().enumerate() {
+                        if let Some(id) = param(*p) {
+                            push(Sound::Wavetable { oscillator: i as u8 + 1, id });
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// Records on each sample, wavetable and multi-sample the tracks that play it. A sample of a
+/// multi-sample is played by every track playing the multi-sample; in a drum set, the subtrack is
+/// the key zone holding it. A number naming no entry of its table is ignored: a kit keeps the
+/// parameters of a machine it no longer uses, and absent parameters fall back to defaults.
+fn attach_track_uses(sounds: &[(u32, u8, Sound)], samples: &mut [ProjectSample], wavetables: &mut [ProjectSample], mappings: &mut [ProjectMapping]) {
+    fn add(list: &mut Vec<SoundUse>, u: SoundUse) {
+        if !list.contains(&u) {
+            list.push(u);
+        }
+    }
+    let use_of = |kit: u32, track: u8, machine: &str| SoundUse {
+        pattern: pattern_name(kit),
+        track,
+        machine: machine.to_owned(),
+        subtrack: None,
+        oscillator: None,
+    };
+    for &(kit, track, sound) in sounds {
+        match sound {
+            Sound::OneShot(id) => {
+                if let Some(s) = samples.iter_mut().find(|s| s.id == id) {
+                    add(&mut s.uses, use_of(kit, track, "One-Shot"));
+                }
+            }
+            Sound::Wavetable { oscillator, id } => {
+                if let Some(w) = wavetables.iter_mut().find(|w| w.id == id) {
+                    add(&mut w.uses, SoundUse { oscillator: Some(oscillator), ..use_of(kit, track, "Wavetable") });
+                }
+            }
+            Sound::Multi(id) | Sound::Drum(id) => {
+                let drum = matches!(sound, Sound::Drum(_));
+                let machine = if drum { "Drum" } else { "Multi" };
+                let Some(m) = mappings.iter_mut().find(|m| m.id == id) else { continue };
+                add(&mut m.uses, use_of(kit, track, machine));
+                for (z, zone) in m.key_zones.iter().enumerate() {
+                    for slot in zone.velocity_layers.iter().flat_map(|l| &l.sample_slots) {
+                        let Some(s) = slot.sample_id.and_then(|sid| samples.iter_mut().find(|s| s.id == sid)) else { continue };
+                        let subtrack = drum.then(|| (z + 1).min(255) as u8);
+                        add(&mut s.uses, SoundUse { subtrack, ..use_of(kit, track, machine) });
+                    }
+                }
+            }
+        }
+    }
+    for list in samples.iter_mut().chain(wavetables.iter_mut()).map(|s| &mut s.uses).chain(mappings.iter_mut().map(|m| &mut m.uses)) {
+        list.sort_by(|a, b| (&a.pattern, a.track, a.subtrack, a.oscillator).cmp(&(&b.pattern, b.track, b.subtrack, b.oscillator)));
+    }
+}
+
 /// Card root when `dir` is `<root>/User/Projects/<Name>` and `<root>` looks like a card.
 fn card_root_of(dir: &Path) -> Option<PathBuf> {
     let root = dir.parent()?.parent()?.parent()?;
@@ -406,18 +679,12 @@ pub fn inspect_with_progress(dir: &Path, on_progress: &mut dyn FnMut(u64, u64)) 
             "Project format {version_tag} is not supported by this tool: the samples it uses could not be listed or checked."
         ));
     }
-    let packed = version_tag == "ProjectV19";
-    if packed {
-        warnings.push(
-            "This project was saved by firmware 1.5.0 or later: its samples and wavetables are checked, but the details of its multi-samples (key zones, layers, loops) are not read yet."
-                .to_string(),
-        );
-    }
     let firmware = firmware_of(&version_tag).map(str::to_owned);
     let card_root = card_root_of(dir);
 
     let mut uses: BTreeMap<u32, u32> = BTreeMap::new();
     let mut mappings = Vec::new();
+    let mut mappings_decoded = true;
     for (mid, m) in tree.children("/project/data/sample_mappings") {
         let mp = format!("/project/data/sample_mappings/{m}/data");
         let mut key_zones = Vec::new();
@@ -461,7 +728,26 @@ pub fn inspect_with_progress(dir: &Path, on_progress: &mut dyn FnMut(u64, u64)) 
             });
         }
         let packed_blob = tree.get(&format!("/project/data/sample_mappings/{m}")).filter(|b| !b.is_empty());
-        let (packed_name, packed_source) = packed_blob.map(packed_mapping_tail).unwrap_or_default();
+        let (packed_name, packed_source) = match packed_blob {
+            None => (None, None),
+            Some(blob) => match packed_mapping(blob) {
+                Some((zones, source, name)) => {
+                    for slot in zones.iter().flat_map(|z| &z.velocity_layers).flat_map(|l| &l.sample_slots) {
+                        if let Some(id) = slot.sample_id {
+                            sample_ids.insert(id);
+                            *uses.entry(id).or_default() += 1;
+                        }
+                        slot_count += 1;
+                    }
+                    key_zones = zones;
+                    (Some(name), source)
+                }
+                None => {
+                    mappings_decoded = false;
+                    packed_mapping_tail(blob)
+                }
+            },
+        };
         let loaded_from = tree
             .string(&format!("{mp}/loaded_from/some"))
             .or(packed_source)
@@ -479,7 +765,14 @@ pub fn inspect_with_progress(dir: &Path, on_progress: &mut dyn FnMut(u64, u64)) 
             key_zones,
             slot_count,
             sample_ids: sample_ids.into_iter().collect(),
+            uses: Vec::new(),
         });
+    }
+    if !mappings_decoded {
+        warnings.push(
+            "Some multi-samples of this project are stored in a way Tontools cannot read: only their name and source file are shown, and the samples they use are not counted."
+                .to_string(),
+        );
     }
 
     let mut samples = Vec::new();
@@ -505,7 +798,7 @@ pub fn inspect_with_progress(dir: &Path, on_progress: &mut dyn FnMut(u64, u64)) 
             factory_sample_count += 1;
             factory_sample_bytes += size;
         }
-        samples.push(ProjectSample { id, path, exists, slot_uses: uses.get(&id).copied().unwrap_or(0) });
+        samples.push(ProjectSample { id, path, exists, slot_uses: uses.get(&id).copied().unwrap_or(0), uses: Vec::new() });
     }
     let mut wavetables = Vec::new();
     for (id, w) in tree.children("/project/data/wavetables") {
@@ -514,8 +807,9 @@ pub fn inspect_with_progress(dir: &Path, on_progress: &mut dyn FnMut(u64, u64)) 
         if exists == Some(false) {
             missing_samples += 1;
         }
-        wavetables.push(ProjectSample { id, path, exists, slot_uses: 0 });
+        wavetables.push(ProjectSample { id, path, exists, slot_uses: 0, uses: Vec::new() });
     }
+    attach_track_uses(&track_sounds(&tree), &mut samples, &mut wavetables, &mut mappings);
     let (created, last_saved, project_bytes) = folder_facts(dir);
     let count = |list: &str| tree.children(&format!("/project/data/{list}")).len() as u32;
 
@@ -540,7 +834,7 @@ pub fn inspect_with_progress(dir: &Path, on_progress: &mut dyn FnMut(u64, u64)) 
         missing_samples,
         format_supported,
         firmware,
-        mappings_decoded: !packed,
+        mappings_decoded,
         warnings,
     })
 }
@@ -686,6 +980,21 @@ pub mod tests {
             (format!("{z1}/velocity_layers/0000000000/data/nominal_velocity"), Some(vec![254]), 1),
             (format!("{s1}/sample_slot"), Some(10u32.to_le_bytes().to_vec()), 1),
             (format!("{s1}/loop_mode/none"), Some(vec![]), 1),
+            // A01 track 1: Multi Demo, with a One-Shot sample left from an earlier machine.
+            kit_param(0, 104, 0, 1.0, false),
+            kit_param(0, 104, 86, 0.0, false),
+            kit_param(0, 104, 7, 12.0, false),
+            // A01 track 3: Demo as a drum set: sample 10 on both its zones.
+            kit_param(0, 304, 0, 2.0, false),
+            kit_param(0, 304, 168, 0.0, false),
+            // B02 track 2: no machine set = One-Shot, gone.wav.
+            kit_param(17, 204, 7, 12.0, false),
+            // Ignored: track 9 is not an audio track, node 05 is not the machine, sample 99 does not exist.
+            kit_param(0, 904, 7, 14.0, false),
+            kit_param(0, 105, 7, 14.0, false),
+            kit_param(1, 104, 7, 99.0, false),
+            // A Default tag without value: the parameter keeps its default.
+            ("/project/data/kits/00001/data/presets/00204/data/parameters/00007/data/tag".into(), Some(b"Default".to_vec()), 1),
         ];
         let refs: Vec<(&str, Option<&[u8]>, u64)> = entries.iter().map(|(k, v, s)| (k.as_str(), v.as_deref(), *s)).collect();
         write_sst(&proj.join("000009.sst"), &refs, 4);
@@ -789,6 +1098,15 @@ pub mod tests {
         assert_eq!(slot.trim_start, None);
         assert_eq!(m.key_zones[0].velocity_layers[0].strategy.as_deref(), Some("Forward"));
         assert_eq!(m.key_zones[1].velocity_layers[0].sample_slots[0].loop_mode, None);
+
+        let labels = |path: &str| {
+            let s = info.samples.iter().find(|s| s.path.ends_with(path)).unwrap();
+            s.uses.iter().map(SoundUse::label).collect::<Vec<_>>()
+        };
+        assert_eq!(labels("Demo_C4_v127.wav"), ["A01 track 1 (Multi)", "A01 track 3 subtrack 1 (Drum)", "A01 track 3 subtrack 2 (Drum)"]);
+        assert_eq!(labels("gone.wav"), ["B02 track 2 (One-Shot)"], "the One-Shot parameter of a Multi track is not read");
+        assert!(labels("kick.wav").is_empty());
+        assert_eq!(m.uses.iter().map(SoundUse::label).collect::<Vec<_>>(), ["A01 track 1 (Multi)", "A01 track 3 (Drum)"]);
     }
 
     /// A `ProjectV19` value: tag byte, varint length, text (lengths < 128 here).
@@ -798,10 +1116,32 @@ pub mod tests {
         v
     }
 
-    /// A `ProjectV19` packed multi-sample: opaque zone bytes, then `loaded_from` and the name,
-    /// each a length byte and the text.
-    fn packed_mapping(source: Option<&str>, name: &str) -> Vec<u8> {
-        let mut v = vec![0x02, 0x08, 0x3c, 0x00, 0x00, 0x70, 0x42, 0x01, 0xff, 0x01, 0x00, 0x00];
+    /// A `ProjectV19` packed multi-sample in the layout of the module notes: one zone per
+    /// `(pitch, sample id)`, one layer, one slot; the first slot loops (`Forward`, start 238942,
+    /// crossfade 2150, the varints of a real project).
+    fn encode_mapping(zones: &[(u8, u32)], source: Option<&str>, name: &str) -> Vec<u8> {
+        fn varint(out: &mut Vec<u8>, mut v: u32) {
+            while v >= 0x80 {
+                out.push((v & 0x7f) as u8 | 0x80);
+                v >>= 7;
+            }
+            out.push(v as u8);
+        }
+        let mut v = vec![0x02, zones.len() as u8];
+        for (i, &(pitch, sample)) in zones.iter().enumerate() {
+            v.push(pitch);
+            v.extend_from_slice(&(pitch as f32).to_le_bytes());
+            v.extend_from_slice(&[0x01, 0x7e, 0x01]); // one layer, velocity 126, one slot
+            if i == 0 {
+                // keep looping: none, crossfade 2150, end: none, mode Forward, start 238942
+                v.extend_from_slice(&[0x00, 0x01, 0xe6, 0x10, 0x00, 0x01, 0x00, 0x01, 0xde, 0xca, 0x0e]);
+            } else {
+                v.extend_from_slice(&[0x00; 5]);
+            }
+            varint(&mut v, sample);
+            v.extend_from_slice(&[0x00, 0x00, 0x00]); // trims: none, strategy Forward
+        }
+        v.push(0x00); // the unknown option
         match source {
             Some(src) => {
                 v.extend_from_slice(&[0x01, src.len() as u8]);
@@ -812,6 +1152,13 @@ pub mod tests {
         v.push(name.len() as u8);
         v.extend_from_slice(name.as_bytes());
         v
+    }
+
+    /// A kit parameter: `ProjectV15` (`/data/data` under a `Value` tag) or `ProjectV19` (the key's value).
+    fn kit_param(kit: u32, node: u32, param: u32, value: f32, packed: bool) -> (String, Option<Vec<u8>>, u64) {
+        let key = format!("/project/data/kits/{kit:05}/data/presets/{node:05}/data/parameters/{param:05}");
+        let key = if packed { key } else { format!("{key}/data/data") };
+        (key, Some(value.to_le_bytes().to_vec()), 1)
     }
 
     /// A firmware 1.5.0 project (`ProjectV19`) on the synthetic card, in place of DEMO's database.
@@ -826,10 +1173,11 @@ pub mod tests {
             ("/project/data/sample_mappings".into(), Some(vec![]), 1),
             (
                 "/project/data/sample_mappings/0000000000".into(),
-                Some(packed_mapping(Some("/mnt/sdcard/User/Multi-sampled Instruments/Demo/Demo.elmulti"), "Demo")),
+                Some(encode_mapping(&[(60, 1), (62, 1)], Some("/mnt/sdcard/User/Multi-sampled Instruments/Demo/Demo.elmulti"), "Demo")),
                 1,
             ),
-            ("/project/data/sample_mappings/0000000001".into(), Some(packed_mapping(None, "New")), 1),
+            // A drum set with an empty first pad (sample 0), the missing sample on pad 2.
+            ("/project/data/sample_mappings/0000000001".into(), Some(encode_mapping(&[(60, 0), (62, 2), (64, 3)], None, "New")), 1),
             ("/project/data/samples".into(), Some(vec![]), 1),
             ("/project/data/samples/0000000001".into(), Some(packed("User/Multi-sampled Instruments/Demo/Demo_C4_v127.wav")), 1),
             ("/project/data/samples/0000000002".into(), Some(packed("User/Single Samples/gone.wav")), 1),
@@ -837,6 +1185,14 @@ pub mod tests {
             ("/project/data/wavetables".into(), Some(vec![]), 1),
             ("/project/data/wavetables/0000000001".into(), Some(b"User/Wavetables/Set/born.wav".to_vec()), 1),
             ("/project/data/wavetables/0000000002".into(), Some(b"User/Wavetables/Set/gone.wav".to_vec()), 1),
+            // A01: track 1 Multi Demo, track 2 Drum New. A03 track 6: Wavetable, both oscillators.
+            kit_param(0, 104, 0, 1.0, true),
+            kit_param(0, 104, 86, 0.0, true),
+            kit_param(0, 204, 0, 2.0, true),
+            kit_param(0, 204, 168, 1.0, true),
+            kit_param(2, 604, 0, 5.0, true),
+            kit_param(2, 604, 940, 2.0, true),
+            kit_param(2, 604, 941, 1.0, true),
         ];
         let refs: Vec<(&str, Option<&[u8]>, u64)> = entries.iter().map(|(k, v, s)| (k.as_str(), v.as_deref(), *s)).collect();
         write_sst(&proj.join("000020.sst"), &refs, 4);
@@ -848,7 +1204,7 @@ pub mod tests {
         let root = firmware_1_5_card("v19", "ProjectV19");
         let info = inspect(&root.join("User/Projects/DEMO")).unwrap();
         assert!(info.format_supported);
-        assert!(!info.mappings_decoded);
+        assert!(info.mappings_decoded);
         assert_eq!(info.firmware.as_deref(), Some("1.5.0 or later"));
         let paths: Vec<(&str, Option<bool>)> = info.samples.iter().map(|s| (s.path.as_str(), s.exists)).collect();
         assert_eq!(
@@ -871,8 +1227,54 @@ pub mod tests {
                 ("New", None, None),
             ]
         );
-        assert!(info.mappings.iter().all(|m| m.key_zones.is_empty()));
-        assert_eq!(info.warnings.len(), 1, "multi-sample details not read");
+        assert!(info.warnings.is_empty(), "{:?}", info.warnings);
+
+        let demo = &info.mappings[0];
+        assert_eq!((demo.key_zones.len(), demo.slot_count, demo.sample_ids.as_slice()), (2, 2, [1].as_slice()));
+        assert_eq!((demo.key_zones[1].pitch, demo.key_zones[1].key_center), (62, 62.0));
+        let layer = &demo.key_zones[0].velocity_layers[0];
+        assert_eq!((layer.nominal_velocity, layer.strategy.as_deref()), (126, Some("Forward")));
+        let slot = &layer.sample_slots[0];
+        assert_eq!((slot.loop_mode.as_deref(), slot.loop_start, slot.loop_crossfade, slot.loop_end), (Some("Forward"), Some(238942), Some(2150), None));
+        assert_eq!(demo.key_zones[1].velocity_layers[0].sample_slots[0].loop_mode, None);
+        assert_eq!(info.mappings[1].sample_ids, [2, 3], "the empty pad holds no sample");
+        assert_eq!(info.samples.iter().map(|s| s.slot_uses).collect::<Vec<_>>(), [2, 1, 1]);
+
+        let labels = |s: &ProjectSample| s.uses.iter().map(SoundUse::label).collect::<Vec<_>>();
+        assert_eq!(labels(&info.samples[0]), ["A01 track 1 (Multi)"], "two zones of the same track, listed once");
+        assert_eq!(labels(&info.samples[1]), ["A01 track 2 subtrack 2 (Drum)"]);
+        assert_eq!(labels(&info.wavetables[1]), ["A03 track 6 oscillator 1 (Wavetable)"]);
+        assert_eq!(labels(&info.wavetables[0]), ["A03 track 6 oscillator 2 (Wavetable)"]);
+        assert_eq!(info.mappings[1].uses.iter().map(SoundUse::label).collect::<Vec<_>>(), ["A01 track 2 (Drum)"]);
+    }
+
+    #[test]
+    fn decodes_a_real_packed_multi_sample_and_falls_back_on_a_broken_one() {
+        // First zone of "Robochoir" as firmware 1.5.0 wrote it, with its tail.
+        let mut v = vec![
+            0x02, 0x01, 0x18, 0x00, 0x00, 0xc0, 0x41, 0x01, 0x7e, 0x01, 0x00, 0x01, 0xe6, 0x10, 0x01, 0x9e, 0x90, 0x21, 0x01,
+            0x00, 0x01, 0xde, 0xca, 0x0e, 0xd4, 0x3f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x09,
+        ];
+        v.extend_from_slice(b"Robochoir");
+        let (zones, source, name) = packed_mapping(&v).unwrap();
+        assert_eq!((name.as_str(), source), ("Robochoir", None));
+        assert_eq!((zones[0].pitch, zones[0].key_center), (24, 24.0));
+        let slot = &zones[0].velocity_layers[0].sample_slots[0];
+        assert_eq!(slot.sample_id, Some(8148));
+        assert_eq!((slot.loop_start, slot.loop_end, slot.loop_crossfade), (Some(238942), Some(542750), Some(2150)));
+
+        let mut broken = v.clone();
+        broken.insert(30, 0x00);
+        assert!(packed_mapping(&broken).is_none(), "a byte over");
+        assert_eq!(packed_mapping_tail(&broken).0.as_deref(), Some("Robochoir"), "the name is still read from the tail");
+    }
+
+    #[test]
+    fn names_patterns_like_the_device() {
+        assert_eq!(pattern_name(0), "A01");
+        assert_eq!(pattern_name(15), "A16");
+        assert_eq!(pattern_name(16), "B01");
+        assert_eq!(pattern_name(127), "H16");
     }
 
     #[test]
@@ -946,4 +1348,5 @@ pub mod tests {
         assert!(inspect(&d).is_err(), "RocksDB folder without /project/tag");
     }
 }
+
 

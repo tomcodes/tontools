@@ -5,7 +5,7 @@ import { open as pickDir } from "@tauri-apps/plugin-dialog";
 import { useProjectStore } from "../stores/project";
 import NoCard from "../components/NoCard.vue";
 import { formatBytes, noteName } from "../format";
-import type { ProjectMapping } from "../types";
+import type { ProjectMapping, SoundUse } from "../types";
 
 const store = useProjectStore();
 onMounted(store.detect);
@@ -32,6 +32,16 @@ function samplePath(id: number | null): string {
   if (id === null) return "";
   return store.info?.samples.find((s) => s.id === id)?.path ?? `#${id}`;
 }
+
+/** "A01 track 3", "A05 track 5 subtrack 2": where a sound plays, for a table cell. */
+function place(u: SoundUse): string {
+  let s = `${u.pattern} track ${u.track}`;
+  if (u.subtrack !== null) s += ` subtrack ${u.subtrack}`;
+  if (u.oscillator !== null) s += ` oscillator ${u.oscillator}`;
+  return s;
+}
+const places = (uses: SoundUse[]) => uses.map(place).join(", ");
+const placesTitle = (uses: SoundUse[]) => uses.map((u) => `${place(u)} (${u.machine})`).join("\n");
 
 const formatDate = (secs: number | null) =>
   secs === null ? "unknown" : new Date(secs * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -206,6 +216,7 @@ function toggle(id: number) {
               <thead>
                 <tr>
                   <th>Name</th>
+                  <th>Played on</th>
                   <th>Loaded from</th>
                   <template v-if="store.info.mappings_decoded">
                     <th>Key range</th>
@@ -220,6 +231,10 @@ function toggle(id: number) {
                 <template v-for="m in store.info.mappings" :key="m.id">
                   <tr :class="{ 'cursor-pointer hover:[&>td]:bg-bg-3': store.info.mappings_decoded }" @click="store.info.mappings_decoded && toggle(m.id)">
                     <td>{{ m.name || "(unnamed)" }} <span class="text-fg-dim" v-if="instances(m) > 1" title="Loaded on several tracks, each with its own copy">×{{ instances(m) }}</span></td>
+                    <td class="tabular-nums truncate" :title="placesTitle(m.uses)">
+                      <template v-if="m.uses.length">{{ places(m.uses) }}</template>
+                      <span class="text-fg-dim" v-else>—</span>
+                    </td>
                     <td class="tabular-nums truncate" :class="{ 'text-bad': m.source_exists === false }" :title="m.loaded_from ?? ''">
                       <template v-if="m.loaded_from">{{ m.loaded_from }}<template v-if="m.source_exists === false"> (missing)</template></template>
                       <span class="text-fg-dim" v-else>—</span>
@@ -233,7 +248,7 @@ function toggle(id: number) {
                     </template>
                   </tr>
                   <tr v-if="store.openMapping === m.id">
-                    <td colspan="7">
+                    <td colspan="8">
                       <div class="flex flex-col gap-1.5 max-h-90 overflow-auto text-[11px] tabular-nums">
                         <div v-for="(z, zi) in m.key_zones" :key="zi">
                           <div class="font-semibold mb-0.5">
@@ -261,14 +276,19 @@ function toggle(id: number) {
           <div class="panel flex flex-col gap-2.5">
             <h3>Samples</h3>
             <div class="text-fg-dim" v-if="store.info.mappings_decoded">
-              Every sample the project knows about, with the number of multi-sample slots pointing at it. A count of 0
-              means the sample is used elsewhere in the project, such as a drum set or a preset.
+              Every sample the project knows about, the patterns and tracks that play it, and the number of multi-sample
+              slots pointing at it.
             </div>
-            <div class="text-fg-dim" v-else>Every sample the project knows about.</div>
+            <div class="text-fg-dim" v-else>Every sample the project knows about, and the patterns and tracks that play it.</div>
+            <div class="text-fg-dim">
+              Patterns and tracks are read from each pattern's sound settings, the way Tontools understands them: Elektron does not
+              document this. A sample with none may still be kept by the project, for example after its track changed sound.
+            </div>
             <table class="table">
               <thead>
                 <tr>
                   <th>Path on the card</th>
+                  <th>Played on</th>
                   <th class="num" v-if="store.info.mappings_decoded">Slots</th>
                   <th class="w-[72px]">On card</th>
                 </tr>
@@ -276,6 +296,10 @@ function toggle(id: number) {
               <tbody>
                 <tr v-for="s in store.info.samples" :key="s.id" :class="{ 'text-bad': s.exists === false }">
                   <td class="tabular-nums truncate" :title="s.path">{{ s.path }}</td>
+                  <td class="tabular-nums truncate" :title="placesTitle(s.uses)">
+                    <template v-if="s.uses.length">{{ places(s.uses) }}</template>
+                    <span class="text-fg-dim" v-else>—</span>
+                  </td>
                   <td class="num tabular-nums" v-if="store.info.mappings_decoded">{{ s.slot_uses }}</td>
                   <td>{{ s.exists === null ? "?" : s.exists ? "yes" : "missing" }}</td>
                 </tr>
@@ -290,12 +314,17 @@ function toggle(id: number) {
               <thead>
                 <tr>
                   <th>Path on the card</th>
+                  <th>Played on</th>
                   <th class="w-[72px]">On card</th>
                 </tr>
               </thead>
               <tbody>
                 <tr v-for="w in store.info.wavetables" :key="w.id" :class="{ 'text-bad': w.exists === false }">
                   <td class="tabular-nums truncate" :title="w.path">{{ w.path }}</td>
+                  <td class="tabular-nums truncate" :title="placesTitle(w.uses)">
+                    <template v-if="w.uses.length">{{ places(w.uses) }}</template>
+                    <span class="text-fg-dim" v-else>—</span>
+                  </td>
                   <td>{{ w.exists === null ? "?" : w.exists ? "yes" : "missing" }}</td>
                 </tr>
               </tbody>

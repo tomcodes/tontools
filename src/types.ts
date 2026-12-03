@@ -241,6 +241,21 @@ export interface ProjectSample {
   /** null when the project is not on a card layout. */
   exists: boolean | null;
   slot_uses: number;
+  /** The patterns and tracks that play it, directly or through a multi-sample or drum set. */
+  uses: SoundUse[];
+}
+
+/** One track of one pattern that plays a sound, read from the pattern's kit. */
+export interface SoundUse {
+  /** "A01" … "H16". */
+  pattern: string;
+  /** Audio track, 1-8. */
+  track: number;
+  machine: "One-Shot" | "Multi" | "Drum" | "Wavetable";
+  /** Drum subtrack holding the sample (1-8). */
+  subtrack: number | null;
+  /** Wavetable oscillator, 1 or 2. */
+  oscillator: number | null;
 }
 
 export interface ProjectSampleSlot {
@@ -275,6 +290,8 @@ export interface ProjectMapping {
   key_zones: ProjectKeyZone[];
   slot_count: number;
   sample_ids: number[];
+  /** The patterns and tracks that play it. */
+  uses: SoundUse[];
 }
 
 export interface ProjectInfo {
@@ -292,7 +309,7 @@ export interface ProjectInfo {
   format_supported: boolean;
   /** Firmware that saved it, from the format tag: "before 1.5.0", "1.5.0 or later"; null if unknown. */
   firmware: string | null;
-  /** Key zones, layers and slots of the multi-samples were read (false for firmware 1.5.0 projects). */
+  /** Key zones, layers and slots of the multi-samples were read (false when one could not be decoded). */
   mappings_decoded: boolean;
   warnings: string[];
   /** Unix seconds, from the project folder's files. */
@@ -341,6 +358,8 @@ export interface Issue {
   path: string;
   detail: string;
   size: number;
+  /** Where a project plays the file: "A02 track 5 (One-Shot)"… */
+  places: string[];
 }
 
 export interface UnusedFile {

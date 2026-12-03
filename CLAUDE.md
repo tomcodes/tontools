@@ -160,7 +160,16 @@ none), drawn in the Lucide style.
    layers, sample slots, loop and trim fields, and `loaded_from` = source `.elmulti`/`.eldrum` as a device path
    `/mnt/sdcard/…`, exposed relative to the card root and checked for existence; the layout is documented at the top of the file) into
    `ProjectInfo { dir, name, version_tag, firmware, format_supported, mappings_decoded, card_root, samples[], wavetables[], mappings[], missing_samples, warnings, created,
-   last_saved, project_bytes, user/factory_sample_bytes/count, patterns, sequences, songs }`. When the project
+   last_saved, project_bytes, user/factory_sample_bytes/count, patterns, sequences, songs }`.
+   **Where a sound plays** (`SoundUse { pattern, track, machine, subtrack, oscillator }`, on every sample, wavetable and
+   multi-sample as `uses`, shown as "Played on" and in the Health Check): read from the kits, one per pattern (kit n =
+   pattern n, `A01` = 0 … `H16` = 127), `/project/data/kits/<k>/data/presets/<TTNN>/data/parameters/<p>` = an `f32`
+   (`/data/data` under it in `ProjectV15`); node `TT04` = the machine of track TT, audio tracks 1-8 only. Parameter 0 =
+   machine (absent = 0 One-Shot, 1 Multi, 2 Drum, 5 Wavetable), then One-Shot 7 → `samples`, Multi 86 / Drum 168 →
+   `sample_mappings`, Wavetable 940 / 941 → `wavetables` (oscillators 1 / 2). Only the current machine's parameter is
+   read (a kit keeps the others), a number naming no table entry is ignored, a drum subtrack = the key zone holding the
+   sample (checked on real drum sets: `8_Clave…` on subtrack 8). Undocumented by Elektron, deduced from real projects
+   and stated in the UI. Not read: the Grainer's sample parameter, sample locks on sequencer steps. When the project
    sits in `<card>/User/Projects/`, each sample is checked for existence on the card and weighed. Dates come from
    the folder, not the database: `IDENTITY` mtime = creation (written once), newest of `CURRENT` and `*.sst` =
    last save. A multi-sample loaded on several tracks is stored once per track; the view marks repeated names `×n`. Kits, presets and
@@ -172,9 +181,11 @@ none), drawn in the Lucide style.
    `/project/data/info/data/saved_project_name/some` is the project loaded on the device, which remembers it by
    name, so **renaming the active project is refused**; duplicating it is fine. Formats: `ProjectV15`
    (firmware before 1.5.0, a key tree) and `ProjectV19` (1.5.0, `project::SUPPORTED_FORMATS`), where objects are packed into one
-   value per key: `samples/<id>` = 0x02 + varint length + path, a new `wavetables/<id>` table = the path as is, and each
-   `sample_mappings/<m>` a blob of which only the tail is read (`loaded_from` then the name, each a length byte + text), so
-   its key zones are not decoded (`mappings_decoded` false, `slot_uses` 0, the view hides those columns). The database
+   value per key in the `postcard` encoding (serde; layout at the top of `project.rs`): `samples/<id>` = 0x02 + varint
+   length + path, a new `wavetables/<id>` table = the path as is, and each `sample_mappings/<m>` decoded whole
+   (`packed_mapping`: zones, layers, slots with loops and trims, sample 0 = empty pad, then `loaded_from` and the name).
+   A blob that does not parse falls back to reading its tail (name and source only): `mappings_decoded` false,
+   `slot_uses` 0, a warning, and the view hides those columns. The database
    holds no firmware version: `firmware` ("before 1.5.0", "1.5.0 or later") is derived from the tag, shown in the
    Inspector and in the Health Check's details ("project X (firmware 1.5.0 or later)"). Any other tag sets
    `format_supported` false.
@@ -188,7 +199,8 @@ none), drawn in the Lucide style.
    size }` grouped in `by_kind`. Kinds: `missing_project_sample`, `missing_mapping_source`, `missing_elmulti_sample`,
    `unreadable_elmulti`, `missing_preset_sample`, `unreadable_preset`, `unreadable_project`, `unsupported_project` (a
    format Tontools does not know: nothing it uses could be listed), `unflushed_project_log`, `unreadable_wav` (errors / warnings), `not48k`,
-   `junk_file`, `asd_file` (info). `missing_project_sample` covers project wavetables too.
+   `junk_file`, `asd_file` (info). `missing_project_sample` covers project wavetables too. `Issue.places` lists where a project plays a missing
+   sample or a multi-sample whose source is missing ("A02 track 5 (One-Shot)", `SoundUse::label`), shown under the row.
    `unused` = audio files under `User/` referenced by no project sample or wavetable table, no
    `.elmulti` slot and no preset (paths compared case-insensitively, exFAT), largest first; the UI stresses that "unused" means
    "never loaded", not "junk". It writes nothing.
@@ -445,7 +457,7 @@ src/
 - backup: card saved in `card.json`, taken from an older `backup.json` source, dropped when gone; mirror then skip unchanged, scan progress phases, extras kept unless `delete_extras`, cancel between files, refuse nested folders, only a card (root or its `User` folder) as source, whole card mirrored (`User/`, `Elektron/`, `.system/`, OS root folders skipped)
 - storage: categories by extension / `Projects/`, size tree with descending children, totals and largest files, junk skipped,
   progress reported in two phases
-- project: synthetic SST written by the test helper `project::tests::write_sst`; samples and mappings decoded, deleted key dropped, missing file flagged, warning on unflushed log, refusal of non-project folders, duplicate next to the original, rename refused for the active project read from a synthetic `.system/active_project`, a `ProjectV19` project (packed samples, wavetables, multi-sample name and source, firmware from the tag), unknown format reported
+- project: synthetic SST written by the test helper `project::tests::write_sst`; samples and mappings decoded, deleted key dropped, missing file flagged, warning on unflushed log, refusal of non-project folders, duplicate next to the original, rename refused for the active project read from a synthetic `.system/active_project`, a `ProjectV19` project (packed samples, wavetables, multi-samples decoded whole with an empty drum pad, firmware from the tag), a real packed multi-sample decoded and a broken one falling back to its tail, unknown format reported; tracks that play each sound (Multi, Drum subtracks, One-Shot with no machine set, Wavetable oscillators; stale parameter of another machine, track 9, non-machine node and unknown number ignored), pattern names A01…H16
 - preview: templates stay inside the range and sorted, zone/layer selection, transposition measured on a sine, missing slot file reported, slot with a stray data byte loaded, loop sustains past the sample end, limiter
 - thin: levels follow the built-in ladder, nearest-zone picking (step 12 and 3 on a step-2 source), layer grouping
   (20→4 = thresholds 0/5/10/15, samples 2/7/12/17), end-to-end on a synthetic folder (only kept samples copied and
@@ -466,7 +478,7 @@ src/
   files planned (used and wavetable skipped), in place through the work folder, cancel leaves the card untouched,
   unreadable reference blocks the run, interrupted work folder refused, metadata chunks carried over in order with
   smpl / cue / ltxt positions rescaled and acid / INFO copied as is
-- health: synthetic card with every issue kind (presets included), a `ProjectV19` project's missing wavetable and used files, an unknown project format reported and blocking Convert to 48 kHz, Clean Up finds the same junk as the check, unused list order, junk deletion limited to junk under `User/`, odd-chunk WAV header
+- health: synthetic card with every issue kind (presets included), a `ProjectV19` project's missing wavetable (with the track playing it) and used files, an unknown project format reported and blocking Convert to 48 kHz, Clean Up finds the same junk as the check, unused list order, junk deletion limited to junk under `User/`, odd-chunk WAV header
 
 ## Windows and macOS builds
 
