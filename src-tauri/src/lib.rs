@@ -18,6 +18,7 @@ pub mod notes;
 pub mod plan;
 pub mod preset_setup;
 pub mod presets;
+pub mod relink;
 pub mod project;
 pub mod sampler;
 pub mod slice;
@@ -99,6 +100,8 @@ pub fn run() {
             commands::current_midi_input,
             commands::set_audition_loop,
             commands::scan_junk,
+            commands::relink_plan,
+            commands::relink_project,
             commands::delete_junk,
             commands::plan_convert_48k,
             commands::start_convert_48k,

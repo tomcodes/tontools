@@ -741,3 +741,37 @@ export interface SavedKit {
   rel: string;
   samples: number;
 }
+
+/** Relink Missing Files (`relink.rs`). */
+export interface MissingFile {
+  wavetable: boolean;
+  id: number;
+  pool_slot: string | null;
+  /** Card-relative path the project holds. */
+  path: string;
+  /** Where it plays; empty when no track plays it. */
+  played_on: string[];
+  /** Files of the same name on the card, likeliest first. */
+  candidates: string[];
+}
+
+export interface ProjectRepair {
+  dir: string;
+  name: string;
+  firmware: string | null;
+  /** Why it cannot be repaired; null when it can. */
+  blocked: string | null;
+  missing: MissingFile[];
+}
+
+export interface RelinkPlan {
+  projects: ProjectRepair[];
+  active: string | null;
+  read_only: boolean;
+}
+
+export interface Relink {
+  wavetable: boolean;
+  id: number;
+  path: string;
+}

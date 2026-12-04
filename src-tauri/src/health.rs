@@ -121,7 +121,7 @@ pub const MAX_FOUND_AT: usize = 5;
 /// Files named like the missing `rel` (case-insensitive, exFAT) among `index` (lower-case file name
 /// → card-relative paths), likeliest first: same parent folder name, then the most leading folders
 /// in common, then path order. At most [`MAX_FOUND_AT`].
-fn same_name_candidates(rel: &str, index: &HashMap<String, Vec<String>>) -> Vec<String> {
+pub(crate) fn same_name_candidates(rel: &str, index: &HashMap<String, Vec<String>>) -> Vec<String> {
     let parts: Vec<String> = rel.to_lowercase().split('/').map(str::to_owned).collect();
     let Some(name) = parts.last() else { return Vec::new() };
     let Some(found) = index.get(name) else { return Vec::new() };
@@ -168,7 +168,7 @@ pub struct HealthReport {
     pub warnings: u32,
 }
 
-const AUDIO_EXT: &[&str] = &["wav", "aif", "aiff", "flac"];
+pub(crate) const AUDIO_EXT: &[&str] = &["wav", "aif", "aiff", "flac"];
 
 /// Progress of a running check: which phase, and how far into it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

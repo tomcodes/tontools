@@ -22,7 +22,9 @@ pnpm tauri build    # native binary + packages in src-tauri/target/release/bundl
 
 The app opens on a **Home** screen listing the available tools as cards, grouped. `planned` entries are the
 roadmap: kept in the registry but hidden from Home (`SHOW_PLANNED = false` in `HomeView.vue` shows them greyed
-out as "Coming soon"). Home is built from `src/tools.ts` (`TOOLS`): to add a feature, add an entry there and a view branch in
+out as "Coming soon"). `experimental` entries are built but not yet checked on the device: Home shows them (badge
+"Experimental") only in a development build (`import.meta.env.DEV`) or once unlocked by Alt + click on the version
+number in About (again to hide; `src/experimental.ts`, kept in localStorage, About then says so). Home is built from `src/tools.ts` (`TOOLS`): to add a feature, add an entry there and a view branch in
 `App.vue`. There are no tool tabs: the top bar shows "Tontools / <group> / <tool>" and the brand goes back to Home.
 Groups (`TOOL_GROUPS`, each with a one-line `hint` under its title): **Multi-samples** (Generate → Slice → Edit /
 Preview → Thin Out, `step` shown as "Step n"), **Drum kits** (Kit Generator), **SD Card · Inspect** (read only: Health Check, Samples, Storage Report, Projects),
@@ -166,7 +168,17 @@ none), drawn in the Lucide style.
    tells a database that lost files ("MANIFEST-000058 is missing", or a live SST gone): the device deletes the old files
    when it saves, and switched off too soon the new ones never reach the card. `project::inspect` then fails with
    `INCOMPLETE_PREFIX`. `Database` also keeps the
-   `manifest` and `last_sequence`, for a future writer. `project.rs` decodes the key tree (paths such as
+   `manifest` and `last_sequence`. **Writing** (`wal::append(dir, ops)`): one write batch in a new write-ahead log,
+   as RocksDB would have written it (file number after every file of the folder and the `MANIFEST`'s next file number,
+   sequence = last sequence + 1, `.tontools-part` then fsync and rename), so the device replays it the next time it opens
+   the database and writes it into its tables; nothing else in the folder changes. Refused when the folder is
+   incomplete, the `MANIFEST` or a log cannot be read; the database is read back and must hold exactly the old entries
+   plus the batch, else the log is removed. `project::relink(dir, [Relink { wavetable, id, path }])` uses it to point
+   samples / wavetables at other files of the card (`ProjectV15`: `samples/<id>/data/data` = the path; `ProjectV19`:
+   `samples/<id>` = 0x02 + varint length + path, `wavetables/<id>` = the path, the current value checked to have that
+   layout first); refused for the active project (its working copy would overwrite the change), a read-only card, a
+   path that is not a file under `User/` or `Elektron/`, an unknown entry or format. Checked on copies of real 1.4 / 1.5
+   projects (one key changed); not yet on the device. `project.rs` decodes the key tree (paths such as
    `/project/data/samples/<id>/data/data` = sample path relative to the card root, and
    `/project/data/sample_mappings/<m>/…` = the multi-samples embedded in the project with key zones, velocity
    layers, sample slots, loop and trim fields, and `loaded_from` = source `.elmulti`/`.eldrum` as a device path
@@ -351,6 +363,16 @@ none), drawn in the Lucide style.
    C4 D4 E4 F4 G4 A4 B4 C5 (`PAD_PITCHES`), one layer at velocity 0.0, one slot without loop mode, `sample = ''` for an
    empty pad (as the device writes it).
 
+7c. **Relink Missing Files** (`RelinkView`, `stores/relink.ts`, `relink.rs`; status `experimental` until checked on the
+   device) — `relink_plan(card)` lists every project with missing samples / wavetables (`MissingFile
+   { wavetable, id, pool_slot, path, played_on, candidates }`, candidates = same-name audio files under `User/` and
+   `Elektron/`, `health::same_name_candidates`) or that cannot be read, with `blocked` set for the active project, an
+   unsupported format or an unreadable log. Each row starts on its likeliest candidate; "Leave it missing" or "Choose a
+   file on the card…" (must be under `User/` or `Elektron/`). The Relink button opens a warning modal (undocumented
+   format, back up first, card out of the Tonverk, open and save each project on the device after) whose checkbox
+   ("I have a backup… I take full responsibility") must be ticked; then `relink_project(dir, changes)` per project
+   (`project::relink`), results per project, plan reloaded, `health.markStale()`.
+
 7a. **Clean Up** (`CleanUpView`, `stores/cleanup.ts`) — `scan_junk(card)` (`health::find_junk`: a walk of `User/`
    only, the same junk / `.asd` files the check reports) lists them on opening; `delete_junk(card, paths)` removes
    only files that still qualify as junk / `.asd` and sit under `User/`, after a native confirmation.
@@ -468,10 +490,11 @@ src-tauri/src/
   backup.rs      SD card detection + mirror backup
   storage.rs     storage report (size tree, categories, largest files)
   sst.rs         read-only RocksDB SST reader (snap)
-  wal.rs         RocksDB log format: MANIFEST and write-ahead log (read), CRC32C
+  wal.rs         RocksDB log format: MANIFEST and write-ahead log (read, append a batch), CRC32C
   project.rs     Tonverk project decoding (samples, multi-samples)
   health.rs      card health check + unused audio + junk deletion
   convert.rs     48 kHz conversion of unused WAV files (rubato)
+  relink.rs      Relink Missing Files: missing samples of every project with same-name files
   library.rs     Samples: every audio file of the card, headers, used flags, audition
   decode.rs      WAV / AIFF / FLAC decoding for auditioning (symphonia)
   loop_hint.rs   loop or one-shot: acid / smpl / INST chunks, then the name
@@ -486,9 +509,9 @@ src/
   api.ts         invoke/listen wrappers
   types.ts       TS mirrors
   nav.ts         current screen (Home or a tool), openTool / goHome
-  stores/        card.ts (the app's SD card), midi.ts (MIDI input), cleanup.ts, convert.ts, samples.ts, kits.ts, generate.ts, slice.ts, edit.ts, backup.ts, storage.ts, project.ts, health.ts, preview.ts, thin.ts (Pinia)
+  stores/        card.ts (the app's SD card), midi.ts (MIDI input), cleanup.ts, convert.ts, relink.ts, samples.ts, kits.ts, generate.ts, slice.ts, edit.ts, backup.ts, storage.ts, project.ts, health.ts, preview.ts, thin.ts (Pinia)
   tools.ts       tool registry (Home cards + tabs)
-  views/         HomeView, GenerateView, SliceView, EditView, BackupView, StorageView, ProjectView, HealthView, SamplesView, KitView, CleanUpView, ConvertView, PreviewView, ThinView
+  views/         HomeView, GenerateView, SliceView, EditView, BackupView, StorageView, ProjectView, HealthView, SamplesView, KitView, CleanUpView, ConvertView, RelinkView, PreviewView, ThinView
   components/    MidiPicker, DropZone, SlotGrid, VelocityBar, SampleEditor, AboutDialog, Treemap, StorageTree, CardPicker, NoCard, SdCardIcon, SearchField (magnifier + clear button, Esc clears with `clear-on-esc`), InfoHint (ⓘ with a hover bubble: the webview does not reliably show native `title` tooltips)
 ```
 
@@ -501,7 +524,9 @@ src/
 - backup: card saved in `card.json`, taken from an older `backup.json` source, dropped when gone; mirror then skip unchanged, scan progress phases, extras kept unless `delete_extras`, cancel between files, refuse nested folders, only a card (root or its `User` folder) as source, a whole backup of a project that lost files on the card left untouched, whole card mirrored (`User/`, `Elektron/`, `.system/`, OS root folders skipped)
 - storage: categories by extension / `Projects/`, size tree with descending children, totals and largest files, junk skipped,
   progress reported in two phases
-- project: synthetic SST written by the test helper `project::tests::write_sst`; samples and mappings decoded, deleted key dropped, missing file flagged, warning on an unreadable log, last changes read from the log and only the live tables read (obsolete SST ignored, MANIFEST naming a missing file not trusted, incomplete database reported), refusal of non-project folders, duplicate next to the original (work folder outside `Projects/`, old `.tontools-part` leftovers removed), pool slots, rename refused for the active project read from a synthetic `.system/active_project`, a `ProjectV19` project (packed samples, wavetables, multi-samples decoded whole with an empty drum pad, firmware from the tag), a real packed multi-sample decoded and a broken one falling back to its tail, unknown format reported; tracks that play each sound (Multi Player, Subtracks, Single Player with no machine set, Wavefinder oscillators, Grainer,
+- project: synthetic SST written by the test helper `project::tests::write_sst`; samples and mappings decoded, deleted key dropped, missing file flagged, warning on an unreadable log, last changes read from the log and only the live tables read (obsolete SST ignored, MANIFEST naming a missing file not trusted, incomplete database reported), relink through a write-ahead log (`ProjectV15` sample, `ProjectV19` sample and
+  wavetable; next file and sequence numbers, two repairs in a row, tables untouched; refused for a missing file, a path
+  off the card, an unknown id, a `ProjectV15` wavetable, the active project, an incomplete database, nothing written), refusal of non-project folders, duplicate next to the original (work folder outside `Projects/`, old `.tontools-part` leftovers removed), pool slots, rename refused for the active project read from a synthetic `.system/active_project`, a `ProjectV19` project (packed samples, wavetables, multi-samples decoded whole with an empty drum pad, firmware from the tag), a real packed multi-sample decoded and a broken one falling back to its tail, unknown format reported; tracks that play each sound (Multi Player, Subtracks, Single Player with no machine set, Wavefinder oscillators, Grainer,
   Stretcher, Waveswarmer, MIDI playing nothing; stale parameter of another machine, track 9, non-machine node and unknown number ignored), sounds a `ProjectV19` project no longer holds (grouped, 0 and other machines left out, none for `ProjectV15`), pattern names A01…H16
 - preview: templates stay inside the range and sorted, zone/layer selection, transposition measured on a sine, missing slot file reported, slot with a stray data byte loaded, loop sustains past the sample end, limiter
 - thin: levels follow the built-in ladder, nearest-zone picking (step 12 and 3 on a step-2 source), layer grouping

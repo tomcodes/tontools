@@ -298,83 +298,174 @@ pub fn file_number(path: &Path) -> Option<u64> {
     path.file_stem()?.to_str()?.parse().ok()
 }
 
+/// Encodes `recs` in the log format, fragmented across 32 KiB blocks as RocksDB writes them.
+pub fn encode_records(recs: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for rec in recs {
+        let mut rest: &[u8] = rec;
+        let mut first = true;
+        loop {
+            let left = BLOCK_SIZE - out.len() % BLOCK_SIZE;
+            if left < HEADER {
+                out.extend(std::iter::repeat_n(0, left));
+                continue;
+            }
+            let n = rest.len().min(left - HEADER);
+            let last = n == rest.len();
+            let kind: u8 = match (first, last) {
+                (true, true) => 1,
+                (true, false) => 2,
+                (false, false) => 3,
+                (false, true) => 4,
+            };
+            let mut body = vec![kind];
+            body.extend_from_slice(&rest[..n]);
+            out.extend_from_slice(&mask(crc32c(&body)).to_le_bytes());
+            out.extend_from_slice(&(n as u16).to_le_bytes());
+            out.extend_from_slice(&body);
+            rest = &rest[n..];
+            first = false;
+            if last {
+                break;
+            }
+        }
+    }
+    out
+}
+
+pub fn put_varint(out: &mut Vec<u8>, mut v: u64) {
+    while v >= 0x80 {
+        out.push((v & 0x7f) as u8 | 0x80);
+        v >>= 7;
+    }
+    out.push(v as u8);
+}
+
+pub fn put_slice(out: &mut Vec<u8>, s: &[u8]) {
+    put_varint(out, s.len() as u64);
+    out.extend_from_slice(s);
+}
+
+/// Encodes a write batch on the default column family, its operations numbered from `seq`.
+pub fn encode_batch(seq: u64, ops: &[Op]) -> Vec<u8> {
+    let mut out = seq.to_le_bytes().to_vec();
+    out.extend_from_slice(&(ops.len() as u32).to_le_bytes());
+    for op in ops {
+        match op {
+            Op::Put(k, v) => {
+                out.push(0x01);
+                put_slice(&mut out, k);
+                put_slice(&mut out, v);
+            }
+            Op::Delete(k) => {
+                out.push(0x00);
+                put_slice(&mut out, k);
+            }
+            Op::DeleteRange(a, b) => {
+                out.push(0x0f);
+                put_slice(&mut out, a);
+                put_slice(&mut out, b);
+            }
+        }
+    }
+    out
+}
+
+/// What [`append`] wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Appended {
+    pub log: std::path::PathBuf,
+    /// Sequence number of the first operation.
+    pub sequence: u64,
+}
+
+/// Writes `ops` into a RocksDB folder as one write batch in a new write-ahead log, the way the
+/// database would have written them had it been open: the log takes the next file number and the
+/// batch the next sequence number, so the next time the database opens (on the device) it replays
+/// the batch, then writes it into its tables. Nothing else in the folder is touched.
+///
+/// Refused when the folder is not whole ([`crate::sst::incomplete`]), its `MANIFEST` cannot be
+/// read, or a log cannot be read: the numbers to follow would be unknown. The log is written under
+/// a temporary name, flushed to the disk, then renamed. The database is then read again and must
+/// hold exactly what it held plus `ops`; otherwise the log is removed and the call fails.
+pub fn append(dir: &Path, ops: &[Op]) -> Result<Appended, String> {
+    use std::collections::BTreeMap;
+    use std::io::Write;
+    if ops.is_empty() {
+        return Err("nothing to write".into());
+    }
+    if let Some(reason) = crate::sst::incomplete(dir) {
+        return Err(format!("the database is incomplete: {reason}"));
+    }
+    let manifest = read_manifest(dir)?;
+    let before = crate::sst::open(dir)?;
+    if before.unreadable_log {
+        return Err("a write-ahead log of the database could not be read".into());
+    }
+    let mut number = manifest.next_file_number;
+    for entry in fs::read_dir(dir).map_err(|e| format!("cannot list {}: {e}", dir.display()))? {
+        let name = entry.map_err(|e| e.to_string())?.file_name();
+        let name = name.to_string_lossy();
+        // `000123.log`, `MANIFEST-000124`, `OPTIONS-000125`: every file number is taken.
+        let digits = name.rsplit(['-']).next().unwrap_or("").split('.').next().unwrap_or("");
+        if let Ok(n) = digits.parse::<u64>() {
+            number = number.max(n + 1);
+        }
+    }
+    let sequence = before.last_sequence.max(manifest.last_sequence) + 1;
+    let log = dir.join(format!("{number:06}.log"));
+    let tmp = dir.join(format!("{number:06}.log.tontools-part"));
+    let bytes = encode_records(&[encode_batch(sequence, ops)]);
+    let written = (|| -> std::io::Result<()> {
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(&bytes)?;
+        f.sync_all()?;
+        drop(f);
+        fs::rename(&tmp, &log)?;
+        if let Ok(d) = fs::File::open(dir) {
+            let _ = d.sync_all(); // the rename itself, where the platform allows it
+        }
+        Ok(())
+    })();
+    if let Err(e) = written {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("cannot write {}: {e}", log.display()));
+    }
+
+    let mut expected: BTreeMap<Vec<u8>, Vec<u8>> = before.entries;
+    for op in ops {
+        match op {
+            Op::Put(k, v) => {
+                expected.insert(k.clone(), v.clone());
+            }
+            Op::Delete(k) => {
+                expected.remove(k);
+            }
+            Op::DeleteRange(a, b) => expected.retain(|k, _| !(k >= a && k < b)),
+        }
+    }
+    let check = crate::sst::open(dir).and_then(|after| {
+        if after.unreadable_log || after.log_batches != before.log_batches + 1 {
+            Err("the new log was not read back".to_string())
+        } else if after.entries != expected {
+            Err("the database read back does not hold what was written".to_string())
+        } else {
+            Ok(())
+        }
+    });
+    if let Err(e) = check {
+        let _ = fs::remove_file(&log);
+        return Err(format!("{e}; nothing was changed"));
+    }
+    Ok(Appended { log, sequence })
+}
+
 /// Writers for tests: the same formats, to build synthetic databases.
 #[cfg(test)]
 pub mod tests_support {
     use super::*;
 
-    pub fn put_varint(out: &mut Vec<u8>, mut v: u64) {
-        while v >= 0x80 {
-            out.push((v & 0x7f) as u8 | 0x80);
-            v >>= 7;
-        }
-        out.push(v as u8);
-    }
-
-    pub fn put_slice(out: &mut Vec<u8>, s: &[u8]) {
-        put_varint(out, s.len() as u64);
-        out.extend_from_slice(s);
-    }
-
-    /// A log file holding `recs`, fragmented across 32 KiB blocks as RocksDB writes them.
-    pub fn encode_records(recs: &[Vec<u8>]) -> Vec<u8> {
-        let mut out = Vec::new();
-        for rec in recs {
-            let mut rest: &[u8] = rec;
-            let mut first = true;
-            loop {
-                let left = BLOCK_SIZE - out.len() % BLOCK_SIZE;
-                if left < HEADER {
-                    out.extend(std::iter::repeat_n(0, left));
-                    continue;
-                }
-                let n = rest.len().min(left - HEADER);
-                let last = n == rest.len();
-                let kind: u8 = match (first, last) {
-                    (true, true) => 1,
-                    (true, false) => 2,
-                    (false, false) => 3,
-                    (false, true) => 4,
-                };
-                let mut body = vec![kind];
-                body.extend_from_slice(&rest[..n]);
-                out.extend_from_slice(&mask(crc32c(&body)).to_le_bytes());
-                out.extend_from_slice(&(n as u16).to_le_bytes());
-                out.extend_from_slice(&body);
-                rest = &rest[n..];
-                first = false;
-                if last {
-                    break;
-                }
-            }
-        }
-        out
-    }
-
-    /// A write batch starting at sequence `seq`.
-    pub fn encode_batch(seq: u64, ops: &[Op]) -> Vec<u8> {
-        let mut out = seq.to_le_bytes().to_vec();
-        out.extend_from_slice(&(ops.len() as u32).to_le_bytes());
-        for op in ops {
-            match op {
-                Op::Put(k, v) => {
-                    out.push(0x01);
-                    put_slice(&mut out, k);
-                    put_slice(&mut out, v);
-                }
-                Op::Delete(k) => {
-                    out.push(0x00);
-                    put_slice(&mut out, k);
-                }
-                Op::DeleteRange(a, b) => {
-                    out.push(0x0f);
-                    put_slice(&mut out, a);
-                    put_slice(&mut out, b);
-                }
-            }
-        }
-        out
-    }
+    pub use super::{encode_batch, encode_records, put_slice, put_varint};
 
     /// A `MANIFEST` edit as RocksDB 10 writes it on open: comparator, a db id (safe to ignore),
     /// log, next file and last sequence numbers, then the new (`NewFile4`, with custom fields)
@@ -449,6 +540,31 @@ mod tests {
                 Err(e) => println!("{name}: {manifest}; OPEN FAILED: {e}"),
             }
         }
+    }
+
+    /// Relink on a real project: `TONTOOLS_RELINK=<card>/User/Projects/X TONTOOLS_RELINK_TO=User/…/a.wav
+    /// cargo test real_relink -- --ignored --nocapture`. Points the project's first sample at that
+    /// file of the card, then reads the project back. Only on a copy of a project.
+    #[test]
+    #[ignore]
+    fn real_relink() {
+        let dir = std::path::PathBuf::from(std::env::var("TONTOOLS_RELINK").expect("set TONTOOLS_RELINK to a copied project"));
+        let root = dir.parent().unwrap().parent().unwrap().parent().unwrap();
+        let to = std::env::var("TONTOOLS_RELINK_TO").unwrap_or_else(|_| {
+            fs::write(root.join("User/tontools-relink.wav"), "test").unwrap();
+            "User/tontools-relink.wav".into()
+        });
+        let before = crate::project::inspect(&dir).unwrap();
+        let first = &before.samples[0];
+        println!("{}: {} samples, sample {} = {}", before.version_tag, before.samples.len(), first.id, first.path);
+        let db = crate::sst::open(&dir).unwrap();
+        let log = crate::project::relink(&dir, &[crate::project::Relink { wavetable: false, id: first.id, path: to.clone() }]).unwrap();
+        let after = crate::project::inspect(&dir).unwrap();
+        let again = crate::sst::open(&dir).unwrap();
+        println!("wrote {} ({} bytes), sequence {} after {}", log.display(), fs::metadata(&log).unwrap().len(), again.last_sequence, db.last_sequence);
+        println!("sample {} = {}", first.id, after.samples.iter().find(|s| s.id == first.id).unwrap().path);
+        let changed: Vec<_> = again.entries.iter().filter(|(k, v)| db.entries.get(*k) != Some(*v)).map(|(k, _)| String::from_utf8_lossy(k).into_owned()).collect();
+        println!("keys changed: {changed:?}, keys before {} after {}", db.entries.len(), again.entries.len());
     }
 
     #[test]

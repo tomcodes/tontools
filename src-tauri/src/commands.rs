@@ -407,6 +407,18 @@ pub fn start_card_check(app: AppHandle, card: PathBuf) -> Result<(), String> {
         .map_err(|e| format!("cannot spawn health thread: {e}"))
 }
 
+/// The card's projects with their missing samples and wavetables, and same-name files (Relink Missing Files).
+#[tauri::command]
+pub async fn relink_plan(card: PathBuf) -> Result<crate::relink::RelinkPlan, String> {
+    blocking(move || crate::relink::plan(&card)).await?
+}
+
+/// Points samples / wavetables of one project at other files of the card. Returns the log written.
+#[tauri::command]
+pub async fn relink_project(dir: PathBuf, changes: Vec<crate::project::Relink>) -> Result<PathBuf, String> {
+    blocking(move || crate::project::relink(&dir, &changes)).await?
+}
+
 /// The junk and .asd files under the card's User folder, for Clean Up.
 #[tauri::command]
 pub async fn scan_junk(card: PathBuf) -> Result<Vec<health::JunkFile>, String> {

@@ -3,6 +3,7 @@ import { PencilLine } from "lucide-vue-next";
 import { TOOLS, TOOL_GROUPS, type Tool, type ToolId } from "../tools";
 import { useCardStore } from "../stores/card";
 import SdCardIcon from "../components/SdCardIcon.vue";
+import { showExperimental } from "../experimental";
 
 const emit = defineEmits<{ open: [id: ToolId] }>();
 const card = useCardStore();
@@ -11,15 +12,16 @@ const card = useCardStore();
 // Flip to true to show them again as greyed-out "Coming soon" cards.
 const SHOW_PLANNED = false;
 
-const byGroup = (group: string): Tool[] =>
-  TOOLS.filter((t) => t.group === group && (SHOW_PLANNED || t.status === "available"));
+// Experimental tools (built, not yet checked on the device) only show in a development build or once unlocked.
+const shown = (t: Tool) => t.status === "available" || (t.status === "experimental" && showExperimental()) || (t.status === "planned" && SHOW_PLANNED);
+const byGroup = (group: string): Tool[] => TOOLS.filter((t) => t.group === group && shown(t));
 const groups = TOOL_GROUPS.filter((g) => byGroup(g.name).length > 0);
 
 /** A tool that writes to the card, while the card is write-protected: still opens, dimmed with the reason. */
 const blocked = (tool: Tool) => !!tool.writes && card.readOnly;
 
 function open(tool: Tool) {
-  if (tool.status === "available") emit("open", tool.id);
+  if (tool.status !== "planned") emit("open", tool.id);
 }
 </script>
 
@@ -56,6 +58,7 @@ function open(tool: Tool) {
             <span class="font-semibold text-[15px] flex-1">{{ tool.title }}</span>
             <span v-if="tool.step" class="text-[11px] text-fg-dim border border-line rounded-full px-2 py-px tabular-nums">Step {{ tool.step }}</span>
             <span v-if="tool.status === 'planned'" class="text-[11px] text-warn border border-warn rounded-full px-2 py-px">Coming soon</span>
+            <span v-if="tool.status === 'experimental'" class="text-[11px] text-bad border border-bad rounded-full px-2 py-px">Experimental</span>
           </div>
           <div class="text-fg-dim text-[13px] leading-[1.4]">{{ tool.description }}</div>
           <div v-if="tool.writes" class="flex items-center gap-1.5 text-[12px]" :class="blocked(tool) ? 'text-warn' : 'text-fg-dim'">

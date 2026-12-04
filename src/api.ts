@@ -1,6 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
+  Relink,
+  RelinkPlan,
   BackupDone,
   BackupProgress,
   BackupScan,
@@ -146,6 +148,9 @@ export const api = {
     listen<AuditionWave>("audition-wave", (e) => cb(e.payload)),
   stopAudition: () => invoke<void>("stop_audition"),
   setAuditionLoop: (looped: boolean) => invoke<void>("set_audition_loop", { looped }),
+  relinkPlan: (card: string) => invoke<RelinkPlan>("relink_plan", { card }),
+  /** Returns the write-ahead log written into the project. */
+  relinkProject: (dir: string, changes: Relink[]) => invoke<string>("relink_project", { dir, changes }),
   scanJunk: (card: string) => invoke<JunkFile[]>("scan_junk", { card }),
   deleteJunk: (card: string, paths: string[]) => invoke<[number, string[]]>("delete_junk", { card, paths }),
 

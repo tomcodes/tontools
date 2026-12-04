@@ -51,12 +51,15 @@ export type ToolId =
   | "sd_report"
   | "project_inspector"
   | "rename_fix"
+  | "relink"
   | "card_health"
   | "samples"
   | "clean_up"
   | "convert_48k";
 
-export type ToolStatus = "available" | "planned";
+/** `experimental`: built, but not yet checked on the device; shown on Home only in a development build or
+ * once unlocked (see `experimental.ts`). */
+export type ToolStatus = "available" | "experimental" | "planned";
 
 export interface Tool {
   id: ToolId;
@@ -262,6 +265,15 @@ export const TOOLS: Tool[] = [
     group: "SD Card · Fix",
     status: "available",
     icon: AudioWaveform,
+    writes: true,
+  },
+  {
+    id: "relink",
+    title: "Relink Missing Files",
+    description: "Point projects at the samples and wavetables that were moved or renamed on the card.",
+    group: "SD Card · Fix",
+    status: "experimental",
+    icon: Link,
     writes: true,
   },
   {

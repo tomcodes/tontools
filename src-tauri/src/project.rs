@@ -368,6 +368,96 @@ pub fn rename(dir: &Path, new_name: &str) -> Result<PathBuf, String> {
     Ok(target)
 }
 
+/// One path to rewrite in a project's tables: which table, the entry's number (as in
+/// [`ProjectSample::id`]), and the new path relative to the card root.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Relink {
+    pub wavetable: bool,
+    pub id: u32,
+    pub path: String,
+}
+
+/// Points samples or wavetables of a project at other files of the card, by writing the new paths
+/// into the project's database as a write-ahead log ([`crate::wal::append`]): nothing else in the
+/// project changes, and the device writes the change into its tables the next time it opens it.
+/// Each path must be a file on the card (`User/…` or `Elektron/…`). Refused on a read-only card,
+/// for the project loaded on the device (its working copy would overwrite the change), and for a
+/// format or an entry whose layout is not the one Tontools knows. Returns the log written.
+pub fn relink(dir: &Path, changes: &[Relink]) -> Result<PathBuf, String> {
+    if changes.is_empty() {
+        return Err("nothing to relink".into());
+    }
+    let root = card_root_of(dir).ok_or("the project is not in User/Projects/ of a card")?;
+    crate::backup::require_writable(dir)?;
+    if is_active(dir) {
+        return Err("this project is currently loaded on the Tonverk; load another project on the device before repairing it".into());
+    }
+    let db = sst::open(dir)?;
+    let tree = Tree { entries: &db.entries };
+    let tag = tree.string("/project/tag").ok_or("not a Tonverk project (no /project/tag)")?;
+    let v19 = match tag.as_str() {
+        "ProjectV15" => false,
+        "ProjectV19" => true,
+        other => return Err(format!("project format {other} is not supported")),
+    };
+    let mut ops = Vec::new();
+    for c in changes {
+        let path = c.path.trim();
+        let parts: Vec<&str> = path.split('/').collect();
+        if !matches!(parts[0], "User" | "Elektron") || parts.iter().any(|p| p.is_empty() || *p == "." || *p == "..") || path.contains('\\') {
+            return Err(format!("{path}: not a path on the card"));
+        }
+        if !root.join(path).is_file() {
+            return Err(format!("{path}: no such file on the card"));
+        }
+        if c.wavetable && !v19 {
+            return Err(format!("a {tag} project has no wavetables"));
+        }
+        let table = if c.wavetable { "wavetables" } else { "samples" };
+        let what = if c.wavetable { "wavetable" } else { "sample" };
+        let name = tree
+            .children(&format!("/project/data/{table}"))
+            .into_iter()
+            .find(|(id, _)| *id == c.id)
+            .map(|(_, name)| name)
+            .ok_or(format!("the project holds no {what} {}", c.id))?;
+        let (key, value) = match (v19, c.wavetable) {
+            (false, false) => {
+                let key = format!("/project/data/samples/{name}/data/data");
+                if tree.string(&key).is_none() {
+                    return Err(format!("{what} {}: unknown layout", c.id));
+                }
+                (key, path.as_bytes().to_vec())
+            }
+            (true, false) => {
+                let key = format!("/project/data/samples/{name}");
+                // 0x02, varint length, path: checked on the current value before writing the same.
+                let old = tree.get(&key).ok_or(format!("{what} {}: unknown layout", c.id))?;
+                let mut pos = 1;
+                let len = sst::varint(old, &mut pos).ok();
+                if old.first() != Some(&0x02) || len.map(|l| pos + l as usize) != Some(old.len()) {
+                    return Err(format!("{what} {}: unknown layout", c.id));
+                }
+                let mut v = vec![0x02];
+                crate::wal::put_varint(&mut v, path.len() as u64);
+                v.extend_from_slice(path.as_bytes());
+                (key, v)
+            }
+            (true, true) => {
+                let key = format!("/project/data/wavetables/{name}");
+                let old = tree.get(&key).ok_or(format!("{what} {}: unknown layout", c.id))?;
+                if utf8_path(old).is_none() {
+                    return Err(format!("{what} {}: unknown layout", c.id));
+                }
+                (key, path.as_bytes().to_vec())
+            }
+            (false, true) => unreachable!("refused above"),
+        };
+        ops.push(crate::wal::Op::Put(key.into_bytes(), value));
+    }
+    Ok(crate::wal::append(dir, &ops)?.log)
+}
+
 /// Work folder of [`duplicate`] at the card root: the device lists every folder of
 /// `User/Projects/` as a project and fails to open one that is not, so an unfinished copy must
 /// never sit there.
@@ -1042,7 +1132,7 @@ pub mod tests {
     }
 
     /// A card with one project holding one 2-zone multi-sample and three samples, one missing.
-    fn synthetic_card(name: &str) -> PathBuf {
+    pub fn synthetic_card(name: &str) -> PathBuf {
         let root = tmp(name);
         fs::create_dir_all(root.join("Elektron")).unwrap();
         let user = root.join("User");
@@ -1344,6 +1434,77 @@ pub mod tests {
         let refs: Vec<(&str, Option<&[u8]>, u64)> = entries.iter().map(|(k, v, s)| (k.as_str(), v.as_deref(), *s)).collect();
         write_sst(&proj.join("000020.sst"), &refs, 4);
         root
+    }
+
+    #[test]
+    fn relinks_a_sample_through_a_new_write_ahead_log() {
+        let root = synthetic_card("relink");
+        let proj = root.join("User/Projects/DEMO");
+        fs::create_dir_all(root.join("User/Moved")).unwrap();
+        fs::write(root.join("User/Moved/gone.wav"), "x").unwrap();
+        let before = sst::open(&proj).unwrap();
+        let sst_bytes = fs::read(proj.join("000009.sst")).unwrap();
+
+        let change = |id, path: &str| Relink { wavetable: false, id, path: path.into() };
+        let log = relink(&proj, &[change(12, "User/Moved/gone.wav")]).unwrap();
+        assert_eq!(log, proj.join("000010.log"), "next file number after 000009.sst");
+        assert_eq!(fs::read(proj.join("000009.sst")).unwrap(), sst_bytes, "the tables are untouched");
+        let after = sst::open(&proj).unwrap();
+        assert_eq!((after.log_batches, after.last_sequence), (1, before.last_sequence + 1));
+        assert_eq!(after.entries.len(), before.entries.len(), "one value replaced, nothing else");
+        let info = inspect(&proj).unwrap();
+        let s12 = info.samples.iter().find(|s| s.id == 12).unwrap();
+        assert_eq!((s12.path.as_str(), s12.exists), ("User/Moved/gone.wav", Some(true)));
+        assert_eq!(info.missing_samples, 0);
+
+        // A second repair takes the next number and sequence, and both are read.
+        let log2 = relink(&proj, &[change(11, "User/Moved/gone.wav")]).unwrap();
+        assert_eq!(log2, proj.join("000011.log"));
+        let again = sst::open(&proj).unwrap();
+        assert_eq!((again.log_batches, again.last_sequence), (2, before.last_sequence + 2));
+        assert_eq!(inspect(&proj).unwrap().samples.iter().filter(|s| s.path == "User/Moved/gone.wav").count(), 2);
+
+        // Refused, with nothing written.
+        let logs = || fs::read_dir(&proj).unwrap().filter(|e| e.as_ref().unwrap().path().extension().is_some_and(|x| x == "log")).count();
+        let n = logs();
+        for (c, why) in [
+            (change(12, "User/Nowhere.wav"), "no such file"),
+            (change(12, "User/../User/Moved/gone.wav"), "not a path on the card"),
+            (change(12, "/mnt/sdcard/User/Moved/gone.wav"), "not a path on the card"),
+            (change(77, "User/Moved/gone.wav"), "holds no sample 77"),
+            (Relink { wavetable: true, id: 1, path: "User/Moved/gone.wav".into() }, "has no wavetables"),
+        ] {
+            let err = relink(&proj, &[c]).unwrap_err();
+            assert!(err.contains(why), "{err}");
+        }
+        set_active_project(&root, "demo");
+        assert!(relink(&proj, &[change(12, "User/Moved/gone.wav")]).unwrap_err().contains("currently loaded"));
+        fs::remove_dir_all(root.join(".system")).unwrap();
+        fs::write(proj.join("CURRENT"), "MANIFEST-000058\n").unwrap();
+        assert!(relink(&proj, &[change(12, "User/Moved/gone.wav")]).unwrap_err().contains("incomplete"));
+        assert_eq!(logs(), n);
+        assert!(!fs::read_dir(&proj).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().ends_with(".tontools-part")));
+    }
+
+    #[test]
+    fn relinks_samples_and_wavetables_of_a_firmware_1_5_project() {
+        let root = firmware_1_5_card("relink-v19", "ProjectV19");
+        let proj = root.join("User/Projects/DEMO");
+        fs::create_dir_all(root.join("User/Found")).unwrap();
+        fs::write(root.join("User/Found/gone.wav"), "x").unwrap();
+        relink(
+            &proj,
+            &[Relink { wavetable: false, id: 2, path: "User/Found/gone.wav".into() }, Relink { wavetable: true, id: 2, path: "User/Found/gone.wav".into() }],
+        )
+        .unwrap();
+        let db = sst::open(&proj).unwrap();
+        let mut packed = vec![0x02, 19];
+        packed.extend_from_slice(b"User/Found/gone.wav");
+        assert_eq!(db.entries[b"/project/data/samples/0000000002".as_slice()], packed);
+        assert_eq!(db.entries[b"/project/data/wavetables/0000000002".as_slice()], b"User/Found/gone.wav");
+        let info = inspect(&proj).unwrap();
+        assert_eq!(info.missing_samples, 0);
+        assert!(info.mappings_decoded && info.warnings.is_empty(), "{:?}", info.warnings);
     }
 
     #[test]

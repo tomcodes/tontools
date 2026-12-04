@@ -216,15 +216,15 @@ export const useHealthStore = defineStore("health", () => {
     const unreadable = projectsWith((i) => ["unreadable_project", "incomplete_project", "unsupported_project"].includes(i.kind));
     if (unreadable.length) out.push({ severity: "error", text: `${projectsText(unreadable.length)} could not be read (${names(unreadable)}).` });
     const lost = projectsWith((i) => i.kind === "missing_project_sample" && !i.found_at.length);
-    if (lost.length) out.push({ severity: "error", text: `${projectsText(lost.length)} play files that are nowhere on the card (${names(lost)}).` });
+    if (lost.length) out.push({ severity: "error", text: `${projectsText(lost.length)} ${lost.length === 1 ? "plays" : "play"} files that are nowhere on the card (${names(lost)}).` });
     const moved = projectsWith((i) => fileKinds.has(i.kind) && i.found_at.length > 0);
     if (moved.length)
       out.push({
         severity: all.some((i) => i.kind === "missing_project_sample" && i.found_at.length) ? "error" : "warning",
-        text: `${projectsText(moved.length)} point at files that were moved (${names(moved)}). Nothing is lost: a file of the same name is on the card, in another folder.`,
+        text: `${projectsText(moved.length)} ${moved.length === 1 ? "points" : "point"} at files that were moved (${names(moved)}). Nothing is lost: a file of the same name is on the card, in another folder.`,
       });
     const unknown = projectsWith((i) => i.kind === "unknown_project_sound");
-    if (unknown.length) out.push({ severity: "warning", text: `${projectsText(unknown.length)} have tracks pointing at a sound they no longer hold (${names(unknown)}).` });
+    if (unknown.length) out.push({ severity: "warning", text: `${projectsText(unknown.length)} ${unknown.length === 1 ? "has" : "have"} tracks pointing at a sound they no longer hold (${names(unknown)}).` });
     const cardErrors = all.filter((i) => !PROJECT_KINDS.has(i.kind) && i.severity === "error").length;
     if (cardErrors) out.push({ severity: "error", text: `${cardErrors} problem${cardErrors > 1 ? "s" : ""} with presets, multi-samples or audio files.` });
     if (!out.length) out.push({ severity: "info", text: "Every project, multi-sample and preset finds its files. Nothing needs fixing." });
