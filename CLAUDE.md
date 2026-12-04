@@ -29,8 +29,8 @@ out as "Coming soon"). `experimental` entries are built but not yet checked on t
 "Experimental") only in a development build (`import.meta.env.DEV`) or once unlocked by Alt + click on the version
 number in About (again to hide; `src/experimental.ts`, kept in localStorage, About then says so). Home is built from `src/tools.ts` (`TOOLS`): to add a feature, add an entry there and a view branch in
 `App.vue`. There are no tool tabs: the top bar shows "Tontools / <group> / <tool>" and the brand goes back to Home.
-Groups (`TOOL_GROUPS`, each with a one-line `hint` under its title): **Multi-samples** (Generate → Slice → Edit /
-Preview → Thin Out, `step` shown as "Step n"), **Drum kits** (Kit Generator), **SD Card · Inspect** (read only: Health Check, Samples, Storage Report, Projects),
+Groups (`TOOL_GROUPS`, each with a one-line `hint` under its title): **Multi-samples** (New Multi-sample → Edit /
+Preview → Thin Out, `step` = position in that workflow), **Drum kits** (Kit Generator), **SD Card · Inspect** (read only: Health Check, Samples, Storage Report, Projects),
 **SD Card · Fix** (write to the card: Clean Up, Convert to 48 kHz, Rename & Relink), **SD Card · Backup** (Backup,
 Restore). A tool that changes the card has `writes: true`: Home badges it "Writes to the card" and dims it with
 "Card is write-protected" while `card.readOnly`. The Health Check is a diagnosis only: its findings link to the tool
@@ -62,7 +62,26 @@ none), drawn in the Lucide style.
 
 ## The three screens
 
-1. **Generate** — writes `<base>.mid` + `<base>_plan.json`.
+0. **New Multi-sample** (`MultisampleView`, `stores/multisample.ts` over `generate.ts` (settings, presets) and
+   `slice.ts` (slicing), `jobs.rs`) — one screen in three steps: **Settings** (name + the plan parameters below),
+   **Render in Live** (checklist with this plan's BPM and length; the MIDI file is dragged out of Tontools into Live by
+   `components/DragFile.vue`, `tauri-plugin-drag` (`drag:default`), drag image drawn on a canvas from the theme
+   tokens, "Show the file instead" via the opener's `revealItemInDir`), **Slice** (drop the WAV; output into
+   `<card>/User/Multi-sampled Instruments/<Name>/` unless the card is missing / read-only or a folder was picked;
+   `start_slice` refuses an existing output folder). The user never handles the MIDI or the plan: "Save and render in Live" (under the name; Enter in the field does the same) calls
+   `create_job(params, name)`, which writes `<Name>.mid` (sanitized), `plan.json` and `job.json` `{ name, created, sliced }`
+   into `<app data dir>/multi-samples/<id>/` (through `<id>.tontools-part`); `list_jobs` (newest first) feeds the
+   "In progress" and "History" lists on the left, `delete_job(id)`; the open job id is kept in localStorage and reopened
+   on its Render step. Once sliced, `mark_job_sliced(id, summary)` records `Sliced { at, elmulti_path, ok, silence,
+   clipped, errors }` and the job moves to the history (Health Check marked stale when it went to the card). Opening a
+   history entry shows its summary (outcome, settings, `elmulti_exists`): "Reuse these settings" (Settings with its
+   params, name empty), "Render again" (its Render step, same MIDI), "Open in Edit" when the `.elmulti` is still there.
+   A job in progress goes back to Settings from the step bar (`editSettings`: its params and name, `editing` set);
+   saving creates a new job and deletes the old one, Render / Slice reopen it unchanged. The figures: render length,
+   WAV size (`size_gb`, the whole render), and the multi-sample's size at most (every slot's slicing window,
+   `0.05 + note + release + 0.3` s, before the silences are trimmed), both shown as estimates.
+   The sections 1 and 2 below describe the plan and the slicing it relies on.
+1. **Plan** (`plan.rs`, `midi.rs`) — a `<Name>.mid` + `plan.json`.
    Params: low/high key (MIDI 0-127), step in semitones, velocity layers, curve
    (`linear` or `tight_high` = denser near the top, exponent 0.5), velocity min/max, note length,
    release, guard, pre-roll (s), BPM. Defaults: 21-108, step 3, 16 layers, linear 8→127,
@@ -79,8 +98,8 @@ none), drawn in the Lucide style.
    Presets: six built-in detail levels XLite → XHigh (compiled in `presets.rs`, read-only) + user presets in `<app config dir>/presets.json`
    (`{ presets: [{ name, params }] }`). The last params used are saved to `last_params.json` in the same
    folder (debounced) and restored at startup. Saving under a built-in name is refused.
-2. **Slice** — drop the rendered WAV (one track exported from the start to the end of the MIDI clip,
-   **48 kHz required**, anything else is refused with a message) + a plan.json + a multi-sample name.
+2. **Slice** — the rendered WAV (one track exported from the start to the end of the MIDI clip,
+   **48 kHz required**, anything else is refused with a message) + the job's plan + a multi-sample name.
    Per slot: window `[start − 0.05, start + note + release + 0.3]` (bounded by the next slot's start),
    attack = first sample > −60 dBFS keeping 5 ms before, end = last sample > −84 dBFS + 50 ms,
    30 ms linear fade-out. Output WAV 24-bit, source channels/rate. Clipped = peak ≥ 0.999.
@@ -481,7 +500,8 @@ src-tauri/src/
   plan.rs        PlanParams / Plan / Slot, build_plan
   presets.rs     built-in + user plan presets, last params
   midi.rs        plan → SMF (midly)
-  generate.rs    writes .mid + plan.json
+  generate.rs    writes .mid + plan.json, reads plan.json
+  jobs.rs        multi-samples made with Tontools, in progress and history (MIDI + plan kept in the app data dir)
   wav.rs         WAV read/write (hound), 48 kHz check
   slice.rs       slicing + .elmulti construction
   sampler.rs     offline multi-sample renderer (preview)
@@ -512,15 +532,17 @@ src/
   api.ts         invoke/listen wrappers
   types.ts       TS mirrors
   nav.ts         current screen (Home or a tool), openTool / goHome
-  stores/        card.ts (the app's SD card), midi.ts (MIDI input), cleanup.ts, convert.ts, relink.ts, samples.ts, kits.ts, generate.ts, slice.ts, edit.ts, backup.ts, storage.ts, project.ts, health.ts, preview.ts, thin.ts (Pinia)
+  stores/        card.ts (the app's SD card), midi.ts (MIDI input), cleanup.ts, convert.ts, relink.ts, samples.ts, kits.ts, multisample.ts, generate.ts, slice.ts, edit.ts, backup.ts, storage.ts, project.ts, health.ts, preview.ts, thin.ts (Pinia)
   tools.ts       tool registry (Home cards + tabs)
-  views/         HomeView, GenerateView, SliceView, EditView, BackupView, StorageView, ProjectView, HealthView, SamplesView, KitView, CleanUpView, ConvertView, RelinkView, PreviewView, ThinView
-  components/    MidiPicker, DropZone, SlotGrid, VelocityBar, SampleEditor, AboutDialog, Treemap, StorageTree, CardPicker, NoCard, SdCardIcon, SearchField (magnifier + clear button, Esc clears with `clear-on-esc`), InfoHint (ⓘ with a hover bubble: the webview does not reliably show native `title` tooltips)
+  views/         HomeView, MultisampleView, EditView, BackupView, StorageView, ProjectView, HealthView, SamplesView, KitView, CleanUpView, ConvertView, RelinkView, PreviewView, ThinView
+  components/    MidiPicker, DragFile (a file dragged out of the window into another app), DropZone, SlotGrid, VelocityBar, SampleEditor, AboutDialog, Treemap, StorageTree, CardPicker, NoCard, SdCardIcon, SearchField (magnifier + clear button, Esc clears with `clear-on-esc`), InfoHint (ⓘ with a hover bubble: the webview does not reliably show native `title` tooltips)
 ```
 
 ## Required tests (cargo)
 
 - default plan: 480 slots, 96.2 min
+- jobs: a job written with its MIDI (named after the multi-sample) and plan, listed, refused without a name, deleted only by id,
+  kept as history once sliced (outcome recorded, `.elmulti` presence checked)
 - velocity thresholds 0.0 / 0.0944882 / 0.1574803
 - `.elmulti` read/write round trip on the example above (byte-identical output)
 - end-to-end slice on a synthetic WAV, refusal of a non-48 kHz file

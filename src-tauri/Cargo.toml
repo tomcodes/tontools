@@ -24,6 +24,7 @@ symphonia = { version = "0.6", default-features = false, features = ["wav", "aif
 sysinfo = { version = "0.33", default-features = false, features = ["disk"] }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
+tauri-plugin-drag = "2"
 tauri-plugin-opener = "2"
 thiserror = "2"
 toml = { version = "0.9", features = ["preserve_order"] }

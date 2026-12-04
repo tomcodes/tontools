@@ -44,6 +44,30 @@ export interface Plan {
   size_gb: number;
 }
 
+/** A multi-sample made with Tontools (`jobs.rs`): its MIDI file and plan, kept by Tontools. */
+export interface Job {
+  id: string;
+  name: string;
+  /** Seconds since the Unix epoch. */
+  created: number;
+  midi_path: string;
+  plan: Plan;
+  /** Set once sliced: the job is history. */
+  sliced: Sliced | null;
+  /** The sliced .elmulti is still where it was written. */
+  elmulti_exists: boolean;
+}
+
+export interface Sliced {
+  /** Seconds since the Unix epoch. */
+  at: number;
+  elmulti_path: string;
+  ok: number;
+  silence: number;
+  clipped: number;
+  errors: number;
+}
+
 export interface GeneratedFiles {
   midi_path: string;
   plan_path: string;

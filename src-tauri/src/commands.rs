@@ -9,7 +9,6 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
     tauri::async_runtime::spawn_blocking(work).await.map_err(|e| format!("worker thread failed: {e}"))
 }
 
-use crate::generate::{self, GeneratedFiles};
 use crate::plan::{build_plan, Plan, PlanParams};
 
 #[tauri::command]
@@ -20,16 +19,6 @@ pub fn default_params() -> PlanParams {
 #[tauri::command]
 pub fn compute_plan(params: PlanParams) -> Result<Plan, String> {
     build_plan(&params).map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub fn generate_files(params: PlanParams, dir: PathBuf, base_name: String) -> Result<GeneratedFiles, String> {
-    generate::generate(&params, &dir, &base_name)
-}
-
-#[tauri::command]
-pub fn load_plan(path: PathBuf) -> Result<Plan, String> {
-    generate::read_plan_json(&path)
 }
 
 use tauri::{AppHandle, Emitter, State};
@@ -61,6 +50,11 @@ pub fn inspect_wav(path: PathBuf) -> Result<WavInfo, String> {
 pub fn start_slice(app: AppHandle, plan: Plan, wav_path: PathBuf, parent_dir: PathBuf, name: String) -> Result<(), String> {
     // Validate up front so the UI gets a synchronous error for bad input.
     wav::WavFile::open(&wav_path)?.require_48k()?;
+    // Never into an existing multi-sample: its files would be mixed with the new ones.
+    let out_dir = parent_dir.join(slice::sanitize_name(&name));
+    if out_dir.exists() {
+        return Err(format!("{} already exists: pick another name", out_dir.display()));
+    }
     std::thread::Builder::new()
         .name("slice".into())
         .spawn(move || {
@@ -132,6 +126,37 @@ use crate::presets::{self, Preset};
 
 fn config_dir(app: &AppHandle) -> Result<PathBuf, String> {
     app.path().app_config_dir().map_err(|e| format!("no app config dir: {e}"))
+}
+
+fn jobs_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(app.path().app_data_dir().map_err(|e| format!("no app data dir: {e}"))?.join("multi-samples"))
+}
+
+/// The multi-samples made with Tontools, in progress and sliced (MIDI and plan kept by Tontools), newest first.
+#[tauri::command]
+pub async fn list_jobs(app: AppHandle) -> Result<Vec<crate::jobs::Job>, String> {
+    let root = jobs_dir(&app)?;
+    blocking(move || crate::jobs::list(&root)).await
+}
+
+/// Starts a multi-sample: writes its MIDI file and plan into Tontools' own folder.
+#[tauri::command]
+pub async fn create_job(app: AppHandle, params: PlanParams, name: String) -> Result<crate::jobs::Job, String> {
+    let root = jobs_dir(&app)?;
+    blocking(move || crate::jobs::create(&root, &params, &name)).await?
+}
+
+/// Records a job's slicing: it moves to the history.
+#[tauri::command]
+pub async fn mark_job_sliced(app: AppHandle, id: String, summary: SliceSummary) -> Result<crate::jobs::Job, String> {
+    let root = jobs_dir(&app)?;
+    blocking(move || crate::jobs::mark_sliced(&root, &id, &summary.elmulti_path, summary.ok, summary.silence, summary.clipped, summary.errors)).await?
+}
+
+#[tauri::command]
+pub async fn delete_job(app: AppHandle, id: String) -> Result<(), String> {
+    let root = jobs_dir(&app)?;
+    blocking(move || crate::jobs::delete(&root, &id)).await?
 }
 
 #[tauri::command]

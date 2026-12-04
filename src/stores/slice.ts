@@ -5,7 +5,6 @@ import type { Plan, SliceSummary, SlotResult, SlotStatus, WavInfo } from "../typ
 
 export const useSliceStore = defineStore("slice", () => {
   const plan = ref<Plan | null>(null);
-  const planPath = ref<string | null>(null);
   const wav = ref<WavInfo | null>(null);
   const name = ref("");
   const error = ref<string | null>(null);
@@ -56,21 +55,8 @@ export const useSliceStore = defineStore("slice", () => {
     });
   }
 
-  async function loadPlan(path: string) {
-    try {
-      plan.value = await api.loadPlan(path);
-      planPath.value = path;
-      results.value = new Map();
-      summary.value = null;
-      error.value = null;
-    } catch (e) {
-      error.value = String(e);
-    }
-  }
-
-  function usePlan(p: Plan) {
+  function usePlan(p: Plan | null) {
     plan.value = p;
-    planPath.value = null;
     results.value = new Map();
     summary.value = null;
   }
@@ -111,7 +97,7 @@ export const useSliceStore = defineStore("slice", () => {
   }
 
   return {
-    plan, planPath, wav, name, safeName, error, running, results, summary, done, total, ready, renderCheck,
-    loadPlan, usePlan, loadWav, start, statusOf, play,
+    plan, wav, name, safeName, error, running, results, summary, done, total, ready, renderCheck,
+    usePlan, loadWav, start, statusOf, play,
   };
 });

@@ -3,8 +3,7 @@ import { computed, onMounted, ref } from "vue";
 import { goHome, openTool, screen } from "./nav";
 import { Info, Monitor, Moon, Sun, Wrench } from "lucide-vue-next";
 import HomeView from "./views/HomeView.vue";
-import GenerateView from "./views/GenerateView.vue";
-import SliceView from "./views/SliceView.vue";
+import MultisampleView from "./views/MultisampleView.vue";
 import EditView from "./views/EditView.vue";
 import BackupView from "./views/BackupView.vue";
 import StorageView from "./views/StorageView.vue";
@@ -60,8 +59,7 @@ const THEME_LABEL = { system: "Theme: system", dark: "Theme: dark", light: "Them
     </nav>
     <AboutDialog v-if="about" @close="about = false" />
     <HomeView v-if="screen === 'home'" @open="openTool" />
-    <GenerateView v-else-if="screen === 'generate'" />
-    <SliceView v-else-if="screen === 'slice'" />
+    <MultisampleView v-else-if="screen === 'new_multisample'" />
     <EditView v-else-if="screen === 'edit'" />
     <BackupView v-else-if="screen === 'sd_backup'" />
     <StorageView v-else-if="screen === 'sd_report'" />

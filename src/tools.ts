@@ -23,7 +23,6 @@ import {
   Link,
   ListMusic,
   RotateCcw,
-  Scissors,
   Shuffle,
   SlidersHorizontal,
   Target,
@@ -31,8 +30,7 @@ import {
 } from "lucide-vue-next";
 
 export type ToolId =
-  | "generate"
-  | "slice"
+  | "new_multisample"
   | "edit"
   | "multi_preview"
   | "normalize"
@@ -74,7 +72,7 @@ export interface Tool {
   icon: Component;
   /** Changes files on the SD card: badged on Home, dimmed while the card is write-protected. */
   writes?: boolean;
-  /** Position in the multi-sample workflow (Generate → Slice → Edit / Preview → Thin Out). */
+  /** Position in the multi-sample workflow (New Multi-sample → Edit / Preview → Thin Out). */
   step?: number;
 }
 
@@ -94,24 +92,14 @@ export const TOOL_GROUPS: ToolGroup[] = [
 
 export const TOOLS: Tool[] = [
   {
-    id: "generate",
-    title: "Generate",
-    short: "MIDI file and plan for a VST render",
-    description: "Build the MIDI file and the plan that drive a VST render in Ableton Live, from a preset or custom key range, velocity layers and timing.",
+    id: "new_multisample",
+    title: "New Multi-sample",
+    short: "From a VST in Live to a multi-sample on the card",
+    description: "Pick the key range, velocity layers and timing, drag the MIDI file into Live, render, then drop the render: it is sliced into a multi-sample on the card.",
     group: "Multi-samples",
     status: "available",
     icon: FileMusic,
     step: 1,
-  },
-  {
-    id: "slice",
-    title: "Slice",
-    short: "Rendered WAV to samples and .elmulti",
-    description: "Cut the rendered WAV into one sample per key zone and velocity layer, and write the .elmulti multi-sample.",
-    group: "Multi-samples",
-    status: "available",
-    icon: Scissors,
-    step: 2,
   },
   {
     id: "edit",
@@ -121,7 +109,7 @@ export const TOOLS: Tool[] = [
     group: "Multi-samples",
     status: "available",
     icon: SlidersHorizontal,
-    step: 3,
+    step: 2,
   },
   {
     id: "multi_preview",
@@ -131,7 +119,7 @@ export const TOOLS: Tool[] = [
     group: "Multi-samples",
     status: "available",
     icon: AudioLines,
-    step: 3,
+    step: 2,
   },
   {
     id: "normalize",
@@ -149,7 +137,7 @@ export const TOOLS: Tool[] = [
     group: "Multi-samples",
     status: "available",
     icon: Feather,
-    step: 4,
+    step: 3,
   },
   {
     id: "kit_generator",

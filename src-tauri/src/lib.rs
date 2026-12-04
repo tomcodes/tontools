@@ -6,6 +6,7 @@ pub mod decode;
 pub mod elmulti;
 pub mod generate;
 pub mod health;
+pub mod jobs;
 pub mod keyboard;
 pub mod kit;
 pub mod library;
@@ -35,6 +36,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_drag::init())
         .manage(audio::Player::spawn())
         .manage(backup::BackupControl::default())
         .manage(convert::ConvertControl::default())
@@ -46,8 +48,10 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::default_params,
             commands::compute_plan,
-            commands::generate_files,
-            commands::load_plan,
+            commands::list_jobs,
+            commands::create_job,
+            commands::delete_job,
+            commands::mark_job_sliced,
             commands::inspect_wav,
             commands::start_slice,
             commands::play_sample,

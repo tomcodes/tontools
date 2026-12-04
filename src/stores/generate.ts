@@ -5,13 +5,11 @@ import type { Plan, PlanParams, Preset } from "../types";
 
 const LAST_PARAMS_DEBOUNCE_MS = 500;
 
+/** The settings of a new multi-sample: plan parameters, presets, the plan they give. */
 export const useGenerateStore = defineStore("generate", () => {
   const params = ref<PlanParams | null>(null);
   const plan = ref<Plan | null>(null);
   const error = ref<string | null>(null);
-  const baseName = ref("tonverk");
-  const lastOutput = ref<{ midi: string; plan: string } | null>(null);
-  const busy = ref(false);
 
   const presets = ref<Preset[]>([]);
   const presetError = ref<string | null>(null);
@@ -108,27 +106,10 @@ export const useGenerateStore = defineStore("generate", () => {
     }
   }
 
-  async function generate(dir: string) {
-    if (!params.value) return;
-    busy.value = true;
-    try {
-      const out = await api.generateFiles(params.value, dir, baseName.value);
-      lastOutput.value = { midi: out.midi_path, plan: out.plan_path };
-      error.value = null;
-    } catch (e) {
-      error.value = String(e);
-    } finally {
-      busy.value = false;
-    }
-  }
-
   return {
     params,
     plan,
     error,
-    baseName,
-    lastOutput,
-    busy,
     presets,
     presetError,
     selectedPreset,
@@ -138,6 +119,5 @@ export const useGenerateStore = defineStore("generate", () => {
     applyPreset,
     savePreset,
     deletePreset,
-    generate,
   };
 });

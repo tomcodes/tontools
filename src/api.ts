@@ -1,6 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
+  Job,
+  SliceSummary,
   Relink,
   RelinkPlan,
   BackupDone,
@@ -8,7 +10,6 @@ import type {
   BackupScan,
   BackupSettings,
   ElmultiEntry,
-  GeneratedFiles,
   HealthDone,
   HealthProgress,
   ConvertDone,
@@ -48,9 +49,12 @@ import type {
 export const api = {
   defaultParams: () => invoke<PlanParams>("default_params"),
   computePlan: (params: PlanParams) => invoke<Plan>("compute_plan", { params }),
-  generateFiles: (params: PlanParams, dir: string, baseName: string) =>
-    invoke<GeneratedFiles>("generate_files", { params, dir, baseName }),
-  loadPlan: (path: string) => invoke<Plan>("load_plan", { path }),
+  listJobs: () => invoke<Job[]>("list_jobs"),
+  /** Starts a multi-sample: its MIDI file and plan, kept in Tontools' own folder. */
+  createJob: (params: PlanParams, name: string) => invoke<Job>("create_job", { params, name }),
+  deleteJob: (id: string) => invoke<void>("delete_job", { id }),
+  /** Records a job's slicing: it moves to the history. */
+  markJobSliced: (id: string, summary: SliceSummary) => invoke<Job>("mark_job_sliced", { id, summary }),
 
   listPresets: () => invoke<Preset[]>("list_presets"),
   savePreset: (name: string, params: PlanParams) => invoke<Preset[]>("save_preset", { name, params }),
