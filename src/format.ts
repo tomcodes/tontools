@@ -12,6 +12,22 @@ export function noteName(pitch: number): string {
   return `${names[pitch % 12]}${Math.floor(pitch / 12) - 1}`;
 }
 
+/** A note typed by name ("C4", "c#4", "Db4", "C-1"; 60 = C4) or as a MIDI number; null when it is neither or
+ * falls outside 0..127. */
+export function parseNote(text: string): number | null {
+  const t = text.trim();
+  if (/^\d{1,3}$/.test(t)) {
+    const n = Number(t);
+    return n <= 127 ? n : null;
+  }
+  const m = /^([a-g])\s*([#b♯♭]?)\s*(-?\d{1,2})$/i.exec(t);
+  if (!m) return null;
+  const base = { c: 0, d: 2, e: 4, f: 5, g: 7, a: 9, b: 11 }[m[1].toLowerCase() as "c"];
+  const shift = m[2] === "#" || m[2] === "♯" ? 1 : m[2] === "b" || m[2] === "♭" ? -1 : 0;
+  const n = (Number(m[3]) + 1) * 12 + base + shift;
+  return n >= 0 && n <= 127 ? n : null;
+}
+
 export function formatBytes(bytes: number): string {
   if (bytes < 1e6) return `${(bytes / 1e3).toFixed(0)} kB`;
   if (bytes < 1e9) return `${(bytes / 1e6).toFixed(1)} MB`;

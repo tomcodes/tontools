@@ -80,6 +80,10 @@ none), drawn in the Lucide style.
    saving creates a new job and deletes the old one, Render / Slice reopen it unchanged. The figures: render length,
    WAV size (`size_gb`, the whole render), and the multi-sample's size at most (every slot's slicing window,
    `0.05 + note + release + 0.3` s, before the silences are trimmed), both shown as estimates.
+   Key range: `components/NoteInput.vue` (a note typed by name or number, `parseNote` in `format.ts`, shown by name,
+   ↑ / ↓ = a semitone) and `components/KeyRangePiano.vue` (SVG piano C0…C8, wider if the range goes past; range
+   highlighted, sampled keys dotted from the plan's `pitches`; click / drag moves the nearer end; keys drawn with the
+   `--key-white` / `--key-black` tokens, the same in both themes).
    The sections 1 and 2 below describe the plan and the slicing it relies on.
 1. **Plan** (`plan.rs`, `midi.rs`) — a `<Name>.mid` + `plan.json`.
    Params: low/high key (MIDI 0-127), step in semitones, velocity layers, curve
@@ -536,7 +540,7 @@ src/
   stores/        card.ts (the app's SD card), midi.ts (MIDI input), cleanup.ts, convert.ts, relink.ts, samples.ts, kits.ts, multisample.ts, generate.ts, slice.ts, edit.ts, backup.ts, storage.ts, project.ts, health.ts, preview.ts, thin.ts (Pinia)
   tools.ts       tool registry (Home cards + tabs)
   views/         HomeView, MultisampleView, EditView, BackupView, StorageView, ProjectView, HealthView, SamplesView, KitView, CleanUpView, ConvertView, RelinkView, PreviewView, ThinView
-  components/    MidiPicker, DragFile (a file dragged out of the window into another app), DropZone, SlotGrid, VelocityBar, SampleEditor, AboutDialog, Treemap, StorageTree, CardPicker, NoCard, SdCardIcon, SearchField (magnifier + clear button, Esc clears with `clear-on-esc`), InfoHint (ⓘ with a hover bubble: the webview does not reliably show native `title` tooltips)
+  components/    MidiPicker, DragFile (a file dragged out of the window into another app), DropZone, SlotGrid, VelocityBar, SampleEditor, AboutDialog, Treemap, StorageTree, CardPicker, NoCard, SdCardIcon, NoteInput, KeyRangePiano, SearchField (magnifier + clear button, Esc clears with `clear-on-esc`), InfoHint (ⓘ with a hover bubble: the webview does not reliably show native `title` tooltips)
 ```
 
 ## Required tests (cargo)

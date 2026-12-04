@@ -12,7 +12,9 @@ import { CARD_FOLDER, useMultisampleStore, type Step } from "../stores/multisamp
 import DragFile from "../components/DragFile.vue";
 import DropZone from "../components/DropZone.vue";
 import SlotGrid from "../components/SlotGrid.vue";
-import { formatDuration } from "../format";
+import NoteInput from "../components/NoteInput.vue";
+import KeyRangePiano from "../components/KeyRangePiano.vue";
+import { formatDuration, noteName } from "../format";
 import type { Job } from "../types";
 
 const store = useMultisampleStore();
@@ -210,9 +212,10 @@ async function pickFolder() {
             </div>
             <div class="panel flex flex-col gap-2.5">
               <h3>Key Range</h3>
-              <div class="field"><label>Low Key (MIDI)</label><input type="number" min="0" max="127" v-model.number="settings.params.low_note" /></div>
-              <div class="field"><label>High Key (MIDI)</label><input type="number" min="0" max="127" v-model.number="settings.params.high_note" /></div>
+              <div class="field"><label>Low Key</label><NoteInput v-model="settings.params.low_note" /></div>
+              <div class="field"><label>High Key</label><NoteInput v-model="settings.params.high_note" /></div>
               <div class="field"><label>Step (semitones)</label><input type="number" min="1" max="24" v-model.number="settings.params.step" /></div>
+              <div class="text-fg-dim text-[13px]">Type a note such as A0 or C#4 (C4 = middle C, MIDI 60), or drag on the keyboard.</div>
             </div>
             <div class="panel flex flex-col gap-2.5">
               <h3>Velocity Layers</h3>
@@ -321,6 +324,19 @@ async function pickFolder() {
                 <div class="stat-value">≈ {{ multisampleGb.toFixed(2) }} GB</div>
                 <div class="stat-label">multi-sample at most, less once silences are trimmed</div>
               </div>
+            </div>
+            <div class="panel flex flex-col gap-2" v-if="store.step === 'settings' && settings.params">
+              <h3 class="flex items-baseline gap-2">
+                Key Range
+                <span class="text-fg-dim normal-case tracking-normal font-normal tabular-nums">
+                  {{ noteName(settings.params.low_note) }} – {{ noteName(settings.params.high_note) }} · dots = the keys sampled
+                </span>
+              </h3>
+              <KeyRangePiano
+                v-model:low="settings.params.low_note"
+                v-model:high="settings.params.high_note"
+                :sampled="settings.plan?.pitches ?? []"
+              />
             </div>
             <div class="panel">
               <h3>Sample Slots <span class="text-fg-dim normal-case tracking-normal" v-if="slice.summary">· click to audition</span></h3>
