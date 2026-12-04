@@ -28,15 +28,26 @@
 //! /project/data/kits/<k>/data/presets/<node>/data/parameters/<p>             f32 (ProjectV19)
 //! ```
 //!
-//! `<node>` is `TTNN`: track `TT` (01-16), element `NN`; `04` is the track's machine. Its
-//! parameter 0 is the machine (0 One-Shot, the value when absent; 1 Multi; 2 Drum; 5 Wavetable;
-//! the numbering of the presets' `gen_machine`), and the sound it plays is a number in a table:
-//! One-Shot → parameter 7 (`samples`), Multi → 86 and Drum → 168 (`sample_mappings`), Wavetable →
-//! 940 / 941 (`wavetables`, oscillators 1 / 2). A parameter of another machine stays in the kit
-//! when the machine changes, so only the one of the current machine is read. Only the audio
-//! tracks 1-8 play samples. None of this is documented by Elektron: it was read off real projects
-//! and matches what they play ([`track_sounds`]). The Grainer's sample parameter is not known
-//! yet, and sample locks on sequencer steps are not read.
+//! `<node>` is `TTNN`: track `TT` (01-16), element `NN`; `04` is the track's SRC machine. Its
+//! parameter 0 is the machine, numbered as the presets' `gen_machine` ([`crate::tvpst::machine_name`];
+//! absent = 0), and the sound it plays is a number in a table:
+//!
+//! ```text
+//! 0 Single Player   parameter 7      samples
+//! 1 Multi Player    parameter 86     sample_mappings
+//! 2 Subtracks       parameter 168    sample_mappings
+//! 3 MIDI            none
+//! 4 Grainer         parameter 715    samples
+//! 5 Wavefinder      parameters 940 / 941   wavetables (oscillators 1 / 2)
+//! 6 Waveswarmer     parameter 1045   wavetables
+//! 7 Stretcher       parameter 1136   samples
+//! ```
+//!
+//! A parameter of another machine stays in the kit when the machine changes, so only the one of
+//! the current machine is read. Only the audio tracks 1-8 play samples. None of this is documented
+//! by Elektron: it was read off real projects, and 3, 4, 6 and 7 with their parameters come from a
+//! community study of firmware 1.5.0 projects (one machine per track); see [`track_sounds`]. Sample
+//! locks on sequencer steps are not read.
 //!
 //! Presets, patterns and sequencer data are present too but not decoded.
 //!
@@ -76,7 +87,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::sst;
+use crate::{sst, tvpst};
 
 /// Project formats whose layout is known. Any other tag is reported as unsupported: its samples
 /// cannot be listed, so nothing can be said about what it uses.
@@ -102,6 +113,10 @@ pub struct ProjectSample {
     pub exists: Option<bool>,
     /// Number of sample slots across all multi-samples pointing at this sample.
     pub slot_uses: u32,
+    /// Its slot in the project's pool as the device shows it ([`pool_slot`]): `038` for a sample,
+    /// `W021` for a wavetable. `None` for a sample loaded with an instrument (ids from 8191 down).
+    #[serde(default)]
+    pub pool_slot: Option<String>,
     /// The patterns and tracks that play it, directly or through a multi-sample or drum set.
     #[serde(default)]
     pub uses: Vec<SoundUse>,
@@ -114,16 +129,16 @@ pub struct SoundUse {
     pub pattern: String,
     /// Audio track, 1-8.
     pub track: u8,
-    /// `One-Shot`, `Multi`, `Drum` or `Wavetable`.
+    /// SRC machine, as the manual names it ([`tvpst::machine_name`]).
     pub machine: String,
-    /// Drum subtrack (1-8, the key zones of the drum set in order) holding the sample.
+    /// Subtrack (1-8, the key zones of the drum set in order) holding the sample.
     pub subtrack: Option<u8>,
-    /// Wavetable oscillator, 1 or 2.
+    /// Wavefinder oscillator, 1 or 2.
     pub oscillator: Option<u8>,
 }
 
 impl SoundUse {
-    /// "A02 track 5 subtrack 3 (Drum)".
+    /// "A02 track 5 subtrack 3 (Subtracks)".
     pub fn label(&self) -> String {
         let mut s = format!("{} track {}", self.pattern, self.track);
         if let Some(n) = self.subtrack {
@@ -329,16 +344,33 @@ pub fn rename(dir: &Path, new_name: &str) -> Result<PathBuf, String> {
     Ok(target)
 }
 
+/// Work folder of [`duplicate`] at the card root: the device lists every folder of
+/// `User/Projects/` as a project and fails to open one that is not, so an unfinished copy must
+/// never sit there.
+pub const DUPLICATE_WORK_DIR: &str = ".tontools-duplicate";
+
 /// Copies a project folder next to itself under `new_name`. A project is self-contained (its
 /// samples are referenced by paths relative to the card root), so a plain copy is a valid project.
-/// Files go to `<new_name>.tontools-part` first, renamed at the end, so an interrupted copy never
-/// leaves a half project under the final name. Source modification times are kept.
+/// Files go to `<card>/.tontools-duplicate/<new_name>` first (next to the project when it is not on
+/// a card), moved in place at the end, so an interrupted copy never shows up as a project. Folders
+/// `<name>.tontools-part` left in `Projects/` by older versions are removed on the way.
 pub fn duplicate(dir: &Path, new_name: &str) -> Result<PathBuf, String> {
     let target = target_for(dir, new_name)?;
     crate::backup::require_writable(dir)?;
     let name = new_name.trim();
     let parent = dir.parent().ok_or("project folder has no parent")?;
-    let tmp = parent.join(format!("{name}.tontools-part"));
+    if let Ok(rd) = std::fs::read_dir(parent) {
+        for e in rd.filter_map(Result::ok) {
+            if e.file_name().to_string_lossy().ends_with(".tontools-part") && e.path().is_dir() {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
+    }
+    let work = card_root_of(dir).map(|root| root.join(DUPLICATE_WORK_DIR));
+    let tmp = match &work {
+        Some(w) => w.join(name),
+        None => parent.join(format!("{name}.tontools-part")),
+    };
     let _ = std::fs::remove_dir_all(&tmp);
     let result = (|| -> Result<(), String> {
         std::fs::create_dir_all(&tmp).map_err(|e| format!("cannot create {}: {e}", tmp.display()))?;
@@ -361,6 +393,9 @@ pub fn duplicate(dir: &Path, new_name: &str) -> Result<PathBuf, String> {
     })();
     if result.is_err() {
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+    if let Some(w) = &work {
+        let _ = std::fs::remove_dir(w); // only when empty
     }
     result.map(|_| target)
 }
@@ -539,21 +574,40 @@ fn packed_mapping(v: &[u8]) -> Option<(Vec<ProjectKeyZone>, Option<String>, Stri
     (r.pos == v.len()).then_some((zones, loaded_from, name))
 }
 
+/// Sample pool size (manual 5.2.6: 1023 samples, 127 wavetables).
+const SAMPLE_POOL: u32 = 1023;
+const WAVETABLE_POOL: u32 = 127;
+
+/// The pool slot of a table entry, as the device shows it: the id is the slot number (seen on the
+/// device for samples, `038` = id 38, and wavetables, `W021` = id 21). Samples a multi-sample or
+/// drum set brings are numbered from 8191 down, outside the pool: `None`.
+fn pool_slot(id: u32, wavetable: bool) -> Option<String> {
+    match wavetable {
+        false => (1..=SAMPLE_POOL).contains(&id).then(|| format!("{id:03}")),
+        true => (1..=WAVETABLE_POOL).contains(&id).then(|| format!("W{id:03}")),
+    }
+}
+
 /// What a track's machine plays, by its number in the project's tables.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Sound {
-    OneShot(u32),
-    Multi(u32),
-    Drum(u32),
-    Wavetable { oscillator: u8, id: u32 },
+    /// An entry of `samples` (Single Player, Grainer, Stretcher).
+    Sample { machine: &'static str, id: u32 },
+    /// An entry of `sample_mappings` (Multi Player, or Subtracks when `drum`).
+    Mapping { drum: bool, id: u32 },
+    /// An entry of `wavetables`; `oscillator` for the two of the Wavefinder.
+    Wavetable { machine: &'static str, oscillator: Option<u8>, id: u32 },
 }
 
 /// Machine parameters (see the module notes).
 const P_MACHINE: u32 = 0;
-const P_ONE_SHOT_SAMPLE: u32 = 7;
-const P_MULTI_MAPPING: u32 = 86;
-const P_DRUM_MAPPING: u32 = 168;
-const P_WAVETABLE: [u32; 2] = [940, 941];
+const P_SINGLE_PLAYER_SAMPLE: u32 = 7;
+const P_MULTI_PLAYER_MAPPING: u32 = 86;
+const P_SUBTRACKS_MAPPING: u32 = 168;
+const P_GRAINER_SAMPLE: u32 = 715;
+const P_WAVEFINDER_WAVETABLE: [u32; 2] = [940, 941];
+const P_WAVESWARMER_WAVETABLE: u32 = 1045;
+const P_STRETCHER_SAMPLE: u32 = 1136;
 /// Audio tracks: the ones whose machine plays samples.
 const AUDIO_TRACKS: std::ops::RangeInclusive<u32> = 1..=8;
 
@@ -585,17 +639,22 @@ fn track_sounds(tree: &Tree) -> Vec<(u32, u8, Sound)> {
             };
             let track = track as u8;
             let mut push = |s: Sound| out.push((kit, track, s));
-            match param(P_MACHINE).unwrap_or(0) {
-                0 => param(P_ONE_SHOT_SAMPLE).map(Sound::OneShot).map(&mut push).unwrap_or(()),
-                1 => param(P_MULTI_MAPPING).map(Sound::Multi).map(&mut push).unwrap_or(()),
-                2 => param(P_DRUM_MAPPING).map(Sound::Drum).map(&mut push).unwrap_or(()),
+            let machine = param(P_MACHINE).unwrap_or(0);
+            let name = tvpst::machine_name(&machine.to_string());
+            let sample = |p: u32| param(p).map(|id| Sound::Sample { machine: name, id });
+            let wavetable = |p: u32, oscillator: Option<u8>| param(p).map(|id| Sound::Wavetable { machine: name, oscillator, id });
+            match machine {
+                0 => sample(P_SINGLE_PLAYER_SAMPLE).map(&mut push).unwrap_or(()),
+                1 => param(P_MULTI_PLAYER_MAPPING).map(|id| push(Sound::Mapping { drum: false, id })).unwrap_or(()),
+                2 => param(P_SUBTRACKS_MAPPING).map(|id| push(Sound::Mapping { drum: true, id })).unwrap_or(()),
+                4 => sample(P_GRAINER_SAMPLE).map(&mut push).unwrap_or(()),
                 5 => {
-                    for (i, p) in P_WAVETABLE.iter().enumerate() {
-                        if let Some(id) = param(*p) {
-                            push(Sound::Wavetable { oscillator: i as u8 + 1, id });
-                        }
+                    for (i, p) in P_WAVEFINDER_WAVETABLE.into_iter().enumerate() {
+                        wavetable(p, Some(i as u8 + 1)).map(&mut push).unwrap_or(());
                     }
                 }
+                6 => wavetable(P_WAVESWARMER_WAVETABLE, None).map(&mut push).unwrap_or(()),
+                7 => sample(P_STRETCHER_SAMPLE).map(&mut push).unwrap_or(()),
                 _ => {}
             }
         }
@@ -622,19 +681,18 @@ fn attach_track_uses(sounds: &[(u32, u8, Sound)], samples: &mut [ProjectSample],
     };
     for &(kit, track, sound) in sounds {
         match sound {
-            Sound::OneShot(id) => {
+            Sound::Sample { machine, id } => {
                 if let Some(s) = samples.iter_mut().find(|s| s.id == id) {
-                    add(&mut s.uses, use_of(kit, track, "One-Shot"));
+                    add(&mut s.uses, use_of(kit, track, machine));
                 }
             }
-            Sound::Wavetable { oscillator, id } => {
+            Sound::Wavetable { machine, oscillator, id } => {
                 if let Some(w) = wavetables.iter_mut().find(|w| w.id == id) {
-                    add(&mut w.uses, SoundUse { oscillator: Some(oscillator), ..use_of(kit, track, "Wavetable") });
+                    add(&mut w.uses, SoundUse { oscillator, ..use_of(kit, track, machine) });
                 }
             }
-            Sound::Multi(id) | Sound::Drum(id) => {
-                let drum = matches!(sound, Sound::Drum(_));
-                let machine = if drum { "Drum" } else { "Multi" };
+            Sound::Mapping { drum, id } => {
+                let machine = if drum { tvpst::SUBTRACKS } else { tvpst::MULTI_PLAYER };
                 let Some(m) = mappings.iter_mut().find(|m| m.id == id) else { continue };
                 add(&mut m.uses, use_of(kit, track, machine));
                 for (z, zone) in m.key_zones.iter().enumerate() {
@@ -798,7 +856,7 @@ pub fn inspect_with_progress(dir: &Path, on_progress: &mut dyn FnMut(u64, u64)) 
             factory_sample_count += 1;
             factory_sample_bytes += size;
         }
-        samples.push(ProjectSample { id, path, exists, slot_uses: uses.get(&id).copied().unwrap_or(0), uses: Vec::new() });
+        samples.push(ProjectSample { id, path, exists, slot_uses: uses.get(&id).copied().unwrap_or(0), pool_slot: pool_slot(id, false), uses: Vec::new() });
     }
     let mut wavetables = Vec::new();
     for (id, w) in tree.children("/project/data/wavetables") {
@@ -807,7 +865,7 @@ pub fn inspect_with_progress(dir: &Path, on_progress: &mut dyn FnMut(u64, u64)) 
         if exists == Some(false) {
             missing_samples += 1;
         }
-        wavetables.push(ProjectSample { id, path, exists, slot_uses: 0, uses: Vec::new() });
+        wavetables.push(ProjectSample { id, path, exists, slot_uses: 0, pool_slot: pool_slot(id, true), uses: Vec::new() });
     }
     attach_track_uses(&track_sounds(&tree), &mut samples, &mut wavetables, &mut mappings);
     let (created, last_saved, project_bytes) = folder_facts(dir);
@@ -980,14 +1038,14 @@ pub mod tests {
             (format!("{z1}/velocity_layers/0000000000/data/nominal_velocity"), Some(vec![254]), 1),
             (format!("{s1}/sample_slot"), Some(10u32.to_le_bytes().to_vec()), 1),
             (format!("{s1}/loop_mode/none"), Some(vec![]), 1),
-            // A01 track 1: Multi Demo, with a One-Shot sample left from an earlier machine.
+            // A01 track 1: Multi Player Demo, with a Single Player sample left from an earlier machine.
             kit_param(0, 104, 0, 1.0, false),
             kit_param(0, 104, 86, 0.0, false),
             kit_param(0, 104, 7, 12.0, false),
             // A01 track 3: Demo as a drum set: sample 10 on both its zones.
             kit_param(0, 304, 0, 2.0, false),
             kit_param(0, 304, 168, 0.0, false),
-            // B02 track 2: no machine set = One-Shot, gone.wav.
+            // B02 track 2: no machine set = Single Player, gone.wav.
             kit_param(17, 204, 7, 12.0, false),
             // Ignored: track 9 is not an audio track, node 05 is not the machine, sample 99 does not exist.
             kit_param(0, 904, 7, 14.0, false),
@@ -1010,6 +1068,16 @@ pub mod tests {
             ("/project/data/info/data/saved_project_name/some", Some(name.as_bytes()), 1),
         ];
         write_sst(&d.join("000002.sst"), &entries, 4);
+    }
+
+    #[test]
+    fn pool_slots_as_the_device_shows_them() {
+        assert_eq!(pool_slot(38, false).as_deref(), Some("038"));
+        assert_eq!(pool_slot(1023, false).as_deref(), Some("1023"));
+        assert_eq!(pool_slot(21, true).as_deref(), Some("W021"));
+        for (id, wt) in [(0, false), (1024, false), (8191, false), (0, true), (128, true)] {
+            assert_eq!(pool_slot(id, wt), None, "{id}");
+        }
     }
 
     #[test]
@@ -1103,10 +1171,10 @@ pub mod tests {
             let s = info.samples.iter().find(|s| s.path.ends_with(path)).unwrap();
             s.uses.iter().map(SoundUse::label).collect::<Vec<_>>()
         };
-        assert_eq!(labels("Demo_C4_v127.wav"), ["A01 track 1 (Multi)", "A01 track 3 subtrack 1 (Drum)", "A01 track 3 subtrack 2 (Drum)"]);
-        assert_eq!(labels("gone.wav"), ["B02 track 2 (One-Shot)"], "the One-Shot parameter of a Multi track is not read");
+        assert_eq!(labels("Demo_C4_v127.wav"), ["A01 track 1 (Multi Player)", "A01 track 3 subtrack 1 (Subtracks)", "A01 track 3 subtrack 2 (Subtracks)"]);
+        assert_eq!(labels("gone.wav"), ["B02 track 2 (Single Player)"], "the Single Player parameter of a Multi Player track is not read");
         assert!(labels("kick.wav").is_empty());
-        assert_eq!(m.uses.iter().map(SoundUse::label).collect::<Vec<_>>(), ["A01 track 1 (Multi)", "A01 track 3 (Drum)"]);
+        assert_eq!(m.uses.iter().map(SoundUse::label).collect::<Vec<_>>(), ["A01 track 1 (Multi Player)", "A01 track 3 (Subtracks)"]);
     }
 
     /// A `ProjectV19` value: tag byte, varint length, text (lengths < 128 here).
@@ -1185,7 +1253,7 @@ pub mod tests {
             ("/project/data/wavetables".into(), Some(vec![]), 1),
             ("/project/data/wavetables/0000000001".into(), Some(b"User/Wavetables/Set/born.wav".to_vec()), 1),
             ("/project/data/wavetables/0000000002".into(), Some(b"User/Wavetables/Set/gone.wav".to_vec()), 1),
-            // A01: track 1 Multi Demo, track 2 Drum New. A03 track 6: Wavetable, both oscillators.
+            // A01: track 1 Multi Player Demo, track 2 Subtracks New. A03 track 6: Wavefinder, both oscillators.
             kit_param(0, 104, 0, 1.0, true),
             kit_param(0, 104, 86, 0.0, true),
             kit_param(0, 204, 0, 2.0, true),
@@ -1193,6 +1261,17 @@ pub mod tests {
             kit_param(2, 604, 0, 5.0, true),
             kit_param(2, 604, 940, 2.0, true),
             kit_param(2, 604, 941, 1.0, true),
+            // A04: track 1 Grainer, track 2 Stretcher, both on kick.wav (with a stale Single Player
+            // sample on track 1), track 3 Waveswarmer on born.wav, track 4 MIDI (nothing).
+            kit_param(3, 104, 0, 4.0, true),
+            kit_param(3, 104, 715, 3.0, true),
+            kit_param(3, 104, 7, 2.0, true),
+            kit_param(3, 204, 0, 7.0, true),
+            kit_param(3, 204, 1136, 3.0, true),
+            kit_param(3, 304, 0, 6.0, true),
+            kit_param(3, 304, 1045, 1.0, true),
+            kit_param(3, 404, 0, 3.0, true),
+            kit_param(3, 404, 7, 2.0, true),
         ];
         let refs: Vec<(&str, Option<&[u8]>, u64)> = entries.iter().map(|(k, v, s)| (k.as_str(), v.as_deref(), *s)).collect();
         write_sst(&proj.join("000020.sst"), &refs, 4);
@@ -1239,13 +1318,16 @@ pub mod tests {
         assert_eq!(demo.key_zones[1].velocity_layers[0].sample_slots[0].loop_mode, None);
         assert_eq!(info.mappings[1].sample_ids, [2, 3], "the empty pad holds no sample");
         assert_eq!(info.samples.iter().map(|s| s.slot_uses).collect::<Vec<_>>(), [2, 1, 1]);
+        assert_eq!(info.samples[0].pool_slot.as_deref(), Some("001"));
+        assert_eq!(info.wavetables[1].pool_slot.as_deref(), Some("W002"));
 
         let labels = |s: &ProjectSample| s.uses.iter().map(SoundUse::label).collect::<Vec<_>>();
-        assert_eq!(labels(&info.samples[0]), ["A01 track 1 (Multi)"], "two zones of the same track, listed once");
-        assert_eq!(labels(&info.samples[1]), ["A01 track 2 subtrack 2 (Drum)"]);
-        assert_eq!(labels(&info.wavetables[1]), ["A03 track 6 oscillator 1 (Wavetable)"]);
-        assert_eq!(labels(&info.wavetables[0]), ["A03 track 6 oscillator 2 (Wavetable)"]);
-        assert_eq!(info.mappings[1].uses.iter().map(SoundUse::label).collect::<Vec<_>>(), ["A01 track 2 (Drum)"]);
+        assert_eq!(labels(&info.samples[0]), ["A01 track 1 (Multi Player)"], "two zones of the same track, listed once");
+        assert_eq!(labels(&info.samples[1]), ["A01 track 2 subtrack 2 (Subtracks)"], "stale Single Player samples are not read");
+        assert_eq!(labels(&info.samples[2]), ["A01 track 2 subtrack 3 (Subtracks)", "A04 track 1 (Grainer)", "A04 track 2 (Stretcher)"]);
+        assert_eq!(labels(&info.wavetables[1]), ["A03 track 6 oscillator 1 (Wavefinder)"]);
+        assert_eq!(labels(&info.wavetables[0]), ["A03 track 6 oscillator 2 (Wavefinder)", "A04 track 3 (Waveswarmer)"]);
+        assert_eq!(info.mappings[1].uses.iter().map(SoundUse::label).collect::<Vec<_>>(), ["A01 track 2 (Subtracks)"]);
     }
 
     #[test]
@@ -1319,7 +1401,10 @@ pub mod tests {
         let root = synthetic_card("dup");
         let src = root.join("User/Projects/DEMO");
         fs::write(src.join("LOCK"), "").unwrap();
+        // Left by an interrupted copy of an older version: shows up on the device as a broken project.
+        fs::create_dir_all(root.join("User/Projects/OLD.tontools-part")).unwrap();
         let copy = duplicate(&src, " DEMO COPY ").unwrap();
+        assert!(!root.join("User/Projects/OLD.tontools-part").exists(), "leftover work folder removed");
         assert_eq!(copy, root.join("User/Projects/DEMO COPY"), "name trimmed");
         let names = |d: &Path| {
             let mut v: Vec<String> = fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
@@ -1327,7 +1412,7 @@ pub mod tests {
             v
         };
         assert_eq!(names(&copy), names(&src));
-        assert!(!root.join("User/Projects/DEMO COPY.tontools-part").exists());
+        assert!(!root.join(DUPLICATE_WORK_DIR).exists(), "work folder removed");
         let info = inspect(&copy).unwrap();
         assert_eq!(info.name, "DEMO COPY");
         assert_eq!(info.samples.len(), 4, "the copy reads like the original");

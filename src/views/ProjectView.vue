@@ -203,9 +203,16 @@ function toggle(id: number) {
 
           <div class="panel flex flex-col gap-2.5" v-if="store.missing.length">
             <h3>Missing samples</h3>
-            <div class="text-fg-dim">Referenced by the project but not found on the card. The Tonverk will play silence for these.</div>
+            <div class="text-fg-dim">
+              Referenced by the project but not found on the card. The Tonverk will play silence for these, unless no track plays them: those
+              only sit in the project's pool (sample locks on sequencer steps are not read).
+            </div>
             <div class="list-box max-h-50 tabular-nums">
-              <div v-for="s in store.missing" :key="s.path" class="truncate" :title="s.path">{{ s.path }}</div>
+              <div v-for="s in store.missing" :key="s.path" class="flex gap-2.5" :title="s.path">
+                <span class="w-10 shrink-0 text-fg-dim">{{ s.pool_slot ?? "" }}</span>
+                <span class="truncate flex-1">{{ s.path }}</span>
+                <span class="text-fg-dim shrink-0" v-if="!s.uses.length && store.info.mappings_decoded">no track plays it</span>
+              </div>
             </div>
           </div>
 
@@ -287,6 +294,7 @@ function toggle(id: number) {
             <table class="table">
               <thead>
                 <tr>
+                  <th class="w-[52px]" title="Slot in the project's sample pool, as the Tonverk shows it">Pool</th>
                   <th>Path on the card</th>
                   <th>Played on</th>
                   <th class="num" v-if="store.info.mappings_decoded">Slots</th>
@@ -295,6 +303,7 @@ function toggle(id: number) {
               </thead>
               <tbody>
                 <tr v-for="s in store.info.samples" :key="s.id" :class="{ 'text-bad': s.exists === false }">
+                  <td class="tabular-nums" :title="s.pool_slot ? '' : 'Loaded with a multi-sample or drum set, outside the pool'">{{ s.pool_slot ?? "—" }}</td>
                   <td class="tabular-nums truncate" :title="s.path">{{ s.path }}</td>
                   <td class="tabular-nums truncate" :title="placesTitle(s.uses)">
                     <template v-if="s.uses.length">{{ places(s.uses) }}</template>
@@ -313,6 +322,7 @@ function toggle(id: number) {
             <table class="table">
               <thead>
                 <tr>
+                  <th class="w-[52px]" title="Slot in the project's wavetable pool, as the Tonverk shows it">Pool</th>
                   <th>Path on the card</th>
                   <th>Played on</th>
                   <th class="w-[72px]">On card</th>
@@ -320,6 +330,7 @@ function toggle(id: number) {
               </thead>
               <tbody>
                 <tr v-for="w in store.info.wavetables" :key="w.id" :class="{ 'text-bad': w.exists === false }">
+                  <td class="tabular-nums">{{ w.pool_slot ?? "—" }}</td>
                   <td class="tabular-nums truncate" :title="w.path">{{ w.path }}</td>
                   <td class="tabular-nums truncate" :title="placesTitle(w.uses)">
                     <template v-if="w.uses.length">{{ places(w.uses) }}</template>

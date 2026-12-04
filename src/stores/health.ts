@@ -1,11 +1,12 @@
 import { defineStore } from "pinia";
 import { computed, ref, watch } from "vue";
 import { api } from "../api";
-import type { HealthProgress, HealthReport, IssueKind } from "../types";
+import type { HealthProgress, HealthReport, Issue, IssueKind } from "../types";
 import { useCardStore } from "./card";
 
 export const KIND_LABEL: Record<IssueKind, string> = {
   missing_project_sample: "Samples and wavetables missing from projects",
+  unplayed_missing_project_sample: "Missing samples and wavetables no track plays",
   missing_mapping_source: "Multi-sample source files gone",
   missing_elmulti_sample: "Samples missing from .elmulti files",
   unreadable_elmulti: "Unreadable .elmulti files",
@@ -23,6 +24,8 @@ export const KIND_LABEL: Record<IssueKind, string> = {
 export const KIND_HINT: Record<IssueKind, string> = {
   missing_project_sample:
     "The project will play silence for these. Put the file back or reload the sound on the Tonverk. The pattern and track come from each pattern's sound settings, read the way Tontools understands them (Elektron does not document this).",
+  unplayed_missing_project_sample:
+    "Still in the project's sample or wavetable pool, but no track's sound uses them, so nothing goes silent. The Tonverk still reports them as missing: unload them from the pool on the device to clear the message. Sample locks on sequencer steps are not read, so check those patterns before unloading.",
   missing_mapping_source: "The project still holds its own copy of the multi-sample, so it plays, but the .elmulti it came from is gone.",
   missing_elmulti_sample: "The multi-sample references a file that is not next to it. Those key zones will be silent.",
   unreadable_elmulti: "The file could not be parsed. Open it in Edit or fix it by hand.",
@@ -47,9 +50,60 @@ export const useHealthStore = defineStore("health", () => {
   const stale = ref(false);
   const checking = ref(false);
   const error = ref<string | null>(null);
-  const openKind = ref<IssueKind | null>(null);
+  /** The finding groups unfolded, any number at once. */
+  const openKinds = ref<Set<IssueKind>>(new Set());
   const progress = ref<HealthProgress | null>(null);
+  /** Search over the findings and the unused list: every word must appear (case ignored). */
+  const query = ref("");
+  /** Groups the user folded during the current search (they all open while searching). */
+  const closedWhileSearching = ref<Set<IssueKind>>(new Set());
   let listening = false;
+
+  const terms = computed(() => query.value.toLowerCase().split(/\s+/).filter(Boolean));
+  const searching = computed(() => terms.value.length > 0);
+  watch(query, () => (closedWhileSearching.value = new Set()));
+
+  /** The text a finding is searched in: path, detail (project, .elmulti or preset), places, same-name files. */
+  const haystacks = computed(() => {
+    const m = new Map<Issue, string>();
+    for (const i of report.value?.issues ?? []) m.set(i, [i.path, i.detail, ...i.places, ...i.found_at].join("\n").toLowerCase());
+    return m;
+  });
+  const matches = (text: string) => terms.value.every((t) => text.includes(t));
+
+  /** Findings matching the search, by kind. */
+  const shown = computed(() => {
+    const out = new Map<IssueKind, Issue[]>();
+    for (const i of report.value?.issues ?? []) {
+      if (searching.value && !matches(haystacks.value.get(i) ?? "")) continue;
+      const list = out.get(i.kind);
+      if (list) list.push(i);
+      else out.set(i.kind, [i]);
+    }
+    return out;
+  });
+  /** The groups to list: every kind, or while searching those with a match. */
+  const kinds = computed(() => (report.value?.by_kind ?? []).filter((k) => !searching.value || shown.value.has(k.kind)));
+  const unusedShown = computed(() => {
+    const all = report.value?.unused ?? [];
+    return searching.value ? all.filter((u) => matches(u.rel.toLowerCase())) : all;
+  });
+
+  function isOpen(kind: IssueKind) {
+    return searching.value ? !closedWhileSearching.value.has(kind) : openKinds.value.has(kind);
+  }
+  function toggle(kind: IssueKind) {
+    const set = new Set(searching.value ? closedWhileSearching.value : openKinds.value);
+    if (!set.delete(kind)) set.add(kind);
+    if (searching.value) closedWhileSearching.value = set;
+    else openKinds.value = set;
+  }
+  const allOpen = computed(() => kinds.value.length > 0 && kinds.value.every((k) => isOpen(k.kind)));
+  function toggleAll() {
+    const all = kinds.value.map((k) => k.kind);
+    if (searching.value) closedWhileSearching.value = allOpen.value ? new Set(all) : new Set();
+    else openKinds.value = allOpen.value ? new Set() : new Set(all);
+  }
 
   const percent = computed(() => {
     const p = progress.value;
@@ -69,7 +123,7 @@ export const useHealthStore = defineStore("health", () => {
       if (d.kind === "finished") {
         report.value = d;
         stale.value = false;
-        openKind.value = null;
+        openKinds.value = new Set();
       } else {
         report.value = null;
         error.value = d.message;
@@ -111,8 +165,11 @@ export const useHealthStore = defineStore("health", () => {
   }
 
   function issuesOf(kind: IssueKind) {
-    return report.value?.issues.filter((i) => i.kind === kind) ?? [];
+    return shown.value.get(kind) ?? [];
   }
 
-  return { card, report, stale, checking, error, openKind, progress, percent, detect, check, markStale, issuesOf };
+  return {
+    card, report, stale, checking, error, progress, percent, query, searching, kinds, unusedShown,
+    detect, check, markStale, issuesOf, isOpen, toggle, allOpen, toggleAll,
+  };
 });

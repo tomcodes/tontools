@@ -58,7 +58,7 @@ const pianoKeys = computed(() => {
     return { code, offset, black: true, left: before * w - w * 0.3, width: w * 0.6 };
   });
 });
-/** Drum presets: one group of sections per pad, one pad shown at a time. */
+/** Subtracks presets: one group of sections per pad, one pad shown at a time. */
 const pads = computed(() => [...new Set((store.setup?.sections ?? []).map((x) => x.group).filter((g) => g))]);
 const padChoice = ref(0);
 const shownPad = computed(() => Math.min(padChoice.value, Math.max(0, pads.value.length - 1)));
@@ -330,7 +330,7 @@ onUnmounted(() => {
                 <span class="w-4 shrink-0"></span>
                 <Square v-if="store.playing && store.selected === r.key" class="icon shrink-0" />
                 <template v-else-if="isPreset(r.key)">
-                  <Drum v-if="store.metas.get(r.key)?.preset?.machine === 'Drum'" class="icon shrink-0" :class="store.cursor === r.key ? '' : 'text-fg-dim'" />
+                  <Drum v-if="store.metas.get(r.key)?.preset?.machine === 'Subtracks'" class="icon shrink-0" :class="store.cursor === r.key ? '' : 'text-fg-dim'" />
                   <KeyboardMusic v-else class="icon shrink-0" :class="store.cursor === r.key ? '' : 'text-fg-dim'" />
                 </template>
                 <FileAudio v-else class="icon shrink-0" :class="store.cursor === r.key ? '' : 'text-fg-dim'" />
@@ -359,7 +359,7 @@ onUnmounted(() => {
 
         <div class="panel flex flex-col gap-2.5" v-if="store.selected && selectedIsPreset">
           <div class="flex items-center gap-2.5 min-w-0">
-            <Drum v-if="store.metas.get(store.selected)?.preset?.machine === 'Drum'" class="icon shrink-0 text-fg-dim" />
+            <Drum v-if="store.metas.get(store.selected)?.preset?.machine === 'Subtracks'" class="icon shrink-0 text-fg-dim" />
             <KeyboardMusic v-else class="icon shrink-0 text-fg-dim" />
             <div class="flex flex-col min-w-0 flex-1" :title="store.selected">
               <span class="break-all">{{ fileName(store.selected) }}</span>

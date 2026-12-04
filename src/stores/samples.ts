@@ -373,7 +373,7 @@ export const useSamplesStore = defineStore("samples", () => {
   }
 
   /** The preset shown is a drum kit (known from its listing before it is armed). */
-  const isDrum = computed(() => (armed.value?.machine ?? (selected.value ? metas.value.get(selected.value)?.preset?.machine : null)) === "Drum");
+  const isDrum = computed(() => (armed.value?.machine ?? (selected.value ? metas.value.get(selected.value)?.preset?.machine : null)) === "Subtracks");
 
   /** The note a key plays: on a kit, the pitch of its pad; else its place on the piano at the current
    *  octave. Null for a key that plays nothing (a black key or a missing pad on a kit). */

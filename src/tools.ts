@@ -81,7 +81,7 @@ export interface ToolGroup {
 
 export const TOOL_GROUPS: ToolGroup[] = [
   { name: "Multi-samples", hint: "From a VST render to a multi-sample on the card, step by step." },
-  { name: "Drum kits", hint: "Drum sets for the Drum machine, built from the samples on the card." },
+  { name: "Drum kits", hint: "Drum sets for the Subtracks machine, built from the samples on the card." },
   { name: "SD Card · Inspect", hint: "Read only: these work on a write-protected card too." },
   { name: "SD Card · Fix", hint: "These change files on the card. Back it up first." },
   { name: "SD Card · Backup", hint: "Keep a copy of the whole card on disk." },

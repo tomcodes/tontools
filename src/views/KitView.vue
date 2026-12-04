@@ -190,7 +190,7 @@ onUnmounted(() => {
               </div>
             </div>
             <div class="text-fg-dim text-[12px]">
-              Keys {{ keyLabel(DRUM_KEYS[0]) }} to {{ keyLabel(DRUM_KEYS[DRUM_KEYS.length - 1]) }} play pads 1 to 8, or click a pad<template v-if="midi.current">, or C4 to C5 on the MIDI keyboard</template>. Only the samples are heard: the Drum machine's settings on the device are left out.
+              Keys {{ keyLabel(DRUM_KEYS[0]) }} to {{ keyLabel(DRUM_KEYS[DRUM_KEYS.length - 1]) }} play pads 1 to 8, or click a pad<template v-if="midi.current">, or C4 to C5 on the MIDI keyboard</template>. Only the samples are heard: the Subtracks machine's settings on the device are left out.
             </div>
           </div>
 

@@ -202,7 +202,7 @@ const LFO: &[(&str, &str, Kind)] = &[
 ];
 
 /// A machine's envelopes, filter, LFOs and velocity / key tracking routes, under `prefix`, in `group`.
-/// One oscillator of the Wavetable machine: its wavetable (file name; the path is in `key`'s
+/// One oscillator of the Wavefinder machine: its wavetable (file name; the path is in `key`'s
 /// value), position, tune, level and the modulation the machine applies to it (time, shape, depth
 /// on position and level). Off when it has no wavetable or its level is 0.
 fn oscillator_section(p: &Params, n: u8) -> Section {
@@ -396,11 +396,11 @@ pub fn read(path: &Path) -> Result<PresetSetup, String> {
     let machine = tvpst::machine_name(&id).to_owned();
     let mut sections = Vec::new();
     match machine.as_str() {
-        "Multi" | "One-Shot" | "Grainer" | "Wavetable" => {
+        tvpst::MULTI_PLAYER | tvpst::SINGLE_PLAYER | tvpst::GRAINER | tvpst::WAVEFINDER => {
             let prefix = match machine.as_str() {
-                "Multi" => "gen_multi_",
-                "One-Shot" => "gen_oneshot_",
-                "Wavetable" => "gen_wavetable_",
+                tvpst::MULTI_PLAYER => "gen_multi_",
+                tvpst::SINGLE_PLAYER => "gen_oneshot_",
+                tvpst::WAVEFINDER => "gen_wavetable_",
                 _ => "gen_granular_",
             };
             let mut sound = vec![];
@@ -422,14 +422,14 @@ pub fn read(path: &Path) -> Result<PresetSetup, String> {
             ));
             sound.extend(p.list("gen_", &[("portamento_enabled", "portamento", Kind::Flag), ("portamento_time", "portamento time", Kind::Pct)]));
             sections.push(Section { group: String::new(), title: "Sound".into(), active: true, params: sound });
-            if machine == "Wavetable" {
+            if machine == tvpst::WAVEFINDER {
                 for n in 1..=2 {
                     sections.push(oscillator_section(&p, n));
                 }
             }
             let vib = format!("{prefix}vibrato_");
             let vibrato = p.list(&vib, &[("depth", "depth", Kind::Pct), ("speed", "speed", Kind::Pct), ("fade", "fade", Kind::Bi)]);
-            // The Wavetable machine has no vibrato settings.
+            // The Wavefinder machine has no vibrato settings.
             if !vibrato.is_empty() {
                 sections.push(Section {
                     group: String::new(),
@@ -440,7 +440,7 @@ pub fn read(path: &Path) -> Result<PresetSetup, String> {
             }
             voice_sections(&p, prefix, "", &mut sections);
         }
-        "Drum" => {
+        tvpst::SUBTRACKS => {
             let mut sound = p.list(
                 "gen_drum_",
                 &[
@@ -563,7 +563,7 @@ mod tests {
              [parameters.gen_multi_mapping_slot]\nversion = 0\nname = 'P'\n",
         );
         let s = read(&p).unwrap();
-        assert_eq!((s.machine.as_str(), s.category.as_str(), s.tags.clone()), ("Multi", "KEYS", vec!["DARK".to_string(), "PIANO".into()]));
+        assert_eq!((s.machine.as_str(), s.category.as_str(), s.tags.clone()), (tvpst::MULTI_PLAYER, "KEYS", vec!["DARK".to_string(), "PIANO".into()]));
         let sound = section(&s, "Sound");
         assert_eq!((value(sound, "octave"), value(sound, "tune"), value(sound, "pan"), value(sound, "poly mode"), value(sound, "portamento")), ("-1", "0", "+20 %", "#2", "off"));
         assert_eq!(value(sound, "volume"), "50 %", "one-sided: a plain percentage");
@@ -606,7 +606,7 @@ mod tests {
              gen_wavetable_amp_env_decay = '0.5'\ngen_wavetable_filter_frequency = '0.25'\n",
         );
         let s = read(&p).unwrap();
-        assert_eq!(s.machine, "Wavetable");
+        assert_eq!(s.machine, tvpst::WAVEFINDER);
         assert_eq!((value(section(&s, "Sound"), "octave"), value(section(&s, "Sound"), "volume")), ("-1", "50 %"));
         let osc1 = section(&s, "Oscillator 1");
         assert!(osc1.active);
@@ -642,7 +642,7 @@ mod tests {
              [[parameters.gen_drum_mapping_slot.key-zones.velocity-layers.sample-slots]]\nsample = '/mnt/sdcard/User/Drums/kick.wav'\n",
         );
         let s = read(&p).unwrap();
-        assert_eq!(s.machine, "Drum");
+        assert_eq!(s.machine, tvpst::SUBTRACKS);
         assert_eq!(value(section(&s, "Sound"), "gain"), "100 %");
         let pad1 = section(&s, "Pad 1 (kick.wav) / Sound");
         assert_eq!((value(pad1, "volume"), value(pad1, "choke group")), ("50 %", "3"));

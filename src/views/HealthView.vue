@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowRight, HeartPulse } from "lucide-vue-next";
+import { ArrowRight, HeartPulse, Search } from "lucide-vue-next";
 import { onMounted } from "vue";
 import { KIND_HINT, KIND_LABEL, useHealthStore } from "../stores/health";
 import { useCardStore } from "../stores/card";
@@ -15,9 +15,6 @@ onMounted(store.detect);
 
 const SHOWN = 300;
 
-function toggle(kind: IssueKind) {
-  store.openKind = store.openKind === kind ? null : kind;
-}
 
 /** The tool that fixes a kind of finding, linked from its row. */
 const FIX: Partial<Record<IssueKind, { tool: ToolId; label: string }>> = {
@@ -92,32 +89,47 @@ const SEVERITY_CLASS: Record<string, string> = { error: "text-bad", warning: "te
           </div>
 
           <div class="panel flex flex-col gap-2.5">
-            <h3>Findings</h3>
+            <div class="flex items-center gap-2.5">
+              <h3 class="flex-1">Findings</h3>
+              <button v-if="store.kinds.length > 1" class="py-0.5 px-2 text-[12px]" @click="store.toggleAll()">
+                {{ store.allOpen ? "Collapse all" : "Expand all" }}
+              </button>
+            </div>
+            <div class="relative" v-if="store.report.by_kind.length || store.report.unused.length">
+              <Search class="icon absolute left-2.5 top-1/2 -translate-y-1/2 text-fg-dim" />
+              <input v-model="store.query" class="w-full pl-8" placeholder="Search by project, sample, preset, pattern…" @keydown.esc="store.query = ''" />
+            </div>
             <div class="text-fg-dim" v-if="!store.report.by_kind.length">Nothing to report: every reference resolves and the card is clean.</div>
-            <div v-for="k in store.report.by_kind" :key="k.kind" class="border-t border-bg-3 first-of-type:border-t-0 py-1.5">
-              <div class="group flex gap-2.5 items-center cursor-pointer" @click="toggle(k.kind)">
+            <div class="text-fg-dim" v-else-if="!store.kinds.length">No finding matches the search.</div>
+            <div v-for="k in store.kinds" :key="k.kind" class="border-t border-bg-3 first-of-type:border-t-0 py-1.5">
+              <div class="group flex gap-2.5 items-center cursor-pointer" @click="store.toggle(k.kind)">
                 <span class="text-[10px] uppercase tracking-[.06em] px-1.5 py-px rounded-[3px] bg-bg-3 w-16 text-center" :class="SEVERITY_CLASS[k.severity]">{{ k.severity }}</span>
                 <span class="flex-1 group-hover:text-accent">{{ KIND_LABEL[k.kind] }}</span>
-                <span class="tabular-nums text-fg-dim">{{ k.count }}<template v-if="k.bytes"> · {{ formatBytes(k.bytes) }}</template></span>
+                <span class="tabular-nums text-fg-dim">
+                  <template v-if="store.searching">{{ store.issuesOf(k.kind).length }} of </template>{{ k.count }}<template v-if="k.bytes && !store.searching"> · {{ formatBytes(k.bytes) }}</template>
+                </span>
                 <button v-if="FIX[k.kind]" class="py-0.5 px-2 text-[12px]" @click.stop="openTool(FIX[k.kind]!.tool)">
                   {{ FIX[k.kind]!.label }}<ArrowRight class="icon" />
                 </button>
-                <span class="text-fg-dim">{{ store.openKind === k.kind ? "▾" : "▸" }}</span>
+                <span class="text-fg-dim">{{ store.isOpen(k.kind) ? "▾" : "▸" }}</span>
               </div>
-              <template v-if="store.openKind === k.kind">
+              <template v-if="store.isOpen(k.kind)">
                 <div class="text-fg-dim mt-1 mb-1.5 ml-[74px]">{{ KIND_HINT[k.kind] }}</div>
                 <div class="list-box max-h-80 tabular-nums">
                   <div
                     v-for="i in store.issuesOf(k.kind).slice(0, SHOWN)"
                     :key="i.path"
                     class="grid grid-cols-[minmax(0,3fr)_minmax(0,2fr)] gap-x-3"
-                    :title="[i.path, i.detail, ...i.places].join('\n')"
+                    :title="[i.path, i.detail, ...i.places, ...i.found_at.map((f) => `same name at ${f}`)].join('\n')"
                   >
                     <span class="truncate">{{ i.path }}</span>
                     <span class="text-fg-dim truncate text-right">{{ i.detail }}</span>
                     <span v-if="i.places.length" class="col-span-2 text-fg-dim truncate pl-3 mb-0.5">on {{ i.places.join(", ") }}</span>
+                    <span v-if="i.found_at.length" class="col-span-2 text-fg-dim truncate pl-3 mb-0.5">
+                      same name at {{ i.found_at[0] }}<template v-if="i.found_at.length > 1"> (and {{ i.found_at.length - 1 }}{{ i.found_at.length === 5 ? "+" : "" }} other place{{ i.found_at.length > 2 ? "s" : "" }})</template>
+                    </span>
                   </div>
-                  <div class="text-fg-dim" v-if="k.count > SHOWN">… and {{ k.count - SHOWN }} more</div>
+                  <div class="text-fg-dim" v-if="store.issuesOf(k.kind).length > SHOWN">… and {{ store.issuesOf(k.kind).length - SHOWN }} more</div>
                 </div>
               </template>
             </div>
@@ -129,14 +141,17 @@ const SEVERITY_CLASS: Record<string, string> = { error: "text-bad", warning: "te
               Audio files under User that no project, .elmulti or preset references, largest first. Not junk: a sample library
               you browse from the Tonverk is "unused" until a project loads something from it.
             </div>
-            <div class="list-box max-h-80 tabular-nums" v-if="store.report.unused.length">
-              <div v-for="u in store.report.unused.slice(0, SHOWN)" :key="u.rel" class="grid grid-cols-[minmax(0,3fr)_minmax(0,2fr)] gap-3" :title="u.rel">
+            <div class="text-fg-dim tabular-nums" v-if="store.searching && store.report.unused.length">
+              {{ store.unusedShown.length }} of {{ store.report.unused.length }} match the search.
+            </div>
+            <div class="list-box max-h-80 tabular-nums" v-if="store.unusedShown.length">
+              <div v-for="u in store.unusedShown.slice(0, SHOWN)" :key="u.rel" class="grid grid-cols-[minmax(0,3fr)_minmax(0,2fr)] gap-3" :title="u.rel">
                 <span class="truncate">{{ u.rel }}</span>
                 <span class="text-fg-dim text-right">{{ formatBytes(u.size) }}</span>
               </div>
-              <div class="text-fg-dim" v-if="store.report.unused.length > SHOWN">… and {{ store.report.unused.length - SHOWN }} more</div>
+              <div class="text-fg-dim" v-if="store.unusedShown.length > SHOWN">… and {{ store.unusedShown.length - SHOWN }} more</div>
             </div>
-            <div class="text-fg-dim" v-else>Every audio file is referenced by a project or a multi-sample.</div>
+            <div class="text-fg-dim" v-else-if="!store.report.unused.length">Every audio file is referenced by a project or a multi-sample.</div>
           </div>
         </template>
         <div class="text-fg-dim" v-else-if="!store.checking && !store.error">Pick the card and run the check.</div>

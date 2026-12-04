@@ -160,22 +160,30 @@ none), drawn in the Lucide style.
    layers, sample slots, loop and trim fields, and `loaded_from` = source `.elmulti`/`.eldrum` as a device path
    `/mnt/sdcard/…`, exposed relative to the card root and checked for existence; the layout is documented at the top of the file) into
    `ProjectInfo { dir, name, version_tag, firmware, format_supported, mappings_decoded, card_root, samples[], wavetables[], mappings[], missing_samples, warnings, created,
-   last_saved, project_bytes, user/factory_sample_bytes/count, patterns, sequences, songs }`.
+   last_saved, project_bytes, user/factory_sample_bytes/count, patterns, sequences, songs }`. Each sample and wavetable
+   carries its `pool_slot` as the device shows it (the id is the slot: sample `038`, wavetable `W021`; pools of 1023 and
+   127, manual 5.2.6; ids from 8191 down are samples an instrument brought, outside the pool: `None`), shown in a "Pool"
+   column; the missing list marks the ones no track plays.
    **Where a sound plays** (`SoundUse { pattern, track, machine, subtrack, oscillator }`, on every sample, wavetable and
    multi-sample as `uses`, shown as "Played on" and in the Health Check): read from the kits, one per pattern (kit n =
    pattern n, `A01` = 0 … `H16` = 127), `/project/data/kits/<k>/data/presets/<TTNN>/data/parameters/<p>` = an `f32`
    (`/data/data` under it in `ProjectV15`); node `TT04` = the machine of track TT, audio tracks 1-8 only. Parameter 0 =
-   machine (absent = 0 One-Shot, 1 Multi, 2 Drum, 5 Wavetable), then One-Shot 7 → `samples`, Multi 86 / Drum 168 →
-   `sample_mappings`, Wavetable 940 / 941 → `wavetables` (oscillators 1 / 2). Only the current machine's parameter is
+   SRC machine, named as in the manual (OS 1.5.0, appendix A.2; `tvpst::machine_name`, constants `tvpst::SINGLE_PLAYER`…),
+   with the parameter holding its sound: 0 Single Player (also when absent) 7 → `samples`, 1 Multi Player 86 / 2 Subtracks
+   168 → `sample_mappings`, 3 MIDI none, 4 Grainer 715 → `samples`, 5 Wavefinder 940 / 941 → `wavetables` (oscillators
+   1 / 2), 6 Waveswarmer 1045 → `wavetables`, 7 Stretcher 1136 → `samples` (3, 4, 6, 7 and their parameters from a
+   community study of 1.5.0 projects, one machine per track). Only the current machine's parameter is
    read (a kit keeps the others), a number naming no table entry is ignored, a drum subtrack = the key zone holding the
    sample (checked on real drum sets: `8_Clave…` on subtrack 8). Undocumented by Elektron, deduced from real projects
-   and stated in the UI. Not read: the Grainer's sample parameter, sample locks on sequencer steps. When the project
+   and stated in the UI. Not read: sample locks on sequencer steps. When the project
    sits in `<card>/User/Projects/`, each sample is checked for existence on the card and weighed. Dates come from
    the folder, not the database: `IDENTITY` mtime = creation (written once), newest of `CURRENT` and `*.sst` =
    last save. A multi-sample loaded on several tracks is stored once per track; the view marks repeated names `×n`. Kits, presets and
    sequencer data are not decoded. Commands: `list_projects(card)`, `inspect_project(dir)`,
-   `duplicate_project(dir, new_name)` (plain copy of the folder next to itself through a `.tontools-part` temp
-   folder, mtimes kept; samples are shared, not copied), `rename_project(dir, new_name)` (folder rename),
+   `duplicate_project(dir, new_name)` (plain copy of the folder next to itself through the work folder
+   `<card>/.tontools-duplicate/<name>`, never inside `Projects/`: the device lists every folder there as a project and fails
+   to open one that is not; `<name>.tontools-part` folders older versions left in `Projects/` are removed on the way;
+   mtimes kept; samples are shared, not copied), `rename_project(dir, new_name)` (folder rename),
    `active_project(card)`. Names are checked case-insensitively against sibling folders (exFAT). The card's
    `.system/active_project` is another RocksDB database (`ActiveDbV2`): its
    `/project/data/info/data/saved_project_name/some` is the project loaded on the device, which remembers it by
@@ -194,16 +202,25 @@ none), drawn in the Lucide style.
    a thread and emits `health-progress` { phase, done, total } then `health-done`): reads every
    project (`project::inspect`), every `.elmulti` (`elmulti::read`), every preset (`.tvpst` under `User/` and the factory ones under
    `Elektron/`, `tvpst::references`: TOML, files referenced by absolute `/mnt/sdcard/…` path, every such string taken as
-   a reference; checked on the 175 factory presets: One-Shot, Multi and Drum machines) and every WAV header (`wav::peek_format`, a
+   a reference; checked on the 175 factory presets: Single Player, Multi Player and Subtracks machines) and every WAV header (`wav::peek_format`, a
    tolerant RIFF walk because hound chokes on odd-sized chunks), and reports `Issue { kind, severity, path, detail,
-   size }` grouped in `by_kind`. Kinds: `missing_project_sample`, `missing_mapping_source`, `missing_elmulti_sample`,
+   size }` grouped in `by_kind`. Kinds: `missing_project_sample` (played by a track, or the
+   project's multi-samples could not all be decoded), `unplayed_missing_project_sample` (warning: still in the pool, no
+   track plays it; sample locks not read; the device still reports it), `missing_mapping_source`, `missing_elmulti_sample`,
    `unreadable_elmulti`, `missing_preset_sample`, `unreadable_preset`, `unreadable_project`, `unsupported_project` (a
    format Tontools does not know: nothing it uses could be listed), `unflushed_project_log`, `unreadable_wav` (errors / warnings), `not48k`,
    `junk_file`, `asd_file` (info). `missing_project_sample` covers project wavetables too. `Issue.places` lists where a project plays a missing
-   sample or a multi-sample whose source is missing ("A02 track 5 (One-Shot)", `SoundUse::label`), shown under the row.
+   sample or a multi-sample whose source is missing ("A02 track 5 (Single Player)", `SoundUse::label`), shown under the row.
+   Every missing file (project, `.elmulti`, preset, multi-sample source) gets `Issue.found_at`: files of the same name
+   under `User/` (audio, `.elmulti`, `.eldrum`; case-insensitive), likeliest first (same parent folder name, then most
+   leading folders in common, then path order), 5 at most (`same_name_candidates`), shown as "same name at …".
+   Pool slots appear in the detail ("sample pool slot 038", "wavetable W002 of project X").
    `unused` = audio files under `User/` referenced by no project sample or wavetable table, no
    `.elmulti` slot and no preset (paths compared case-insensitively, exFAT), largest first; the UI stresses that "unused" means
-   "never loaded", not "junk". It writes nothing.
+   "never loaded", not "junk". It writes nothing. The view (`stores/health.ts`) folds each kind of finding separately
+   (any number open, "Expand all"), and a search field filters the findings (path, detail, places, same-name files) and
+   the unused list, every word required, case ignored: counts become "n of m", kinds without a match are hidden, the
+   others open (folding one only lasts for that search).
 
 6b. **Samples** (`SamplesView`, `stores/samples.ts`, `library.rs`, `decode.rs`) — browse and audition every audio
    file of the card like Ableton Live's browser: one tree on the left, folders and files mixed in natural name order
@@ -255,8 +272,8 @@ none), drawn in the Lucide style.
    Highlighting one plays nothing: `arm_preset(root, rel)` reads it as a multi-sample (`tvpst::sound`: the embedded
    `gen_multi_mapping_slot` / `gen_drum_mapping_slot`, or one key zone at C4 holding `gen_oneshot_sample_slot`;
    sample paths made relative to the card root, found as the parent of the preset's nearest `User` / `Elektron`
-   folder; Grainer and Wavetable refused, machines read from `gen_machine`: 0 One-Shot, 1 Multi, 2 Drum, 4 Grainer
-   (keys `gen_granular_*`), 5 Wavetable (`gen_wavetable_*`, two oscillators `_osc1` / `_osc2` with `gen_wavetable_slot_oscN`)), decodes the first slot of every layer (1.5 GB of f32 at most) and arms it on the audio
+   folder; Grainer, Stretcher, Wavefinder, Waveswarmer and MIDI refused, machines read from `gen_machine` (same numbering
+   as the projects): 0 Single Player, 1 Multi Player, 2 Subtracks, 4 Grainer (keys `gen_granular_*`), 5 Wavefinder (`gen_wavetable_*`, two oscillators `_osc1` / `_osc2` with `gen_wavetable_slot_oscN`)), decodes the first slot of every layer (1.5 GB of f32 at most) and arms it on the audio
    output (`live.rs`, `LiveState`). It is then played from the computer keyboard as in Ableton Live, by physical key
    (`KeyboardEvent.code`, `KEY_NOTES` in `stores/samples.ts`): the middle letter row = white keys from C3 (Q on AZERTY,
    A on QWERTY), the row above = black keys, the octave set at arming to the one whose 17 keys cover the most key zones
@@ -457,7 +474,8 @@ src/
 - backup: card saved in `card.json`, taken from an older `backup.json` source, dropped when gone; mirror then skip unchanged, scan progress phases, extras kept unless `delete_extras`, cancel between files, refuse nested folders, only a card (root or its `User` folder) as source, whole card mirrored (`User/`, `Elektron/`, `.system/`, OS root folders skipped)
 - storage: categories by extension / `Projects/`, size tree with descending children, totals and largest files, junk skipped,
   progress reported in two phases
-- project: synthetic SST written by the test helper `project::tests::write_sst`; samples and mappings decoded, deleted key dropped, missing file flagged, warning on unflushed log, refusal of non-project folders, duplicate next to the original, rename refused for the active project read from a synthetic `.system/active_project`, a `ProjectV19` project (packed samples, wavetables, multi-samples decoded whole with an empty drum pad, firmware from the tag), a real packed multi-sample decoded and a broken one falling back to its tail, unknown format reported; tracks that play each sound (Multi, Drum subtracks, One-Shot with no machine set, Wavetable oscillators; stale parameter of another machine, track 9, non-machine node and unknown number ignored), pattern names A01…H16
+- project: synthetic SST written by the test helper `project::tests::write_sst`; samples and mappings decoded, deleted key dropped, missing file flagged, warning on unflushed log, refusal of non-project folders, duplicate next to the original (work folder outside `Projects/`, old `.tontools-part` leftovers removed), pool slots, rename refused for the active project read from a synthetic `.system/active_project`, a `ProjectV19` project (packed samples, wavetables, multi-samples decoded whole with an empty drum pad, firmware from the tag), a real packed multi-sample decoded and a broken one falling back to its tail, unknown format reported; tracks that play each sound (Multi Player, Subtracks, Single Player with no machine set, Wavefinder oscillators, Grainer,
+  Stretcher, Waveswarmer, MIDI playing nothing; stale parameter of another machine, track 9, non-machine node and unknown number ignored), pattern names A01…H16
 - preview: templates stay inside the range and sorted, zone/layer selection, transposition measured on a sine, missing slot file reported, slot with a stray data byte loaded, loop sustains past the sample end, limiter
 - thin: levels follow the built-in ladder, nearest-zone picking (step 12 and 3 on a step-2 source), layer grouping
   (20→4 = thresholds 0/5/10/15, samples 2/7/12/17), end-to-end on a synthetic folder (only kept samples copied and
@@ -465,9 +483,9 @@ src/
 - loop_hint: name then folders, loop words beat one-shot words beat instruments, tempos, no false hit on notes /
   velocities or words inside words; acid (after an odd-sized data chunk), smpl and AIFF INST read
 - samples: User + factory listed without junk, any other folder listed whole relative to it, listing progress in two phases, headers read and paths off the card refused, used by .elmulti and factory
-  preset, envelope of a loaded sample, presets listed and read as their multi-sample; tvpst: Multi / Drum / One-Shot
-  presets as a multi-sample with card-relative paths, Grainer / Wavetable / empty / off-card presets refused; preset_setup: Multi sections (values, active
-  rules, FX named, controllers, arp steps, raw groups in file order), Drum pads with their samples, Wavetable oscillators, Grainer sections; live: note held then
+  preset, envelope of a loaded sample, presets listed and read as their multi-sample; tvpst: Multi Player / Subtracks / Single Player
+  presets as a multi-sample with card-relative paths, Grainer / Wavefinder / Waveswarmer / Stretcher / MIDI / empty / off-card presets refused; preset_setup: Multi Player sections (values, active
+  rules, FX named, controllers, arp steps, raw groups in file order), Subtracks pads with their samples, Wavefinder oscillators, Grainer sections; live: note held then
   released to silence, nearest zone and all-off, voice cap and mix within full scale, six-note chord limited without
   flattening the wave, device rate and channels, a drum kit plays only on its pads' notes, a swapped instrument plays the next
   notes while the old ones ring; kit: roles from name then folders (glued words, prefixes, open hats), loops / multi-sample
@@ -478,7 +496,8 @@ src/
   files planned (used and wavetable skipped), in place through the work folder, cancel leaves the card untouched,
   unreadable reference blocks the run, interrupted work folder refused, metadata chunks carried over in order with
   smpl / cue / ltxt positions rescaled and acid / INFO copied as is
-- health: synthetic card with every issue kind (presets included), a `ProjectV19` project's missing wavetable (with the track playing it) and used files, an unknown project format reported and blocking Convert to 48 kHz, Clean Up finds the same junk as the check, unused list order, junk deletion limited to junk under `User/`, odd-chunk WAV header
+- health: synthetic card with every issue kind (presets included, a missing sample no track plays), same-name files
+  found for a moved sample and a moved multi-sample source and their ranking, a `ProjectV19` project's missing wavetable (with the track playing it) and used files, an unknown project format reported and blocking Convert to 48 kHz, Clean Up finds the same junk as the check, unused list order, junk deletion limited to junk under `User/`, odd-chunk WAV header
 
 ## Windows and macOS builds
 

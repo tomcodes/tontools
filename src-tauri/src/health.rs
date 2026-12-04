@@ -6,7 +6,7 @@
 //! the file's folder) and every preset (`.tvpst`, absolute device paths, see [`crate::tvpst`]). Paths are compared case-insensitively, the card being exFAT. The only write
 //! this module offers is [`delete_junk`], which removes OS junk and Ableton `.asd` files on request.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -18,8 +18,11 @@ use crate::{backup, elmulti, project, tvpst, wav};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IssueKind {
-    /// A project references a sample that is not on the card.
+    /// A project plays a sample or wavetable that is not on the card.
     MissingProjectSample,
+    /// A sample or wavetable missing from the card, still in a project's pool but played by no
+    /// track (as far as the kits tell: sample locks on sequencer steps are not read).
+    UnplayedMissingProjectSample,
     /// A project's multi-sample was loaded from a file that is no longer on the card.
     MissingMappingSource,
     /// An `.elmulti` points at a sample slot file that does not exist next to it.
@@ -56,7 +59,7 @@ impl IssueKind {
     pub fn severity(self) -> Severity {
         match self {
             IssueKind::MissingProjectSample | IssueKind::MissingElmultiSample | IssueKind::UnreadableElmulti | IssueKind::MissingPresetSample | IssueKind::UnreadablePreset | IssueKind::UnreadableProject | IssueKind::UnsupportedProject | IssueKind::UnreadableWav => Severity::Error,
-            IssueKind::MissingMappingSource | IssueKind::UnflushedProjectLog => Severity::Warning,
+            IssueKind::UnplayedMissingProjectSample | IssueKind::MissingMappingSource | IssueKind::UnflushedProjectLog => Severity::Warning,
             IssueKind::Not48k | IssueKind::JunkFile | IssueKind::AsdFile => Severity::Info,
         }
     }
@@ -70,9 +73,48 @@ pub struct Issue {
     pub path: String,
     pub detail: String,
     pub size: u64,
-    /// Where the file is played, for a project sample: "A02 track 5 (One-Shot)"…
+    /// Where the file is played, for a project sample: "A02 track 5 (Single Player)"…
     #[serde(default)]
     pub places: Vec<String>,
+    /// For a missing file: files of the same name elsewhere under `User/`, likeliest first
+    /// ([`same_name_candidates`]), at most [`MAX_FOUND_AT`].
+    #[serde(default)]
+    pub found_at: Vec<String>,
+}
+
+impl IssueKind {
+    /// A file that should be on the card and is not.
+    fn is_missing_file(self) -> bool {
+        matches!(
+            self,
+            IssueKind::MissingProjectSample
+                | IssueKind::UnplayedMissingProjectSample
+                | IssueKind::MissingMappingSource
+                | IssueKind::MissingElmultiSample
+                | IssueKind::MissingPresetSample
+        )
+    }
+}
+
+pub const MAX_FOUND_AT: usize = 5;
+
+/// Files named like the missing `rel` (case-insensitive, exFAT) among `index` (lower-case file name
+/// → card-relative paths), likeliest first: same parent folder name, then the most leading folders
+/// in common, then path order. At most [`MAX_FOUND_AT`].
+fn same_name_candidates(rel: &str, index: &HashMap<String, Vec<String>>) -> Vec<String> {
+    let parts: Vec<String> = rel.to_lowercase().split('/').map(str::to_owned).collect();
+    let Some(name) = parts.last() else { return Vec::new() };
+    let Some(found) = index.get(name) else { return Vec::new() };
+    let parent = parts.len().checked_sub(2).map(|i| parts[i].as_str());
+    let score = |cand: &str| {
+        let c: Vec<String> = cand.to_lowercase().split('/').map(str::to_owned).collect();
+        let same_parent = c.len() >= 2 && parent == Some(c[c.len() - 2].as_str());
+        let shared = parts.iter().zip(&c).take_while(|(a, b)| a == b).count();
+        (same_parent, shared)
+    };
+    let mut out: Vec<&String> = found.iter().filter(|c| !c.eq_ignore_ascii_case(rel)).collect();
+    out.sort_by(|a, b| score(b).cmp(&score(a)).then_with(|| a.cmp(b)));
+    out.into_iter().take(MAX_FOUND_AT).cloned().collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -154,29 +196,48 @@ pub fn check_with_progress(card: &Path, mut on_progress: impl FnMut(&HealthProgr
                     Some(fw) => format!("{name} (firmware {fw})"),
                     None => name.clone(),
                 };
+                // Whether a missing file is played can only be told when every multi-sample was
+                // decoded (a sample's tracks come through them); otherwise it counts as played.
+                let missing_kind = |uses: &[project::SoundUse]| {
+                    if uses.is_empty() && info.mappings_decoded {
+                        IssueKind::UnplayedMissingProjectSample
+                    } else {
+                        IssueKind::MissingProjectSample
+                    }
+                };
                 for s in &info.samples {
                     referenced.insert(s.path.to_lowercase());
                     if s.exists == Some(false) {
+                        let kind = missing_kind(&s.uses);
                         issues.push(Issue {
-                            kind: IssueKind::MissingProjectSample,
-                            severity: Severity::Error,
+                            kind,
+                            severity: kind.severity(),
                             path: s.path.clone(),
-                            detail: format!("referenced by project {name}"),
+                            detail: match &s.pool_slot {
+                                Some(slot) => format!("referenced by project {name}, sample pool slot {slot}"),
+                                None => format!("referenced by project {name}"),
+                            },
                             size: 0,
                             places: s.uses.iter().map(project::SoundUse::label).collect(),
+                            found_at: Vec::new(),
                         });
                     }
                 }
                 for w in &info.wavetables {
                     referenced.insert(w.path.to_lowercase());
                     if w.exists == Some(false) {
+                        let kind = missing_kind(&w.uses);
                         issues.push(Issue {
-                            kind: IssueKind::MissingProjectSample,
-                            severity: Severity::Error,
+                            kind,
+                            severity: kind.severity(),
                             path: w.path.clone(),
-                            detail: format!("wavetable used by project {name}"),
+                            detail: match &w.pool_slot {
+                                Some(slot) => format!("wavetable {slot} of project {name}"),
+                                None => format!("wavetable of project {name}"),
+                            },
                             size: 0,
                             places: w.uses.iter().map(project::SoundUse::label).collect(),
+                            found_at: Vec::new(),
                         });
                     }
                 }
@@ -188,6 +249,7 @@ pub fn check_with_progress(card: &Path, mut on_progress: impl FnMut(&HealthProgr
                         detail: format!("project format {} is not known to Tontools: the files it uses could not be checked", info.version_tag),
                         size: 0,
                         places: Vec::new(),
+                        found_at: Vec::new(),
                     });
                 }
                 for m in &info.mappings {
@@ -199,6 +261,7 @@ pub fn check_with_progress(card: &Path, mut on_progress: impl FnMut(&HealthProgr
                             detail: format!("multi-sample {} in project {name} was loaded from it", m.name),
                             size: 0,
                             places: m.uses.iter().map(project::SoundUse::label).collect(),
+                            found_at: Vec::new(),
                         });
                     }
                 }
@@ -210,10 +273,11 @@ pub fn check_with_progress(card: &Path, mut on_progress: impl FnMut(&HealthProgr
                         detail: "the project has unsaved changes the device did not write out; its contents could not be fully read".into(),
                         size: 0,
                         places: Vec::new(),
+                        found_at: Vec::new(),
                     });
                 }
             }
-            Err(e) => issues.push(Issue { kind: IssueKind::UnreadableProject, severity: Severity::Error, path: rel_dir, detail: e, size: 0, places: Vec::new() }),
+            Err(e) => issues.push(Issue { kind: IssueKind::UnreadableProject, severity: Severity::Error, path: rel_dir, detail: e, size: 0, places: Vec::new(), found_at: Vec::new() }),
         }
     }
 
@@ -221,6 +285,9 @@ pub fn check_with_progress(card: &Path, mut on_progress: impl FnMut(&HealthProgr
     let mut audio: BTreeMap<String, (String, u64)> = BTreeMap::new(); // key → (rel, size)
     let mut elmultis: Vec<PathBuf> = Vec::new();
     let mut presets: Vec<PathBuf> = Vec::new();
+    // Lower-case file name → card-relative paths of the audio, .elmulti and .eldrum files, to find a
+    // missing file that was moved.
+    let mut by_name: HashMap<String, Vec<String>> = HashMap::new();
     on_progress(&HealthProgress { phase: "Listing files".into(), done: 0, total: 0 });
     let files: Vec<walkdir::DirEntry> = WalkDir::new(user_dir)
         .follow_links(false)
@@ -239,18 +306,22 @@ pub fn check_with_progress(card: &Path, mut on_progress: impl FnMut(&HealthProgr
         let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
         let file_name = entry.file_name().to_string_lossy();
         if backup::is_junk(&file_name) {
-            issues.push(Issue { kind: IssueKind::JunkFile, severity: Severity::Info, path: rel_string(rel), detail: "left by the computer, ignored by the Tonverk".into(), size, places: Vec::new() });
+            issues.push(Issue { kind: IssueKind::JunkFile, severity: Severity::Info, path: rel_string(rel), detail: "left by the computer, ignored by the Tonverk".into(), size, places: Vec::new(), found_at: Vec::new() });
             continue;
         }
         let ext = ext_of(path);
         if ext == "asd" {
-            issues.push(Issue { kind: IssueKind::AsdFile, severity: Severity::Info, path: rel_string(rel), detail: "Ableton Live analysis file".into(), size, places: Vec::new() });
+            issues.push(Issue { kind: IssueKind::AsdFile, severity: Severity::Info, path: rel_string(rel), detail: "Ableton Live analysis file".into(), size, places: Vec::new(), found_at: Vec::new() });
         } else if ext == "elmulti" {
             elmultis.push(path.to_path_buf());
+            by_name.entry(file_name.to_lowercase()).or_default().push(rel_string(rel));
+        } else if ext == "eldrum" {
+            by_name.entry(file_name.to_lowercase()).or_default().push(rel_string(rel));
         } else if ext == "tvpst" {
             presets.push(path.to_path_buf());
         } else if AUDIO_EXT.contains(&ext.as_str()) {
             audio.insert(rel_key(rel), (rel_string(rel), size));
+            by_name.entry(file_name.to_lowercase()).or_default().push(rel_string(rel));
             if ext == "wav" {
                 match wav::peek_format(path) {
                     Ok(info) if info.sample_rate != 48_000 => issues.push(Issue {
@@ -260,9 +331,10 @@ pub fn check_with_progress(card: &Path, mut on_progress: impl FnMut(&HealthProgr
                         detail: format!("{} Hz, {}-bit, {} ch", info.sample_rate, info.bits_per_sample, info.channels),
                         size,
                         places: Vec::new(),
+                        found_at: Vec::new(),
                     }),
                     Ok(_) => {}
-                    Err(e) => issues.push(Issue { kind: IssueKind::UnreadableWav, severity: Severity::Error, path: rel_string(rel), detail: e, size, places: Vec::new() }),
+                    Err(e) => issues.push(Issue { kind: IssueKind::UnreadableWav, severity: Severity::Error, path: rel_string(rel), detail: e, size, places: Vec::new(), found_at: Vec::new() }),
                 }
             }
         }
@@ -290,13 +362,14 @@ pub fn check_with_progress(card: &Path, mut on_progress: impl FnMut(&HealthProgr
                                     detail: format!("sample slot of {rel}"),
                                     size: 0,
                                     places: Vec::new(),
+                                    found_at: Vec::new(),
                                 });
                             }
                         }
                     }
                 }
             }
-            Err(e) => issues.push(Issue { kind: IssueKind::UnreadableElmulti, severity: Severity::Error, path: rel, detail: e, size: 0, places: Vec::new() }),
+            Err(e) => issues.push(Issue { kind: IssueKind::UnreadableElmulti, severity: Severity::Error, path: rel, detail: e, size: 0, places: Vec::new(), found_at: Vec::new() }),
         }
     }
 
@@ -319,11 +392,11 @@ pub fn check_with_progress(card: &Path, mut on_progress: impl FnMut(&HealthProgr
                     let key = r.to_lowercase();
                     referenced.insert(key.clone());
                     if !audio.contains_key(&key) && !root.join(&r).is_file() {
-                        issues.push(Issue { kind: IssueKind::MissingPresetSample, severity: Severity::Error, path: r, detail: format!("referenced by preset {rel}"), size: 0, places: Vec::new() });
+                        issues.push(Issue { kind: IssueKind::MissingPresetSample, severity: Severity::Error, path: r, detail: format!("referenced by preset {rel}"), size: 0, places: Vec::new(), found_at: Vec::new() });
                     }
                 }
             }
-            Err(e) => issues.push(Issue { kind: IssueKind::UnreadablePreset, severity: Severity::Error, path: rel, detail: e, size: 0, places: Vec::new() }),
+            Err(e) => issues.push(Issue { kind: IssueKind::UnreadablePreset, severity: Severity::Error, path: rel, detail: e, size: 0, places: Vec::new(), found_at: Vec::new() }),
         }
     }
 
@@ -336,6 +409,9 @@ pub fn check_with_progress(card: &Path, mut on_progress: impl FnMut(&HealthProgr
     unused.sort_by(|a, b| b.size.cmp(&a.size).then_with(|| a.rel.cmp(&b.rel)));
     let unused_bytes = unused.iter().map(|u| u.size).sum();
 
+    for i in issues.iter_mut().filter(|i| i.kind.is_missing_file()) {
+        i.found_at = same_name_candidates(&i.path, &by_name);
+    }
     issues.sort_by(|a, b| a.kind.cmp(&b.kind).then_with(|| a.path.cmp(&b.path)));
     let mut by_kind: BTreeMap<IssueKind, KindCount> = BTreeMap::new();
     for i in &issues {
@@ -446,6 +522,7 @@ mod tests {
     /// present and two missing samples, and a broken one; a factory preset whose sample is there; a 44.1 kHz WAV; an unreferenced
     /// recording; junk and .asd files; a broken .elmulti; a corrupt WAV.
     fn card(name: &str) -> PathBuf {
+        const ELEVEN: [u8; 4] = 11.0f32.to_le_bytes();
         let root = tmp(name);
         fs::create_dir_all(root.join("Elektron")).unwrap();
         let user = root.join("User");
@@ -487,6 +564,8 @@ mod tests {
             ("/project/data/samples/0000000010/data/data", Some(b"User/Single Samples/kick.wav"), 1),
             ("/project/data/samples/0000000011/data/data", Some(b"User/Single Samples/gone.wav"), 1),
             ("/project/data/samples/0000000012/data/data", Some(b"Elektron/Lib/factory.wav"), 1),
+            // A01 track 1 plays gone.wav (Single Player, sample 11); factory.wav is played by no track.
+            ("/project/data/kits/00000/data/presets/00104/data/parameters/00007/data/data", Some(&ELEVEN), 1),
         ];
         let mut entries = entries;
         let name_key = format!("{m}/name");
@@ -507,7 +586,10 @@ mod tests {
         let r = check(&root).unwrap();
         assert_eq!(r, check(&root.join("User")).unwrap(), "the User folder resolves to the card root");
         assert_eq!((r.projects, r.elmultis, r.presets, r.audio_files), (1, 2, 4, 6));
-        assert_eq!(kinds(&r, IssueKind::MissingProjectSample), ["Elektron/Lib/factory.wav", "User/Single Samples/gone.wav"]);
+        assert_eq!(kinds(&r, IssueKind::MissingProjectSample), ["User/Single Samples/gone.wav"]);
+        assert_eq!(kinds(&r, IssueKind::UnplayedMissingProjectSample), ["Elektron/Lib/factory.wav"], "in the pool, played by no track");
+        assert_eq!(r.issues.iter().find(|i| i.kind == IssueKind::MissingProjectSample).unwrap().places, ["A01 track 1 (Single Player)"]);
+        assert!(r.issues.iter().all(|i| i.found_at.is_empty()), "no file of the same name anywhere");
         assert_eq!(kinds(&r, IssueKind::MissingMappingSource), ["User/Multi-sampled Instruments/Vanished/Vanished.elmulti"]);
         assert_eq!(kinds(&r, IssueKind::MissingElmultiSample), ["User/Multi-sampled Instruments/Demo/Demo_E4_v127.wav"]);
         assert_eq!(kinds(&r, IssueKind::UnreadableElmulti), ["User/Multi-sampled Instruments/Broken/Broken.elmulti"]);
@@ -526,9 +608,44 @@ mod tests {
             "kick.wav is used by the project, Demo_C4 by the .elmulti, Demo_D4 by a preset; largest first, then by name"
         );
         assert_eq!(r.unused_bytes, r.unused.iter().map(|u| u.size).sum::<u64>());
-        assert_eq!(r.errors, 8, "2 missing project samples, 1 missing .elmulti sample, 1 unreadable .elmulti, 2 missing preset samples, 1 unreadable preset, 1 unreadable WAV");
-        assert_eq!(r.warnings, 1);
+        assert_eq!(r.errors, 7, "1 missing project sample, 1 missing .elmulti sample, 1 unreadable .elmulti, 2 missing preset samples, 1 unreadable preset, 1 unreadable WAV");
+        assert_eq!(r.warnings, 2, "a multi-sample source gone, a missing sample no track plays");
         assert_eq!(r.by_kind.iter().map(|k| k.count).sum::<u32>(), r.issues.len() as u32);
+    }
+
+    #[test]
+    fn finds_a_missing_file_moved_elsewhere_on_the_card() {
+        let root = card("moved");
+        wav(&root.join("User/Old/Single Samples/GONE.wav"), 48_000);
+        wav(&root.join("User/Archive/gone.wav"), 48_000);
+        wav(&root.join("User/Multi-sampled Instruments/Vanished/Moved/Vanished.elmulti"), 48_000);
+        let r = check(&root).unwrap();
+        let found = |kind: IssueKind| r.issues.iter().find(|i| i.kind == kind).unwrap().found_at.clone();
+        assert_eq!(
+            found(IssueKind::MissingProjectSample),
+            ["User/Old/Single Samples/GONE.wav", "User/Archive/gone.wav"],
+            "case ignored, same parent folder first"
+        );
+        assert_eq!(found(IssueKind::MissingMappingSource), ["User/Multi-sampled Instruments/Vanished/Moved/Vanished.elmulti"]);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn ranks_same_name_files() {
+        let mut index: HashMap<String, Vec<String>> = HashMap::new();
+        index.insert(
+            "kick.wav".into(),
+            vec!["User/A/B/kick.wav".into(), "User/Drums/kick.wav".into(), "User/Drums/Old/kick.wav".into(), "User/Z/kick.wav".into()],
+        );
+        assert_eq!(
+            same_name_candidates("User/Drums/Sub/kick.wav", &index),
+            ["User/Drums/Old/kick.wav", "User/Drums/kick.wav", "User/A/B/kick.wav", "User/Z/kick.wav"],
+            "most leading folders in common, then path order"
+        );
+        assert_eq!(same_name_candidates("User/X/Drums/kick.wav", &index)[0], "User/Drums/kick.wav", "same parent folder wins");
+        assert!(same_name_candidates("User/X/snare.wav", &index).is_empty());
+        index.insert("many.wav".into(), (0..9).map(|i| format!("User/{i}/many.wav")).collect());
+        assert_eq!(same_name_candidates("User/many.wav", &index).len(), MAX_FOUND_AT);
     }
 
     /// A card holding one firmware 1.5.0 project (`tag` = `ProjectV19`) or a project in another
@@ -551,7 +668,7 @@ mod tests {
             ("/project/data/samples/0000000001", Some(&sample), 1),
             ("/project/data/wavetables/0000000001", Some(b"User/Wavetables/Set/born.wav"), 1),
             ("/project/data/wavetables/0000000002", Some(b"User/Wavetables/Set/gone.wav"), 1),
-            // A03 track 6: a Wavetable machine (5) with the missing wavetable on oscillator 1.
+            // A03 track 6: a Wavefinder machine (5) with the missing wavetable on oscillator 1.
             ("/project/data/kits/00002/data/presets/00604/data/parameters/00000", Some(&FIVE), 1),
             ("/project/data/kits/00002/data/presets/00604/data/parameters/00940", Some(&TWO), 1),
         ];
@@ -565,9 +682,9 @@ mod tests {
         let r = check(&root).unwrap();
         let missing: Vec<(&str, &str)> =
             r.issues.iter().filter(|i| i.kind == IssueKind::MissingProjectSample).map(|i| (i.path.as_str(), i.detail.as_str())).collect();
-        assert_eq!(missing, [("User/Wavetables/Set/gone.wav", "wavetable used by project NEW (firmware 1.5.0 or later)")]);
+        assert_eq!(missing, [("User/Wavetables/Set/gone.wav", "wavetable W002 of project NEW (firmware 1.5.0 or later)")]);
         let places = &r.issues.iter().find(|i| i.kind == IssueKind::MissingProjectSample).unwrap().places;
-        assert_eq!(places, &["A03 track 6 oscillator 1 (Wavetable)"]);
+        assert_eq!(places, &["A03 track 6 oscillator 1 (Wavefinder)"]);
         assert!(kinds(&r, IssueKind::UnsupportedProject).is_empty());
         assert!(r.unused.is_empty(), "the sample and the wavetable are used by the project");
     }

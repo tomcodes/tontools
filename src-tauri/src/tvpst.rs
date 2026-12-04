@@ -1,13 +1,13 @@
 //! Tonverk presets (`.tvpst`): which files a preset references.
 //!
 //! A preset is a TOML file the device keeps flat in `User/Presets/` (subfolders are ignored). It
-//! holds a `[parameters]` table and, for the Multi and Drum machines, an embedded multi-sample in
-//! `[parameters.gen_multi_mapping_slot]` / `[parameters.gen_drum_mapping_slot]` laid out like an
+//! holds a `[parameters]` table and, for the Multi Player and Subtracks machines, an embedded
+//! multi-sample in `[parameters.gen_multi_mapping_slot]` / `[parameters.gen_drum_mapping_slot]` laid out like an
 //! `.elmulti`. Unlike an `.elmulti`, files are referenced by their absolute device path:
 //!
 //! ```text
 //! [parameters]
-//! gen_machine = '0'                                         0 One-Shot, 1 Multi, 2 Drum, 4 Grainer, 5 Wavetable
+//! gen_machine = '0'                                         the machine, see [`machine_name`]
 //! gen_oneshot_sample_slot = '/mnt/sdcard/User/Single Samples/kick.wav'
 //!
 //! [[parameters.gen_multi_mapping_slot.key-zones.velocity-layers.sample-slots]]
@@ -20,8 +20,8 @@
 //! Elektron does not document it.
 //!
 //! [`sound`] turns a preset into the multi-sample it plays, for the Preview: the embedded mapping of
-//! a Multi or Drum preset, or one key zone holding the sample of a One-Shot preset. The synth
-//! parameters (tune, filter, envelopes, LFOs, effects, arpeggiator) are left out.
+//! a Multi Player or Subtracks preset, or one key zone holding the sample of a Single Player preset.
+//! The synth parameters (tune, filter, envelopes, LFOs, effects, arpeggiator) are left out.
 
 use std::path::{Path, PathBuf};
 
@@ -79,7 +79,7 @@ fn collect(key: &str, value: &Value, preset_dir: &Path, refs: &mut Vec<String>) 
 /// What a preset plays, ready for the sampler (Samples tool).
 #[derive(Debug)]
 pub struct PresetSound {
-    /// `One-Shot`, `Multi` or `Drum`.
+    /// [`SINGLE_PLAYER`], [`MULTI_PLAYER`] or [`SUBTRACKS`].
     pub machine: &'static str,
     /// The preset's `category` (`KEYS`, `BASS`, `PAD`…), empty when absent.
     pub category: String,
@@ -88,20 +88,35 @@ pub struct PresetSound {
     pub card_root: PathBuf,
 }
 
-/// The machine name of a `gen_machine` value.
+/// SRC machine names, as the Tonverk manual (OS 1.5.0, appendix A.2) spells them.
+pub const SINGLE_PLAYER: &str = "Single Player";
+pub const MULTI_PLAYER: &str = "Multi Player";
+pub const SUBTRACKS: &str = "Subtracks";
+pub const MIDI: &str = "MIDI";
+pub const GRAINER: &str = "Grainer";
+pub const WAVEFINDER: &str = "Wavefinder";
+pub const WAVESWARMER: &str = "Waveswarmer";
+pub const STRETCHER: &str = "Stretcher";
+
+/// The machine name of a machine number: a preset's `gen_machine`, or parameter 0 of a project
+/// track's machine node (same numbering, see [`crate::project`]). 3, 6 and 7 were read off projects
+/// only: no preset with them has been seen.
 pub fn machine_name(id: &str) -> &'static str {
     match id {
-        "0" => "One-Shot",
-        "1" => "Multi",
-        "2" => "Drum",
-        "4" => "Grainer",
-        "5" => "Wavetable",
+        "0" => SINGLE_PLAYER,
+        "1" => MULTI_PLAYER,
+        "2" => SUBTRACKS,
+        "3" => MIDI,
+        "4" => GRAINER,
+        "5" => WAVEFINDER,
+        "6" => WAVESWARMER,
+        "7" => STRETCHER,
         _ => "Unknown",
     }
 }
 
 /// The machine of the preset at `path` ([`machine_name`] of its `gen_machine`), `None` when the
-/// file is not a readable preset. Works for presets [`sound`] refuses (Grainer, Wavetable).
+/// file is not a readable preset. Works for presets [`sound`] refuses (Grainer, Wavefinder…).
 pub fn machine(path: &Path) -> Option<&'static str> {
     let text = std::fs::read_to_string(path).ok()?;
     let table: toml::Table = toml::from_str(&text).ok()?;
@@ -118,9 +133,10 @@ fn card_root_of(path: &Path) -> Option<PathBuf> {
     })
 }
 
-/// The multi-sample `path` plays: the embedded mapping of a Multi or Drum preset, or one key zone at
-/// C4 holding the sample of a One-Shot preset. Grainer and Wavetable presets are refused: their sound
-/// is the granular engine's or the oscillators', the sample alone would mislead.
+/// The multi-sample `path` plays: the embedded mapping of a Multi Player or Subtracks preset, or one
+/// key zone at C4 holding the sample of a Single Player preset. Grainer, Stretcher, Wavefinder,
+/// Waveswarmer and MIDI presets are refused: their sound is made by the machine's engine or
+/// oscillators, the sample alone would mislead.
 pub fn sound(path: &Path) -> Result<PresetSound, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let table: toml::Table = toml::from_str(&text).map_err(|e| format!("not a valid preset: {e}"))?;
@@ -131,8 +147,8 @@ pub fn sound(path: &Path) -> Result<PresetSound, String> {
     let preset_dir = path.parent().and_then(|d| d.strip_prefix(&card_root).ok()).unwrap_or(Path::new("")).to_path_buf();
     let name = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let mut multi = match machine {
-        "One-Shot" => {
-            let sample = params.get("gen_oneshot_sample_slot").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or("this One-Shot preset has no sample")?;
+        SINGLE_PLAYER => {
+            let sample = params.get("gen_oneshot_sample_slot").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or("this Single Player preset has no sample")?;
             let mut multi = ElMulti::new(name.clone());
             multi.key_zones.push(KeyZone {
                 pitch: 60,
@@ -141,17 +157,19 @@ pub fn sound(path: &Path) -> Result<PresetSound, String> {
             });
             multi
         }
-        "Multi" | "Drum" => {
-            let key = if machine == "Multi" { "gen_multi_mapping_slot" } else { "gen_drum_mapping_slot" };
+        MULTI_PLAYER | SUBTRACKS => {
+            let key = if machine == MULTI_PLAYER { "gen_multi_mapping_slot" } else { "gen_drum_mapping_slot" };
             let mut mapping = params.get(key).and_then(Value::as_table).cloned().ok_or(format!("this {machine} preset has no multi-sample"))?;
             mapping.entry("version").or_insert(Value::Integer(0));
             mapping.entry("name").or_insert(Value::String(name.clone()));
             Value::Table(mapping).try_into::<ElMulti>().map_err(|e| format!("cannot read the preset's multi-sample: {e}"))?
         }
-        "Grainer" => return Err("Grainer presets cannot be previewed: their sound comes from the granular engine, not from the sample alone".into()),
-        "Wavetable" => {
-            return Err("Wavetable presets cannot be played here: their sound comes from the wavetable oscillators, not from a sample".into())
+        GRAINER => return Err("Grainer presets cannot be previewed: their sound comes from the granular engine, not from the sample alone".into()),
+        STRETCHER => return Err("Stretcher presets cannot be previewed: their sound comes from the time-stretching engine, not from the sample alone".into()),
+        WAVEFINDER | WAVESWARMER => {
+            return Err(format!("{machine} presets cannot be played here: their sound comes from the wavetable oscillators, not from a sample"))
         }
+        MIDI => return Err("MIDI presets play no sound of their own: they control external gear".into()),
         _ => return Err(format!("unknown machine in this preset (gen_machine = '{id}')")),
     };
     if multi.key_zones.is_empty() {
@@ -211,30 +229,31 @@ mod tests {
             )
         };
 
-        // Multi: the embedded mapping, without version or name, sample paths made card-relative.
+        // Multi Player: the embedded mapping, without version or name, sample paths made card-relative.
         let p = presets.join("Pad.tvpst");
         std::fs::write(&p, format!("version = 4\ncategory = 'PAD'\n\n[parameters]\ngen_machine = '1'\n\n{}", mapping("gen_multi_mapping_slot"))).unwrap();
         let s = sound(&p).unwrap();
-        assert_eq!((s.machine, s.category.as_str(), s.card_root.as_path()), ("Multi", "PAD", card.as_path()));
+        assert_eq!((s.machine, s.category.as_str(), s.card_root.as_path()), (MULTI_PLAYER, "PAD", card.as_path()));
         assert_eq!(s.multi.name, "Pad");
         let slots: Vec<_> = s.multi.key_zones.iter().map(|z| &z.velocity_layers[0].sample_slots[0]).collect();
         assert_eq!(slots[0].sample, "User/Multi-sampled Instruments/P/P_C3.wav");
         assert_eq!((slots[0].loop_start, slots[0].loop_end), (Some(10), Some(90)));
         assert_eq!(slots[1].sample, "User/Presets/local.wav");
 
-        // Drum: its own mapping key.
+        // Subtracks: its own mapping key.
         std::fs::write(&p, format!("[parameters]\ngen_machine = '2'\n\n{}", mapping("gen_drum_mapping_slot"))).unwrap();
         assert_eq!(sound(&p).unwrap().multi.key_zones.len(), 2);
 
-        // One-Shot: one key zone at C4 holding its sample.
+        // Single Player: one key zone at C4 holding its sample.
         std::fs::write(&p, "[parameters]\ngen_machine = '0'\ngen_oneshot_sample_slot = '/mnt/sdcard/User/Single Samples/kick.wav'\n").unwrap();
         let s = sound(&p).unwrap();
-        assert_eq!(s.machine, "One-Shot");
+        assert_eq!(s.machine, SINGLE_PLAYER);
         assert_eq!((s.multi.key_zones.len(), s.multi.key_zones[0].pitch), (1, 60));
         assert_eq!(s.multi.key_zones[0].velocity_layers[0].sample_slots[0].sample, "User/Single Samples/kick.wav");
 
-        // Refused: Grainer, a One-Shot without sample, a Multi without mapping, a preset off any card.
-        for body in ["gen_machine = '4'", "gen_machine = '5'", "gen_machine = '0'\ngen_oneshot_sample_slot = ''", "gen_machine = '1'"] {
+        // Refused: Grainer, Wavefinder, Waveswarmer, Stretcher, MIDI, a Single Player without sample, a
+        // Multi Player without mapping, a preset off any card.
+        for body in ["gen_machine = '4'", "gen_machine = '5'", "gen_machine = '6'", "gen_machine = '7'", "gen_machine = '3'", "gen_machine = '0'\ngen_oneshot_sample_slot = ''", "gen_machine = '1'"] {
             std::fs::write(&p, format!("[parameters]\n{body}\n")).unwrap();
             assert!(sound(&p).is_err(), "{body}");
         }

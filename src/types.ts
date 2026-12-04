@@ -241,6 +241,8 @@ export interface ProjectSample {
   /** null when the project is not on a card layout. */
   exists: boolean | null;
   slot_uses: number;
+  /** Slot in the project's pool as the device shows it: "038", "W021". null for a sample an instrument brought. */
+  pool_slot: string | null;
   /** The patterns and tracks that play it, directly or through a multi-sample or drum set. */
   uses: SoundUse[];
 }
@@ -251,10 +253,10 @@ export interface SoundUse {
   pattern: string;
   /** Audio track, 1-8. */
   track: number;
-  machine: "One-Shot" | "Multi" | "Drum" | "Wavetable";
-  /** Drum subtrack holding the sample (1-8). */
+  machine: "Single Player" | "Multi Player" | "Subtracks" | "Grainer" | "Stretcher" | "Wavefinder" | "Waveswarmer";
+  /** Subtrack holding the sample (1-8). */
   subtrack: number | null;
-  /** Wavetable oscillator, 1 or 2. */
+  /** Wavefinder oscillator, 1 or 2. */
   oscillator: number | null;
 }
 
@@ -336,6 +338,7 @@ export interface ProjectProgress {
 
 export type IssueKind =
   | "missing_project_sample"
+  | "unplayed_missing_project_sample"
   | "missing_mapping_source"
   | "missing_elmulti_sample"
   | "unreadable_elmulti"
@@ -358,8 +361,10 @@ export interface Issue {
   path: string;
   detail: string;
   size: number;
-  /** Where a project plays the file: "A02 track 5 (One-Shot)"… */
+  /** Where a project plays the file: "A02 track 5 (Single Player)"… */
   places: string[];
+  /** For a missing file: files of the same name elsewhere under User/, likeliest first (5 at most). */
+  found_at: string[];
 }
 
 export interface UnusedFile {
@@ -421,7 +426,7 @@ export interface SampleMeta {
 
 /** A Tonverk preset listed in Samples (src-tauri/src/library.rs). */
 export interface PresetMeta {
-  machine: "One-Shot" | "Multi" | "Drum" | "Grainer" | "Wavetable" | "Unknown";
+  machine: "Single Player" | "Multi Player" | "Subtracks" | "MIDI" | "Grainer" | "Wavefinder" | "Waveswarmer" | "Stretcher" | "Unknown";
   /** 0 for a preset that cannot be played here (Grainer, Wavetable…), which also has an `error`. */
   key_zones: number;
   /** Distinct sample files it plays. */

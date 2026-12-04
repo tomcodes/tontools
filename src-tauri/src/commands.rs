@@ -935,7 +935,7 @@ pub async fn arm_preset(player: State<'_, Player>, state: State<'_, LiveState>, 
         }
         let pitches = sound.multi.key_zones.iter().map(|z| z.pitch).collect();
         let armed = ArmedPreset { machine: sound.machine.into(), key_zones: sound.multi.key_zones.len() as u32, low, high, pitches, missing };
-        let exact = sound.machine == "Drum";
+        let exact = sound.machine == crate::tvpst::SUBTRACKS;
         Ok((Instrument { multi: sound.multi, slots, exact }, armed))
     })
     .await??;

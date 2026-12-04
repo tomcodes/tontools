@@ -54,7 +54,7 @@ pub struct SampleMeta {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PresetMeta {
-    /// `One-Shot`, `Multi` or `Drum`.
+    /// The machine name ([`tvpst::machine_name`]).
     pub machine: String,
     pub key_zones: u32,
     /// Distinct sample files the preset plays.
@@ -216,7 +216,7 @@ pub fn metas(root: &Path, rels: &[String]) -> Result<Vec<SampleMeta>, String> {
                 let path = resolve(&root, rel);
                 return match path.as_ref().map_err(Clone::clone).and_then(|p| tvpst::sound(p)) {
                     Ok(s) => SampleMeta { rel: rel.clone(), meta: None, preset: Some(preset_meta(&s)), error: None },
-                    // Not playable here (Grainer, Wavetable…) but readable: keep its machine for the list.
+                    // Not playable here (Grainer, Wavefinder…) but readable: keep its machine for the list.
                     Err(e) => {
                         let machine = path.ok().and_then(|p| tvpst::machine(&p));
                         let preset = machine.map(|m| PresetMeta { machine: m.into(), key_zones: 0, samples: 0 });
@@ -370,7 +370,7 @@ mod tests {
     fn reads_a_preset_as_its_multi_sample() {
         let root = card("preset");
         let m = metas(&root, &["Elektron/Lib/KIT.tvpst".into()]).unwrap();
-        assert_eq!(m[0].preset, Some(PresetMeta { machine: "One-Shot".into(), key_zones: 1, samples: 1 }));
+        assert_eq!(m[0].preset, Some(PresetMeta { machine: tvpst::SINGLE_PLAYER.into(), key_zones: 1, samples: 1 }));
         assert!(m[0].meta.is_none() && m[0].error.is_none());
         let (_, sound) = preset(&root, "Elektron/Lib/KIT.tvpst").unwrap();
         assert_eq!(sound.card_root, root);
@@ -389,8 +389,8 @@ mod tests {
         .unwrap();
         fs::write(root.join("User/Presets/Broken.tvpst"), "version = [").unwrap();
         let m = metas(&root, &["User/Presets/WT.tvpst".into(), "User/Presets/Broken.tvpst".into()]).unwrap();
-        assert_eq!(m[0].preset, Some(PresetMeta { machine: "Wavetable".into(), key_zones: 0, samples: 0 }));
-        assert!(m[0].error.as_deref().unwrap().contains("Wavetable presets cannot be played"));
+        assert_eq!(m[0].preset, Some(PresetMeta { machine: tvpst::WAVEFINDER.into(), key_zones: 0, samples: 0 }));
+        assert!(m[0].error.as_deref().unwrap().contains("Wavefinder presets cannot be played"));
         assert_eq!(m[1].preset, None, "an unreadable file has no machine");
         assert!(m[1].error.is_some());
     }
