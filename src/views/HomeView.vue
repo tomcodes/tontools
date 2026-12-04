@@ -58,9 +58,9 @@ const BUBBLE =
       <h3 class="tracking-[.08em]">{{ section.title }}</h3>
       <div class="grid grid-cols-3 gap-4 items-start">
         <div v-for="col in section.columns.filter((c) => byGroup(c).length)" :key="col" class="flex flex-col gap-1.5 min-w-0">
-          <div class="flex items-center gap-2 h-6 min-w-0">
-            <span class="text-fg shrink-0">{{ columnTitle(col) }}</span>
-            <PencilLine v-if="col === 'SD Card · Fix'" class="w-3.5 h-3.5 shrink-0 text-fg-dim" />
+          <div class="flex items-baseline gap-2 min-w-0 pb-1.5 mb-1 border-b border-line">
+            <span class="text-fg text-[16px] font-semibold shrink-0">{{ columnTitle(col) }}</span>
+            <PencilLine v-if="col === 'SD Card · Fix'" class="w-3.5 h-3.5 shrink-0 text-fg-dim self-center" />
             <span class="text-fg-dim text-[12px] truncate">{{ hint(col) }}</span>
           </div>
           <button

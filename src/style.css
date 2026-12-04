@@ -131,3 +131,10 @@
   .table td { @apply px-1.5 py-1 border-b border-bg-3 align-top; }
   .table .num { @apply text-right w-[72px]; }
 }
+
+/* Secondary text inside an accent button (a selected entry: "11 zones", a folder name): the button's own
+ * colour, a little lighter, instead of grey on green. Outside the layers so it beats the `text-fg-dim` utility. */
+.primary .text-fg-dim {
+  color: var(--on-accent);
+  opacity: 0.75;
+}

@@ -451,7 +451,8 @@ none), drawn in the Lucide style.
   top bar, stored in `localStorage`, applied by an inline script in `index.html` before the first paint). Never
   hard-code a colour in a view: use a token so both themes work. A small `@layer components` in `style.css`
   names the recurring blocks: `panel`, `msg` + `msg-ok|msg-err|msg-warn`, `stat` + `stat-value|stat-label`,
-  `field` (+ `unit`), `list-box`, `progress > .bar`, `table` (+ `num`), `primary` (accent button), `icon`.
+  `field` (+ `unit`), `list-box`, `progress > .bar`, `table` (+ `num`), `primary` (accent button; a `text-fg-dim`
+  inside it turns to `--on-accent` at 75 %, a rule outside the layers), `icon`.
   Everything else is utilities in the templates; views have no `<style>` block.
 - Icons: Lucide (`lucide-vue-next`), imported by name where used. Every tool has an `icon` component in
   `src/tools.ts` (Home card + top bar). In a button, an icon goes first with `class="icon"` (buttons are
