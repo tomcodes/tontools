@@ -1,8 +1,8 @@
 # Tontools
 
 A free desktop toolbox for the **Elektron Tonverk**, for Windows and macOS. It builds multi-sampled instruments from
-a VST rendered in Ableton Live, and looks after the Tonverk's SD card: health check, sample browser, storage
-report, projects, clean up, 48 kHz conversion and backup.
+a VST rendered in Ableton Live, draws drum kits from your one-shots, and looks after the Tonverk's SD card: health
+check, sample browser, storage report, projects, clean up, 48 kHz conversion and backup.
 
 Everything runs locally: no data leaves your computer, and the card is only written to when you ask.
 
@@ -13,14 +13,27 @@ Everything runs locally: no data leaves your computer, and the card is only writ
 
 ### Multi-samples
 
-- **Generate**: builds the MIDI file and the plan that drive a VST render in Ableton Live (key range, step, velocity
-  layers, note length, release), from six built-in detail levels or your own settings.
-- **Slice**: cuts the rendered WAV into one sample per key zone and velocity layer, and writes the `.elmulti`.
+- **New Multi-sample**: from a VST in Ableton Live to a multi-sample on the card, in three steps.
+  - **Settings**: key range by note name or on a keyboard that shows the keys sampled; velocity layers on a curve
+    (min, max and a Drive, as in Live's Velocity device) drawn with the velocities that play each layer; timing
+    drawn as one note (pre-roll, note, release, guard). Six built-in detail levels, or your own presets.
+  - **Render in Live**: drag the MIDI file from Tontools onto a MIDI track, render the track at 48 kHz.
+  - **Slice**: drop the render; it is cut into one sample per key zone and velocity layer, silences trimmed, and
+    the multi-sample is written to the card with its `.elmulti`.
+
+  Multi-samples waiting for their render stay listed, even after Tontools is closed; sliced ones stay in a history,
+  to reuse their settings, render them again or open them in Edit.
 - **Edit**: renames a multi-sample, moves its velocity layer thresholds, sets loop points per sample slot.
 - **Preview**: plays a multi-sample through ready-made note sequences (keys, bass, pads, chromatic, velocity ramp)
   and exports the result as WAV.
 - **Thin Out**: derives a lighter multi-sample from a heavy one, with fewer key zones and velocity layers, without
   rendering again.
+
+### Drum kits
+
+- **Kit Generator**: draws drum kits at random from the one-shots on the card (kick, snare, hats… found by name, or
+  anything in Chaos mode), plays them from the computer keyboard or a MIDI keyboard, replaces or locks a pad, and
+  saves a kit as a drum set on the card.
 
 ### SD card: inspect (read only)
 
