@@ -211,7 +211,8 @@ none), drawn in the Lucide style.
    size }` grouped in `by_kind`. Kinds: `missing_project_sample` (played by a track, or the
    project's multi-samples could not all be decoded), `unplayed_missing_project_sample` (warning: still in the pool, no
    track plays it; sample locks not read; the device still reports it), `unknown_project_sound` (warning, one per
-   project / table / number, path = the project folder), `old_format_project` (info, `ProjectV15`, links to Backup), `missing_mapping_source`, `missing_elmulti_sample`,
+   project / table / number, path = the project folder), `old_format_project` (info, `ProjectV15`, links to Backup), `not_a_project_folder` (warning: a folder of
+   `User/Projects/` without a project database, which the device lists as a project and fails to open), `missing_mapping_source`, `missing_elmulti_sample`,
    `unreadable_elmulti`, `missing_preset_sample`, `unreadable_preset`, `unreadable_project`, `unsupported_project` (a
    format Tontools does not know: nothing it uses could be listed), `unflushed_project_log`, `unreadable_wav` (errors / warnings), `not48k`,
    `junk_file`, `asd_file` (info). `missing_project_sample` covers project wavetables too. `Issue.places` lists where a project plays a missing
@@ -508,7 +509,7 @@ src/
   unreadable reference blocks the run, interrupted work folder refused, metadata chunks carried over in order with
   smpl / cue / ltxt positions rescaled and acid / INFO copied as is
 - health: synthetic card with every issue kind (presets included, a missing sample no track plays, an old-format
-  project, a sound a `ProjectV19` project no longer holds), same-name files
+  project, a folder in `Projects/` that is not a project, a sound a `ProjectV19` project no longer holds), same-name files
   found for a moved sample and a moved multi-sample source and their ranking, a `ProjectV19` project's missing wavetable (with the track playing it) and used files, an unknown project format reported and blocking Convert to 48 kHz, Clean Up finds the same junk as the check, unused list order, junk deletion limited to junk under `User/`, odd-chunk WAV header
 
 ## Windows and macOS builds

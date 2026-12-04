@@ -42,6 +42,9 @@ pub enum IssueKind {
     UnflushedProjectLog,
     /// A project saved before firmware 1.5.0: 1.5.0 converts it for good the first time it opens it.
     OldFormatProject,
+    /// A folder in `User/Projects/` that is not a project: the device lists it as one and fails to
+    /// open it.
+    NotAProjectFolder,
     UnreadableWav,
     /// Sample rate other than 48 kHz: information only (Tontools' Slice needs 48 kHz; whole sample
     /// libraries are 44.1 kHz and play fine on the device).
@@ -64,7 +67,11 @@ impl IssueKind {
     pub fn severity(self) -> Severity {
         match self {
             IssueKind::MissingProjectSample | IssueKind::MissingElmultiSample | IssueKind::UnreadableElmulti | IssueKind::MissingPresetSample | IssueKind::UnreadablePreset | IssueKind::UnreadableProject | IssueKind::UnsupportedProject | IssueKind::UnreadableWav => Severity::Error,
-            IssueKind::UnplayedMissingProjectSample | IssueKind::UnknownProjectSound | IssueKind::MissingMappingSource | IssueKind::UnflushedProjectLog => {
+            IssueKind::UnplayedMissingProjectSample
+            | IssueKind::UnknownProjectSound
+            | IssueKind::MissingMappingSource
+            | IssueKind::UnflushedProjectLog
+            | IssueKind::NotAProjectFolder => {
                 Severity::Warning
             }
             IssueKind::OldFormatProject | IssueKind::Not48k | IssueKind::JunkFile | IssueKind::AsdFile => Severity::Info,
@@ -195,6 +202,23 @@ pub fn check_with_progress(card: &Path, mut on_progress: impl FnMut(&HealthProgr
 
     // 1. Projects: referenced samples, missing files, sources, unflushed logs.
     let projects = project::list_projects(&root)?;
+    // Folders the device would list as projects but cannot open.
+    if let Ok(rd) = fs::read_dir(root.join("User/Projects")) {
+        let mut stray: Vec<PathBuf> = rd.filter_map(Result::ok).map(|e| e.path()).filter(|p| p.is_dir() && !projects.contains(p)).collect();
+        stray.sort();
+        for dir in stray {
+            issues.push(Issue {
+                kind: IssueKind::NotAProjectFolder,
+                severity: Severity::Warning,
+                path: rel_string(dir.strip_prefix(&root).unwrap_or(&dir)),
+                detail: "no project database inside".into(),
+                size: 0,
+                places: Vec::new(),
+                found_at: Vec::new(),
+                project: None,
+            });
+        }
+    }
     for (n, dir) in projects.iter().enumerate() {
         on_progress(&HealthProgress { phase: "Reading projects".into(), done: n as u64, total: projects.len() as u64 });
         let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -600,6 +624,9 @@ mod tests {
         let proj = user.join("Projects/DEMO");
         fs::create_dir_all(&proj).unwrap();
         fs::write(proj.join("CURRENT"), "MANIFEST-000005\n").unwrap();
+        // Not projects: a folder of originals put there by hand, and a loose file (ignored).
+        fs::create_dir_all(user.join("Projects/_originals/DEMO_original")).unwrap();
+        fs::write(user.join("Projects/notes.txt"), "").unwrap();
         let m = "/project/data/sample_mappings/0000000000/data";
         let entries: Vec<(&str, Option<&[u8]>, u64)> = vec![
             ("/project/tag", Some(b"ProjectV15"), 1),
@@ -643,6 +670,7 @@ mod tests {
         assert_eq!(kinds(&r, IssueKind::AsdFile), ["User/Single Samples/kick.wav.asd"]);
         assert!(kinds(&r, IssueKind::UnflushedProjectLog).is_empty());
         assert_eq!(kinds(&r, IssueKind::OldFormatProject), ["User/Projects/DEMO"]);
+        assert_eq!(kinds(&r, IssueKind::NotAProjectFolder), ["User/Projects/_originals"]);
         let project_of = |kind: IssueKind| r.issues.iter().filter(|i| i.kind == kind).map(|i| i.project.as_deref()).collect::<Vec<_>>();
         assert_eq!(project_of(IssueKind::MissingProjectSample), [Some("DEMO")]);
         assert_eq!(project_of(IssueKind::MissingMappingSource), [Some("DEMO")]);
@@ -656,7 +684,7 @@ mod tests {
         );
         assert_eq!(r.unused_bytes, r.unused.iter().map(|u| u.size).sum::<u64>());
         assert_eq!(r.errors, 7, "1 missing project sample, 1 missing .elmulti sample, 1 unreadable .elmulti, 2 missing preset samples, 1 unreadable preset, 1 unreadable WAV");
-        assert_eq!(r.warnings, 2, "a multi-sample source gone, a missing sample no track plays");
+        assert_eq!(r.warnings, 3, "a multi-sample source gone, a missing sample no track plays, a folder that is not a project");
         assert_eq!(r.by_kind.iter().map(|k| k.count).sum::<u32>(), r.issues.len() as u32);
     }
 

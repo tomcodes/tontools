@@ -359,6 +359,7 @@ export type IssueKind =
   | "unsupported_project"
   | "unflushed_project_log"
   | "old_format_project"
+  | "not_a_project_folder"
   | "unreadable_wav"
   | "not48k"
   | "junk_file"
