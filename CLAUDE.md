@@ -125,7 +125,10 @@ none), drawn in the Lucide style.
    or its mtime differs by more than 2 s (exFAT granularity); unchanged files are skipped. Files missing from
    the card are listed by the scan (`extra`) and **kept unless the user ticks the confirmation** for that run
    (`delete_extras`), in which case they are removed after the copy and empty folders pruned. Only a card is
-   accepted as source (`backup::card_root`, see Conventions). OS junk (`.DS_Store`, `._*`,
+   accepted as source (`backup::card_root`, see Conventions).
+   A database on the card that lost files (`sst::incomplete`, any folder holding a `CURRENT`) is listed in `damaged`
+   (`DamagedDatabase { rel, reason, kept, backup_whole }`, shown as a warning): when the backup holds that folder, none of
+   its files is replaced or deleted, so a whole copy is never overwritten by a broken one. OS junk (`.DS_Store`, `._*`,
    `Thumbs.db`…) is skipped. Copies go through a `.tontools-part` temp name then rename, and keep the source
    mtime. Cards are detected among mounted volumes by `Elektron/` + `User/` at the root (`sysinfo`).
    `scan_backup` previews (`backup-scan-progress` { phase, done, total } about every 100 ms: "Finding files on the card", "Comparing with the backup" with a total, "Looking for files gone from the card", also sent by the scan at the start of `start_backup`; the scan is a `shallowRef` and the front adds "Preparing the list"; the view shows the files to copy as a folder tree, opened by default down to the folders that hold files (those stay folded), each folder with its new / modified counts and size, chains of single sub-folders merged, 500 files at most per unfolded folder; `modified` = replaces an older copy), `start_backup` runs in a thread (`backup-progress` / `backup-done`), `cancel_backup`
@@ -153,8 +156,17 @@ none), drawn in the Lucide style.
 6. **Project Inspector** — opens a Tonverk project (`User/Projects/<Name>/`, a RocksDB database) read-only and
    lists what it references. `src-tauri/src/sst.rs` parses the block-based SST files directly (footer, index with
    delta-encoded handles, Snappy blocks via the `snap` crate, point and range deletions applied in one sweep in key order — the card's `.system/active_project` holds ~1 M keys
-   and ~40 k ranges —, newest sequence number wins across files); the RocksDB C++ library is never linked. A non-empty write-ahead log (`*.log`) is not read
-   and produces a warning. `project.rs` decodes the key tree (paths such as
+   and ~40 k ranges —, newest sequence number wins across files); the RocksDB C++ library is never linked. `wal.rs` reads RocksDB's log format (32 KiB blocks,
+   fragments with a masked CRC32C, torn tail = end, as point-in-time recovery): the `MANIFEST` named by `CURRENT` (version
+   edits: live SST files, log number, next file number, last sequence; unknown tags fail it unless safe to ignore) and the
+   write-ahead logs (`*.log`, write batches: put / delete / range delete on family 0, one sequence number each). `sst::open`
+   reads only the live SSTs (every SST when the `MANIFEST` cannot be read or names a file that is not there), then replays
+   the logs not flushed yet (number ≥ the log number), so changes the device did not write out are read; a log that cannot
+   be read (unsupported entry, first record corrupt) sets `unreadable_log` and produces a warning. `sst::incomplete(dir)`
+   tells a database that lost files ("MANIFEST-000058 is missing", or a live SST gone): the device deletes the old files
+   when it saves, and switched off too soon the new ones never reach the card. `project::inspect` then fails with
+   `INCOMPLETE_PREFIX`. `Database` also keeps the
+   `manifest` and `last_sequence`, for a future writer. `project.rs` decodes the key tree (paths such as
    `/project/data/samples/<id>/data/data` = sample path relative to the card root, and
    `/project/data/sample_mappings/<m>/…` = the multi-samples embedded in the project with key zones, velocity
    layers, sample slots, loop and trim fields, and `loaded_from` = source `.elmulti`/`.eldrum` as a device path
@@ -213,8 +225,10 @@ none), drawn in the Lucide style.
    track plays it; sample locks not read; the device still reports it), `unknown_project_sound` (warning, one per
    project / table / number, path = the project folder), `old_format_project` (info, `ProjectV15`, links to Backup), `not_a_project_folder` (warning: a folder of
    `User/Projects/` without a project database, which the device lists as a project and fails to open), `missing_mapping_source`, `missing_elmulti_sample`,
-   `unreadable_elmulti`, `missing_preset_sample`, `unreadable_preset`, `unreadable_project`, `unsupported_project` (a
-   format Tontools does not know: nothing it uses could be listed), `unflushed_project_log`, `unreadable_wav` (errors / warnings), `not48k`,
+   `unreadable_elmulti`, `missing_preset_sample`, `unreadable_preset`, `unreadable_project`, `incomplete_project` (error: `sst::incomplete`; the detail says whether the device's working
+   copy still holds it, the project being the active one: load no other project, save it under a new name; else restore
+   it from a backup), `unsupported_project` (a
+   format Tontools does not know: nothing it uses could be listed), `unflushed_project_log` (its write-ahead log could not be read), `unreadable_wav` (errors / warnings), `not48k`,
    `junk_file`, `asd_file` (info). `missing_project_sample` covers project wavetables too. `Issue.places` lists where a project plays a missing
    sample or a multi-sample whose source is missing ("A02 track 5 (Single Player)", `SoundUse::label`), shown under the row.
    Every missing file (project, `.elmulti`, preset, multi-sample source) gets `Issue.found_at`: files of the same name
@@ -345,7 +359,7 @@ none), drawn in the Lucide style.
    **and that nothing uses** (in the health check's `unused` list: no project, `.elmulti` or preset), so no project,
    preset or multi-sample ever changes (their loop / trim points count samples). Skipped and listed: used files, files
    under a `Wavetables` folder (fixed-length cycles), files hound cannot read. Refused while any project, `.elmulti`
-   or preset is unreadable, in an unsupported format or has an unflushed log (`blockers`: "unused" cannot be trusted), on a read-only card,
+   or preset is unreadable, incomplete, in an unsupported format or has an unflushed log (`blockers`: "unused" cannot be trusted), on a read-only card,
    or without room. `plan_convert_48k(card)` → `ConvertPlan` (candidates, skipped, needed vs available bytes:
    copies + 128 KiB per file + 64 MiB). `start_convert_48k(card)` (thread; `convert-progress` { phase, done, total,
    file } then `convert-done`; `cancel_convert_48k` until the swap starts) runs four phases: convert into
@@ -454,6 +468,7 @@ src-tauri/src/
   backup.rs      SD card detection + mirror backup
   storage.rs     storage report (size tree, categories, largest files)
   sst.rs         read-only RocksDB SST reader (snap)
+  wal.rs         RocksDB log format: MANIFEST and write-ahead log (read), CRC32C
   project.rs     Tonverk project decoding (samples, multi-samples)
   health.rs      card health check + unused audio + junk deletion
   convert.rs     48 kHz conversion of unused WAV files (rubato)
@@ -483,10 +498,10 @@ src/
 - velocity thresholds 0.0 / 0.0944882 / 0.1574803
 - `.elmulti` read/write round trip on the example above (byte-identical output)
 - end-to-end slice on a synthetic WAV, refusal of a non-48 kHz file
-- backup: card saved in `card.json`, taken from an older `backup.json` source, dropped when gone; mirror then skip unchanged, scan progress phases, extras kept unless `delete_extras`, cancel between files, refuse nested folders, only a card (root or its `User` folder) as source, whole card mirrored (`User/`, `Elektron/`, `.system/`, OS root folders skipped)
+- backup: card saved in `card.json`, taken from an older `backup.json` source, dropped when gone; mirror then skip unchanged, scan progress phases, extras kept unless `delete_extras`, cancel between files, refuse nested folders, only a card (root or its `User` folder) as source, a whole backup of a project that lost files on the card left untouched, whole card mirrored (`User/`, `Elektron/`, `.system/`, OS root folders skipped)
 - storage: categories by extension / `Projects/`, size tree with descending children, totals and largest files, junk skipped,
   progress reported in two phases
-- project: synthetic SST written by the test helper `project::tests::write_sst`; samples and mappings decoded, deleted key dropped, missing file flagged, warning on unflushed log, refusal of non-project folders, duplicate next to the original (work folder outside `Projects/`, old `.tontools-part` leftovers removed), pool slots, rename refused for the active project read from a synthetic `.system/active_project`, a `ProjectV19` project (packed samples, wavetables, multi-samples decoded whole with an empty drum pad, firmware from the tag), a real packed multi-sample decoded and a broken one falling back to its tail, unknown format reported; tracks that play each sound (Multi Player, Subtracks, Single Player with no machine set, Wavefinder oscillators, Grainer,
+- project: synthetic SST written by the test helper `project::tests::write_sst`; samples and mappings decoded, deleted key dropped, missing file flagged, warning on an unreadable log, last changes read from the log and only the live tables read (obsolete SST ignored, MANIFEST naming a missing file not trusted, incomplete database reported), refusal of non-project folders, duplicate next to the original (work folder outside `Projects/`, old `.tontools-part` leftovers removed), pool slots, rename refused for the active project read from a synthetic `.system/active_project`, a `ProjectV19` project (packed samples, wavetables, multi-samples decoded whole with an empty drum pad, firmware from the tag), a real packed multi-sample decoded and a broken one falling back to its tail, unknown format reported; tracks that play each sound (Multi Player, Subtracks, Single Player with no machine set, Wavefinder oscillators, Grainer,
   Stretcher, Waveswarmer, MIDI playing nothing; stale parameter of another machine, track 9, non-machine node and unknown number ignored), sounds a `ProjectV19` project no longer holds (grouped, 0 and other machines left out, none for `ProjectV15`), pattern names A01…H16
 - preview: templates stay inside the range and sorted, zone/layer selection, transposition measured on a sine, missing slot file reported, slot with a stray data byte loaded, loop sustains past the sample end, limiter
 - thin: levels follow the built-in ladder, nearest-zone picking (step 12 and 3 on a step-2 source), layer grouping
@@ -509,7 +524,7 @@ src/
   unreadable reference blocks the run, interrupted work folder refused, metadata chunks carried over in order with
   smpl / cue / ltxt positions rescaled and acid / INFO copied as is
 - health: synthetic card with every issue kind (presets included, a missing sample no track plays, an old-format
-  project, a folder in `Projects/` that is not a project, a sound a `ProjectV19` project no longer holds), same-name files
+  project, a folder in `Projects/` that is not a project, an incomplete project with and without the device's working copy, a sound a `ProjectV19` project no longer holds), same-name files
   found for a moved sample and a moved multi-sample source and their ranking, a `ProjectV19` project's missing wavetable (with the track playing it) and used files, an unknown project format reported and blocking Convert to 48 kHz, Clean Up finds the same junk as the check, unused list order, junk deletion limited to junk under `User/`, odd-chunk WAV header
 
 ## Windows and macOS builds

@@ -767,14 +767,20 @@ pub fn inspect(dir: &Path) -> Result<ProjectInfo, String> {
     inspect_with_progress(dir, &mut |_, _| {})
 }
 
+/// Start of the error [`inspect`] returns for a project whose database lost files.
+pub const INCOMPLETE_PREFIX: &str = "The project database is incomplete";
+
 /// [`inspect`], reporting `(bytes read, total bytes)` of the project database.
 pub fn inspect_with_progress(dir: &Path, on_progress: &mut dyn FnMut(u64, u64)) -> Result<ProjectInfo, String> {
+    if let Some(reason) = sst::incomplete(dir) {
+        return Err(format!("{INCOMPLETE_PREFIX}: {reason}. The Tonverk was probably switched off while it was saving."));
+    }
     let db = sst::open_with_progress(dir, on_progress)?;
     let tree = Tree { entries: &db.entries };
     let version_tag = tree.string("/project/tag").ok_or("not a Tonverk project (no /project/tag)")?;
     let mut warnings = Vec::new();
-    if db.unflushed_log {
-        warnings.push("The project has unsaved changes in its write-ahead log; they are not read.".to_string());
+    if db.unreadable_log {
+        warnings.push("The project's write-ahead log (its last changes, not written out by the device) could not be read: they are missing here.".to_string());
     }
     let format_supported = SUPPORTED_FORMATS.contains(&version_tag.as_str());
     if !format_supported {
@@ -1043,6 +1049,7 @@ pub mod tests {
         let proj = user.join("Projects/DEMO");
         fs::create_dir_all(&proj).unwrap();
         fs::write(proj.join("CURRENT"), "MANIFEST-000005\n").unwrap();
+        fs::write(proj.join("MANIFEST-000005"), "").unwrap();
         fs::write(proj.join("000008.log"), "").unwrap();
         fs::create_dir_all(user.join("Multi-sampled Instruments/Demo")).unwrap();
         fs::write(user.join("Multi-sampled Instruments/Demo/Demo_C4_v127.wav"), "xxxx").unwrap();
@@ -1112,6 +1119,7 @@ pub mod tests {
         let d = root.join(".system/active_project");
         fs::create_dir_all(&d).unwrap();
         fs::write(d.join("CURRENT"), "MANIFEST-000001\n").unwrap();
+        fs::write(d.join("MANIFEST-000001"), "").unwrap();
         let entries: Vec<(&str, Option<&[u8]>, u64)> = vec![
             ("/project/tag", Some(b"ActiveDbV2"), 1),
             ("/project/data/info/data/saved_project_name/some", Some(name.as_bytes()), 1),
@@ -1442,6 +1450,50 @@ pub mod tests {
         assert_eq!(firmware_of("ProjectV15"), Some("before 1.5.0"));
         assert_eq!(firmware_of("ProjectV19"), Some("1.5.0 or later"));
         assert_eq!(firmware_of("ProjectV20"), None);
+    }
+
+    #[test]
+    fn reads_unflushed_changes_from_the_log_and_only_live_tables() {
+        use crate::wal::tests_support::{encode_batch, encode_edit, encode_records};
+        use crate::wal::Op;
+        let root = synthetic_card("wal");
+        let proj = root.join("User/Projects/DEMO");
+        // 000009.sst is live; 000003.sst is obsolete (compacted away, not deleted yet).
+        fs::write(proj.join("MANIFEST-000005"), encode_records(&[encode_edit(10, 11, 4, &[3, 9], &[]), encode_edit(10, 11, 4, &[], &[3])])).unwrap();
+        write_sst(&proj.join("000003.sst"), &[("/project/data/samples/0000000099/data/data", Some(b"User/old.wav"), 1)], 4);
+        // The device's last changes, not flushed: sample 12 points elsewhere, sample 14 is gone.
+        fs::write(root.join("User/Recovered.wav"), "x").unwrap();
+        let batch = encode_batch(
+            5,
+            &[Op::Put(b"/project/data/samples/0000000012/data/data".to_vec(), b"User/Recovered.wav".to_vec()), Op::Delete(b"/project/data/samples/0000000014/data/data".to_vec())],
+        );
+        fs::write(proj.join("000010.log"), encode_records(&[batch])).unwrap();
+
+        let db = sst::open(&proj).unwrap();
+        assert_eq!((db.sst_files, db.log_batches, db.last_sequence, db.unreadable_log), (1, 1, 6, false));
+        let info = inspect(&proj).unwrap();
+        let paths: Vec<(u32, &str)> = info.samples.iter().map(|s| (s.id, s.path.as_str())).collect();
+        assert_eq!(
+            paths,
+            [
+                (10, "User/Multi-sampled Instruments/Demo/Demo_C4_v127.wav"),
+                (11, "User/Multi-sampled Instruments/Demo/Demo_D4_v127.wav"),
+                (12, "User/Recovered.wav"),
+            ]
+        );
+        assert!(info.warnings.is_empty(), "{:?}", info.warnings);
+
+        // A MANIFEST naming a file that is not there is not trusted: every table is read, and the
+        // project is reported as incomplete.
+        fs::write(proj.join("MANIFEST-000005"), encode_records(&[encode_edit(10, 11, 4, &[9, 77], &[])])).unwrap();
+        assert!(sst::open(&proj).unwrap().entries.contains_key(b"/project/data/samples/0000000099/data/data".as_slice()));
+        assert_eq!(sst::incomplete(&proj).as_deref(), Some("000077.sst is missing"));
+        let err = inspect(&proj).unwrap_err();
+        assert!(err.starts_with(INCOMPLETE_PREFIX), "{err}");
+
+        // The device switched off while saving: the MANIFEST that CURRENT names never reached the card.
+        fs::write(proj.join("CURRENT"), "MANIFEST-000058\n").unwrap();
+        assert_eq!(sst::incomplete(&proj).as_deref(), Some("MANIFEST-000058 is missing"));
     }
 
     #[test]

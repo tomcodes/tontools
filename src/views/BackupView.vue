@@ -177,6 +177,16 @@ async function pickDest() {
 
         <div class="msg msg-err" v-if="store.error">{{ store.error }}</div>
 
+        <div class="msg msg-warn flex flex-col gap-1.5" v-for="d in store.scan?.damaged ?? []" :key="d.rel">
+          <div>
+            <b>{{ d.rel.replaceAll("\\", "/") }}</b> is incomplete on the card: {{ d.reason }}. The Tonverk was probably
+            switched off while it was saving.
+          </div>
+          <div v-if="d.kept && d.backup_whole">Its copy in the backup is whole: it is left as it is, nothing of it is replaced or deleted.</div>
+          <div v-else-if="d.kept">Its copy in the backup is left as it is, but it is not whole either.</div>
+          <div v-else>The backup has no copy of it: it is copied as it is.</div>
+        </div>
+
         <div class="panel flex flex-col gap-2.5" v-if="store.scan && toCopy.count">
           <h3>To copy</h3>
           <div class="text-fg-dim">

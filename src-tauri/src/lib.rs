@@ -26,6 +26,7 @@ pub mod storage;
 pub mod templates;
 pub mod thin;
 pub mod tvpst;
+pub mod wal;
 pub mod wav;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

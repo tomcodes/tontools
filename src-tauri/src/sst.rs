@@ -7,7 +7,11 @@
 //!
 //! Supported: footer (legacy 48-byte and 53-byte forms), index block (format_version >= 4), data
 //! blocks, Snappy or uncompressed, point deletions, and the `rocksdb.range_del` meta block when
-//! present. Unsupported: other compressions, the write-ahead log (`*.log`), checksums (ignored).
+//! present. Unsupported: other compressions, checksums (ignored).
+//!
+//! [`open`] reads the `MANIFEST` ([`crate::wal`]) to read only the live SST files, then replays
+//! the write-ahead logs not flushed yet, so changes the device did not write out are read too.
+//! Without a readable `MANIFEST`, every SST and log of the folder is read.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
@@ -204,13 +208,20 @@ fn read_sst(path: &Path, on_block: &mut dyn FnMut(u64)) -> Result<(Vec<Entry>, V
 }
 
 /// Everything a RocksDB folder holds, merged: for each key the entry with the highest sequence
-/// number wins, deletions and range deletions drop keys. Only flushed data is read: a non-empty
-/// write-ahead log is reported in `unflushed_log` so the caller can warn.
+/// number wins, deletions and range deletions drop keys. SST files and the write-ahead log alike.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Database {
     pub entries: BTreeMap<Vec<u8>, Vec<u8>>,
     pub sst_files: usize,
-    pub unflushed_log: bool,
+    /// Write batches replayed from the write-ahead logs.
+    pub log_batches: usize,
+    /// A write-ahead log holds something that could not be read (an unsupported entry, or a
+    /// first record that does not check out): the database may miss its last changes.
+    pub unreadable_log: bool,
+    /// The `MANIFEST`, when it could be read.
+    pub manifest: Option<crate::wal::Manifest>,
+    /// Highest sequence number seen, in the files or the `MANIFEST`.
+    pub last_sequence: u64,
 }
 
 /// Drops the entries (given in key order) that a newer range deletion covers. One sweep: a range
@@ -252,13 +263,41 @@ pub fn open(dir: &Path) -> Result<Database, String> {
     open_with_progress(dir, &mut |_, _| {})
 }
 
-/// [`open`], reporting `(bytes read, total bytes)` of the SST files as blocks are decoded.
+/// What is missing from a RocksDB folder whose `CURRENT` names a `MANIFEST` that is not there, or
+/// whose `MANIFEST` lists SST files that are not there ("MANIFEST-000058 is missing"). That happens
+/// when the device is switched off while it saves: it deletes the old files first, and the new ones
+/// never reach the card. `None` when the folder looks whole, or is not a database at all.
+pub fn incomplete(dir: &Path) -> Option<String> {
+    let current = fs::read_to_string(dir.join("CURRENT")).ok()?;
+    let name = current.trim();
+    if name.is_empty() || name.contains(['/', '\\']) {
+        return Some("its CURRENT file names no MANIFEST".into());
+    }
+    if !dir.join(name).is_file() {
+        return Some(format!("{name} is missing"));
+    }
+    let manifest = crate::wal::read_manifest(dir).ok()?;
+    let missing: Vec<String> = manifest
+        .live_files
+        .iter()
+        .map(|n| format!("{n:06}.sst"))
+        .filter(|f| !dir.join(f).is_file())
+        .collect();
+    match missing.len() {
+        0 => None,
+        1 => Some(format!("{} is missing", missing[0])),
+        _ => Some(format!("{} are missing", missing.join(", "))),
+    }
+}
+
+/// [`open`], reporting `(bytes read, total bytes)` of the SST and log files as they are decoded.
 pub fn open_with_progress(dir: &Path, on_progress: &mut dyn FnMut(u64, u64)) -> Result<Database, String> {
     if !dir.join("CURRENT").is_file() {
         return Err(format!("{} is not a RocksDB folder (no CURRENT file)", dir.display()));
     }
+    let manifest = crate::wal::read_manifest(dir).ok();
     let mut ssts = Vec::new();
-    let mut unflushed_log = false;
+    let mut logs = Vec::new();
     for entry in fs::read_dir(dir).map_err(|e| format!("cannot list {}: {e}", dir.display()))? {
         let entry = entry.map_err(|e| e.to_string())?;
         let path = entry.path();
@@ -266,40 +305,82 @@ pub fn open_with_progress(dir: &Path, on_progress: &mut dyn FnMut(u64, u64)) -> 
         if entry.file_name().to_string_lossy().starts_with("._") {
             continue;
         }
-        match path.extension().and_then(|e| e.to_str()) {
-            Some("sst") => ssts.push(path),
-            Some("log") => {
-                if entry.metadata().map(|m| m.len() > 0).unwrap_or(false) {
-                    unflushed_log = true;
-                }
-            }
+        let number = crate::wal::file_number(&path);
+        match (path.extension().and_then(|e| e.to_str()), &manifest, number) {
+            (Some("sst"), ..) => ssts.push(path),
+            (Some("log"), Some(m), Some(n)) if !m.replays_log(n) => {}
+            (Some("log"), ..) => logs.push((number.unwrap_or(0), path)),
             _ => {}
         }
     }
+    // A file the MANIFEST no longer lists is obsolete, waiting to be deleted. When a file it lists
+    // is not there, or it lists none, the MANIFEST is not trusted and every SST is read.
+    if let Some(m) = manifest.as_ref().filter(|m| !m.live_files.is_empty()) {
+        let on_disk: Vec<Option<u64>> = ssts.iter().map(|p| crate::wal::file_number(p)).collect();
+        if m.live_files.iter().all(|n| on_disk.contains(&Some(*n))) {
+            ssts.retain(|p| crate::wal::file_number(p).is_some_and(|n| m.live_files.contains(&n)));
+        }
+    }
     ssts.sort();
-    let sizes: Vec<u64> = ssts.iter().map(|p| fs::metadata(p).map(|m| m.len()).unwrap_or(0)).collect();
-    let total: u64 = sizes.iter().sum();
+    logs.sort();
+    let size_of = |p: &Path| fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+    let sizes: Vec<u64> = ssts.iter().map(|p| size_of(p)).collect();
+    let total: u64 = sizes.iter().sum::<u64>() + logs.iter().map(|(_, p)| size_of(p)).sum::<u64>();
     let mut before = 0u64;
     let mut latest: BTreeMap<Vec<u8>, Entry> = BTreeMap::new();
     let mut ranges: Vec<RangeDel> = Vec::new();
+    let keep = |latest: &mut BTreeMap<Vec<u8>, Entry>, e: Entry| match latest.get(&e.key) {
+        Some(cur) if cur.seq >= e.seq => {}
+        _ => {
+            latest.insert(e.key.clone(), e);
+        }
+    };
+    let mut last_sequence = manifest.as_ref().map_or(0, |m| m.last_sequence);
     for (path, size) in ssts.iter().zip(&sizes) {
         let (entries, r) = read_sst(path, &mut |reached| on_progress(before + reached.min(*size), total))?;
         before += size;
         ranges.extend(r);
         for e in entries {
-            match latest.get(&e.key) {
-                Some(cur) if cur.seq >= e.seq => {}
-                _ => {
-                    latest.insert(e.key.clone(), e);
+            last_sequence = last_sequence.max(e.seq);
+            keep(&mut latest, e);
+        }
+    }
+    let mut log_batches = 0;
+    let mut unreadable_log = false;
+    for (_, path) in &logs {
+        let file = fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        before += file.len() as u64;
+        let recs = crate::wal::records(&file);
+        if recs.records.is_empty() && !recs.complete {
+            unreadable_log = true;
+        }
+        for rec in &recs.records {
+            match crate::wal::batch(rec) {
+                Ok(ops) => {
+                    log_batches += 1;
+                    for (seq, op) in ops {
+                        last_sequence = last_sequence.max(seq);
+                        match op {
+                            crate::wal::Op::Put(key, value) => keep(&mut latest, Entry { key, seq, value: Some(value) }),
+                            crate::wal::Op::Delete(key) => keep(&mut latest, Entry { key, seq, value: None }),
+                            crate::wal::Op::DeleteRange(start, end) => ranges.push(RangeDel { start, end, seq }),
+                        }
+                    }
+                }
+                Err(_) => {
+                    // Later batches may depend on this one: stop reading this log.
+                    unreadable_log = true;
+                    break;
                 }
             }
         }
+        on_progress(before, total);
     }
     let entries = drop_range_deleted(latest.into_values(), ranges)
         .into_iter()
         .filter_map(|e| e.value.map(|v| (e.key, v)))
         .collect();
-    Ok(Database { entries, sst_files: ssts.len(), unflushed_log })
+    Ok(Database { entries, sst_files: ssts.len(), log_batches, unreadable_log, manifest, last_sequence })
 }
 
 #[cfg(test)]

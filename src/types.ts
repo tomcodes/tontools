@@ -142,6 +142,20 @@ export interface BackupScan {
   /** Files only in the backup; deleted only when the user confirms it. */
   extra: FileEntry[];
   extra_bytes: number;
+  /** Databases on the card that lost files (switched off while saving): their copy in the backup is
+   * neither replaced nor deleted. */
+  damaged: DamagedDatabase[];
+}
+
+export interface DamagedDatabase {
+  /** Relative to the card root. */
+  rel: string;
+  /** "MANIFEST-000058 is missing". */
+  reason: string;
+  /** The backup holds this folder, left untouched. */
+  kept: boolean;
+  /** That folder is a whole database. */
+  backup_whole: boolean;
 }
 
 /** Backup scan (`backup-scan-progress`): "Finding files on the card" (total 0, unknown yet),
@@ -356,6 +370,7 @@ export type IssueKind =
   | "missing_preset_sample"
   | "unreadable_preset"
   | "unreadable_project"
+  | "incomplete_project"
   | "unsupported_project"
   | "unflushed_project_log"
   | "old_format_project"

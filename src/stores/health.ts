@@ -14,8 +14,9 @@ export const KIND_LABEL: Record<IssueKind, string> = {
   missing_preset_sample: "Samples missing from presets",
   unreadable_preset: "Unreadable presets",
   unreadable_project: "Unreadable projects",
+  incomplete_project: "Projects with files missing from their database",
   unsupported_project: "Projects in an unknown format",
-  unflushed_project_log: "Projects with unwritten changes",
+  unflushed_project_log: "Projects whose last changes could not be read",
   old_format_project: "Projects saved before firmware 1.5.0",
   not_a_project_folder: "Folders in Projects that are not projects",
   unreadable_wav: "Unreadable WAV files",
@@ -35,8 +36,9 @@ export const KIND_HINT: Record<IssueKind, string> = {
   missing_preset_sample: "The preset points at this file by its full path on the card. Put it back there, or fix the preset on the Tonverk and save it.",
   unreadable_preset: "The .tvpst file could not be read.",
   unreadable_project: "The project database could not be read.",
+  incomplete_project: "The Tonverk was switched off while it was saving: the new files never reached the card, so the project's files no longer hold it.",
   unsupported_project: "Saved by a firmware this version of Tontools does not know yet: its files could not be checked. Look for a newer Tontools.",
-  unflushed_project_log: "The Tonverk did not write out its last changes: this report may miss what they use.",
+  unflushed_project_log: "The Tonverk kept the last changes in a log Tontools could not read: this report may miss what they use.",
   not_a_project_folder: "The Tonverk lists every folder in Projects as a project, and shows an error when you open one of these. Move them elsewhere on the card.",
   old_format_project: "Firmware 1.5.0 converts these for good the first time it opens them. Back up the card before.",
   unreadable_wav: "Not a readable WAV file.",
@@ -53,6 +55,8 @@ export const KIND_NOTE: Partial<Record<IssueKind, string>> = {
     "Sample locks on sequencer steps are not read: check those patterns before unloading. The Tonverk still reports these as missing.",
   unknown_project_sound:
     "Read from each pattern's sound settings the way Tontools understands them (Elektron does not document this), for projects saved by firmware 1.5.0 or later.",
+  incomplete_project:
+    "While saving, the Tonverk deletes the old files of the project, then writes the new ones. If it is switched off before the card has written them, the folder no longer holds the project. Wait for the spinner at the top left to stop before switching off.",
   old_format_project: "There is no way back to an older firmware. Nothing to do if the Tonverk is still on an older firmware.",
   not48k: "The Tonverk prefers 48 kHz. Whole sample libraries are 44.1 kHz and play fine.",
 };
@@ -64,6 +68,7 @@ const PROJECT_KINDS = new Set<IssueKind>([
   "unknown_project_sound",
   "missing_mapping_source",
   "unreadable_project",
+  "incomplete_project",
   "unsupported_project",
   "unflushed_project_log",
   "old_format_project",
@@ -71,6 +76,7 @@ const PROJECT_KINDS = new Set<IssueKind>([
 
 /** Kinds that become a line of a project's card, in this order (the others are badges on its title). */
 const PROJECT_LINES: IssueKind[] = [
+  "incomplete_project",
   "unreadable_project",
   "unsupported_project",
   "missing_project_sample",
@@ -207,7 +213,7 @@ export const useHealthStore = defineStore("health", () => {
     const projectsText = (n: number) => (n === 1 ? "1 project" : `${n} projects`);
     const fileKinds = new Set<IssueKind>(["missing_project_sample", "unplayed_missing_project_sample", "missing_mapping_source"]);
     const out: { severity: Severity; text: string }[] = [];
-    const unreadable = projectsWith((i) => i.kind === "unreadable_project" || i.kind === "unsupported_project");
+    const unreadable = projectsWith((i) => ["unreadable_project", "incomplete_project", "unsupported_project"].includes(i.kind));
     if (unreadable.length) out.push({ severity: "error", text: `${projectsText(unreadable.length)} could not be read (${names(unreadable)}).` });
     const lost = projectsWith((i) => i.kind === "missing_project_sample" && !i.found_at.length);
     if (lost.length) out.push({ severity: "error", text: `${projectsText(lost.length)} play files that are nowhere on the card (${names(lost)}).` });

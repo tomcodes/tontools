@@ -35,10 +35,13 @@ pub enum IssueKind {
     MissingPresetSample,
     UnreadablePreset,
     UnreadableProject,
+    /// A project whose database lost files (`CURRENT` names a missing `MANIFEST`, or a live SST is
+    /// gone): the device was switched off while saving. Nothing in it can be read.
+    IncompleteProject,
     /// A project saved in a format Tontools does not know (a newer firmware): what it uses could
     /// not be listed, so its missing files and the "unused" list cannot be trusted.
     UnsupportedProject,
-    /// A project has unsaved changes in its write-ahead log (the device did not flush it).
+    /// A project's write-ahead log (changes the device did not write out) could not be read.
     UnflushedProjectLog,
     /// A project saved before firmware 1.5.0: 1.5.0 converts it for good the first time it opens it.
     OldFormatProject,
@@ -66,7 +69,7 @@ pub enum Severity {
 impl IssueKind {
     pub fn severity(self) -> Severity {
         match self {
-            IssueKind::MissingProjectSample | IssueKind::MissingElmultiSample | IssueKind::UnreadableElmulti | IssueKind::MissingPresetSample | IssueKind::UnreadablePreset | IssueKind::UnreadableProject | IssueKind::UnsupportedProject | IssueKind::UnreadableWav => Severity::Error,
+            IssueKind::MissingProjectSample | IssueKind::MissingElmultiSample | IssueKind::UnreadableElmulti | IssueKind::MissingPresetSample | IssueKind::UnreadablePreset | IssueKind::UnreadableProject | IssueKind::IncompleteProject | IssueKind::UnsupportedProject | IssueKind::UnreadableWav => Severity::Error,
             IssueKind::UnplayedMissingProjectSample
             | IssueKind::UnknownProjectSound
             | IssueKind::MissingMappingSource
@@ -219,6 +222,7 @@ pub fn check_with_progress(card: &Path, mut on_progress: impl FnMut(&HealthProgr
             });
         }
     }
+    let mut active: Option<Option<String>> = None;
     for (n, dir) in projects.iter().enumerate() {
         on_progress(&HealthProgress { phase: "Reading projects".into(), done: n as u64, total: projects.len() as u64 });
         let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -333,7 +337,7 @@ pub fn check_with_progress(card: &Path, mut on_progress: impl FnMut(&HealthProgr
                         kind: IssueKind::UnflushedProjectLog,
                         severity: Severity::Warning,
                         path: rel_dir.clone(),
-                        detail: "the project has unsaved changes the device did not write out; its contents could not be fully read".into(),
+                        detail: "its last changes, kept in a log the device did not write out, could not be read".into(),
                         size: 0,
                         places: Vec::new(),
                         found_at: Vec::new(),
@@ -341,7 +345,23 @@ pub fn check_with_progress(card: &Path, mut on_progress: impl FnMut(&HealthProgr
                     });
                 }
             }
-            Err(e) => issues.push(Issue { kind: IssueKind::UnreadableProject, severity: Severity::Error, path: rel_dir, detail: e, size: 0, places: Vec::new(), found_at: Vec::new(), project: Some(folder.clone()) }),
+            Err(e) => {
+                let (kind, detail) = match e.strip_prefix(project::INCOMPLETE_PREFIX) {
+                    Some(rest) => {
+                        let reason = rest.trim_start_matches(": ").split(". ").next().unwrap_or(rest).trim_end_matches('.').to_string();
+                        // Read only when needed: the device's working copy can take seconds.
+                        let active = active.get_or_insert_with(|| project::active_project_name(&root));
+                        let what = if active.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(&folder)) {
+                            "it is the project loaded on the Tonverk, whose working copy still holds it: load no other project, and save this one under a new name"
+                        } else {
+                            "restore this folder from a backup"
+                        };
+                        (IssueKind::IncompleteProject, format!("{reason}; {what}"))
+                    }
+                    None => (IssueKind::UnreadableProject, e),
+                };
+                issues.push(Issue { kind, severity: kind.severity(), path: rel_dir, detail, size: 0, places: Vec::new(), found_at: Vec::new(), project: Some(folder.clone()) })
+            }
         }
     }
 
@@ -624,6 +644,7 @@ mod tests {
         let proj = user.join("Projects/DEMO");
         fs::create_dir_all(&proj).unwrap();
         fs::write(proj.join("CURRENT"), "MANIFEST-000005\n").unwrap();
+        fs::write(proj.join("MANIFEST-000005"), "").unwrap();
         // Not projects: a folder of originals put there by hand, and a loose file (ignored).
         fs::create_dir_all(user.join("Projects/_originals/DEMO_original")).unwrap();
         fs::write(user.join("Projects/notes.txt"), "").unwrap();
@@ -734,6 +755,7 @@ mod tests {
         let proj = user.join("Projects/NEW");
         fs::create_dir_all(&proj).unwrap();
         fs::write(proj.join("CURRENT"), "MANIFEST-000005\n").unwrap();
+        fs::write(proj.join("MANIFEST-000005"), "").unwrap();
         let mut sample = vec![0x02, 28];
         sample.extend_from_slice(b"User/Single Samples/kick.wav");
         const FIVE: [u8; 4] = 5.0f32.to_le_bytes();
@@ -773,6 +795,32 @@ mod tests {
         assert_eq!(unknown, [("User/Projects/NEW", "plays sample 057, which the project no longer holds", &["A04 track 1 (Single Player)".to_string()][..])]);
         assert!(kinds(&r, IssueKind::OldFormatProject).is_empty());
         assert!(r.unused.is_empty(), "the sample and the wavetable are used by the project");
+    }
+
+    #[test]
+    fn reports_an_incomplete_project_and_whether_the_device_still_holds_it() {
+        let root = tmp("incomplete");
+        fs::create_dir_all(root.join("Elektron")).unwrap();
+        for name in ["SAVED", "LOST"] {
+            let proj = root.join("User/Projects").join(name);
+            write(&proj.join("CURRENT"), b"MANIFEST-000058\n");
+            write(&proj.join("IDENTITY"), b"id");
+        }
+        let active = root.join(".system/active_project");
+        write(&active.join("CURRENT"), b"MANIFEST-000001\n");
+        write(&active.join("MANIFEST-000001"), b"");
+        let entries: Vec<(&str, Option<&[u8]>, u64)> = vec![("/project/tag", Some(b"ActiveDbV2".as_slice()), 1), ("/project/data/info/data/saved_project_name/some", Some(b"LOST".as_slice()), 1)];
+        write_sst(&active.join("000002.sst"), &entries, 4);
+        let r = check(&root).unwrap();
+        let found: Vec<(&str, &str)> = r.issues.iter().filter(|i| i.kind == IssueKind::IncompleteProject).map(|i| (i.path.as_str(), i.detail.as_str())).collect();
+        assert_eq!(
+            found,
+            [
+                ("User/Projects/LOST", "MANIFEST-000058 is missing; it is the project loaded on the Tonverk, whose working copy still holds it: load no other project, and save this one under a new name"),
+                ("User/Projects/SAVED", "MANIFEST-000058 is missing; restore this folder from a backup"),
+            ]
+        );
+        assert!(r.issues.iter().all(|i| i.kind != IssueKind::UnreadableProject));
     }
 
     #[test]

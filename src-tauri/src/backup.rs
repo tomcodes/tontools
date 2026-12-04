@@ -124,6 +124,23 @@ pub struct BackupScan {
     /// (`delete_extras` in [`run`]).
     pub extra: Vec<FileEntry>,
     pub extra_bytes: u64,
+    /// Databases on the card (projects, the device's working copy) that lost files, the device having
+    /// been switched off while it saved. When the backup holds the folder, it is left as it is: none
+    /// of its files is replaced or deleted, so a whole copy is never lost to a broken one.
+    #[serde(default)]
+    pub damaged: Vec<DamagedDatabase>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DamagedDatabase {
+    /// The database folder, relative to the card root.
+    pub rel: PathBuf,
+    /// What is missing ("MANIFEST-000058 is missing").
+    pub reason: String,
+    /// The backup holds this folder, left untouched.
+    pub kept: bool,
+    /// The folder kept in the backup is a whole database.
+    pub backup_whole: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -217,9 +234,29 @@ pub fn scan_with_progress(card: &Path, dest: &Path, mut on_progress: impl FnMut(
     }
     let total = found.len() as u64;
     let mut out = BackupScan::default();
+    for path in &found {
+        let dir = match path.parent() {
+            Some(dir) if path.file_name().is_some_and(|n| n == "CURRENT") => dir,
+            _ => continue,
+        };
+        if let Some(reason) = crate::sst::incomplete(dir) {
+            let rel = dir.strip_prefix(source).unwrap().to_path_buf();
+            let copy = dest.join(&rel);
+            let kept = copy.is_dir();
+            let backup_whole = copy.join("CURRENT").is_file() && crate::sst::incomplete(&copy).is_none();
+            out.damaged.push(DamagedDatabase { rel, reason, kept, backup_whole });
+        }
+    }
+    out.damaged.sort_by(|a, b| a.rel.cmp(&b.rel));
+    let protected = |rel: &Path| out.damaged.iter().any(|d| d.kept && rel.starts_with(&d.rel));
+    let protected_any = |rel: &Path, damaged: &[DamagedDatabase]| damaged.iter().any(|d| rel.starts_with(&d.rel));
+    let mut to_copy = Vec::new();
     for (i, path) in found.iter().enumerate() {
         report(COMPARING, i as u64, total, i == 0);
         let rel = path.strip_prefix(source).unwrap().to_path_buf();
+        if protected(&rel) {
+            continue;
+        }
         let src_meta = fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let size = src_meta.len();
         let (exists, unchanged) = match fs::metadata(dest.join(&rel)) {
@@ -231,16 +268,17 @@ pub fn scan_with_progress(card: &Path, dest: &Path, mut on_progress: impl FnMut(
             out.unchanged_bytes += size;
         } else {
             out.to_copy_bytes += size;
-            out.to_copy.push(FileEntry { rel, size, modified: exists });
+            to_copy.push(FileEntry { rel, size, modified: exists });
         }
     }
+    out.to_copy = to_copy;
     report(COMPARING, total, total, true);
     if dest.is_dir() {
         report(GONE, 0, 0, true);
         for (i, e) in walk_files(dest).enumerate() {
             report(GONE, i as u64 + 1, 0, false);
             let rel = e.path().strip_prefix(dest).unwrap().to_path_buf();
-            if !source.join(&rel).exists() {
+            if !source.join(&rel).exists() && !protected_any(&rel, &out.damaged) {
                 let size = e.metadata().map(|m| m.len()).unwrap_or(0);
                 out.extra_bytes += size;
                 out.extra.push(FileEntry { rel, size, modified: false });
@@ -515,9 +553,11 @@ mod tests {
     fn backs_up_the_whole_card() {
         let (root, user) = card("fromroot");
         let dst = tmp("fromroot-dest");
-        write(&user.join("Projects/A/CURRENT"), "x");
+        write(&user.join("Projects/A/CURRENT"), "MANIFEST-000001");
+        write(&user.join("Projects/A/MANIFEST-000001"), "");
         write(&root.join("Elektron/factory.wav"), "factory");
-        write(&root.join(".system/active_project/CURRENT"), "active");
+        write(&root.join(".system/active_project/CURRENT"), "MANIFEST-000001");
+        write(&root.join(".system/active_project/MANIFEST-000001"), "");
         write(&root.join("System Volume Information/IndexerVolumeGuid"), "os");
         let s = scan(&root, &dst).unwrap();
         run(&root, &dst, &s, false, &AtomicBool::new(false), |_| {}).unwrap();
@@ -526,7 +566,42 @@ mod tests {
         assert!(dst.join(".system/active_project/CURRENT").is_file());
         assert!(!dst.join("System Volume Information").exists(), "OS folders at the root are left out");
         let again = scan(&user, &dst).unwrap();
-        assert_eq!((again.to_copy.len(), again.unchanged_files), (0, 3), "the User folder resolves to the same card");
+        assert_eq!((again.to_copy.len(), again.unchanged_files), (0, 5), "the User folder resolves to the same card");
+    }
+
+    #[test]
+    fn never_replaces_a_whole_backup_of_a_project_that_lost_files_on_the_card() {
+        let (root, user) = card("damaged");
+        let dst = tmp("damaged-dest");
+        let proj = user.join("Projects/P");
+        write(&proj.join("CURRENT"), "MANIFEST-000049\n");
+        write(&proj.join("MANIFEST-000049"), "");
+        write(&proj.join("000054.sst"), "table");
+        write(&proj.join("LOG"), "log v1");
+        run(&root, &dst, &scan(&root, &dst).unwrap(), true, &AtomicBool::new(false), |_| {}).unwrap();
+
+        // Switched off while saving: old files deleted, the new MANIFEST never written.
+        fs::remove_file(proj.join("MANIFEST-000049")).unwrap();
+        fs::remove_file(proj.join("000054.sst")).unwrap();
+        write(&proj.join("CURRENT"), "MANIFEST-000058\n");
+        write(&proj.join("LOG"), "log v2, longer");
+        let s = scan(&root, &dst).unwrap();
+        assert_eq!(s.damaged.len(), 1, "{:?}", s.damaged);
+        let p = &s.damaged[0];
+        assert_eq!((p.rel.as_path(), p.reason.as_str(), p.kept, p.backup_whole), (Path::new("User/Projects/P"), "MANIFEST-000058 is missing", true, true));
+        assert!(s.to_copy.is_empty(), "nothing of it replaced: {:?}", s.to_copy);
+        assert!(s.extra.is_empty(), "nothing of it deleted: {:?}", s.extra);
+        run(&root, &dst, &s, true, &AtomicBool::new(false), |_| {}).unwrap();
+        let copy = dst.join("User/Projects/P");
+        assert_eq!(fs::read_to_string(copy.join("CURRENT")).unwrap(), "MANIFEST-000049\n");
+        assert!(copy.join("000054.sst").is_file() && copy.join("MANIFEST-000049").is_file());
+        assert_eq!(fs::read_to_string(copy.join("LOG")).unwrap(), "log v1");
+
+        // Without a copy in the backup, the damaged folder is mirrored as it is (nothing to protect).
+        let fresh = tmp("damaged-fresh");
+        let s2 = scan(&root, &fresh).unwrap();
+        assert_eq!((s2.damaged[0].kept, s2.damaged[0].backup_whole), (false, false));
+        assert_eq!(s2.to_copy.len(), 2);
     }
 
     #[test]

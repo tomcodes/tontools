@@ -120,7 +120,7 @@ pub fn plan(card: &Path) -> Result<ConvertPlan, String> {
     let blockers: Vec<String> = report
         .issues
         .iter()
-        .filter(|i| matches!(i.kind, K::UnreadableProject | K::UnsupportedProject | K::UnflushedProjectLog | K::UnreadableElmulti | K::UnreadablePreset))
+        .filter(|i| matches!(i.kind, K::UnreadableProject | K::IncompleteProject | K::UnsupportedProject | K::UnflushedProjectLog | K::UnreadableElmulti | K::UnreadablePreset))
         .map(|i| i.path.clone())
         .collect();
     let mut candidates = Vec::new();

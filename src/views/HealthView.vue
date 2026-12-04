@@ -34,8 +34,9 @@ const PROJECT_LABEL: Partial<Record<IssueKind, [string, string]>> = {
   unknown_project_sound: ["sound the project no longer holds", "sounds the project no longer holds"],
   missing_mapping_source: ["multi-sample source file gone", "multi-sample source files gone"],
   unreadable_project: ["problem reading the project", "problems reading the project"],
+  incomplete_project: ["database with missing files", "databases with missing files"],
   unsupported_project: ["unknown project format", "unknown project formats"],
-  unflushed_project_log: ["set of unwritten changes", "sets of unwritten changes"],
+  unflushed_project_log: ["log of last changes that could not be read", "logs of last changes that could not be read"],
 };
 function projectLabel(g: FindingGroup) {
   const l = PROJECT_LABEL[g.kind];
@@ -43,7 +44,7 @@ function projectLabel(g: FindingGroup) {
 }
 
 /** Rows about a file (the others are about the project itself). */
-const isFile = (i: Issue) => !["unknown_project_sound", "unreadable_project", "unsupported_project", "unflushed_project_log"].includes(i.kind);
+const isFile = (i: Issue) => !["unknown_project_sound", "unreadable_project", "incomplete_project", "unsupported_project", "unflushed_project_log"].includes(i.kind);
 const fileName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 const folderOf = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf("/")));
 /** "A04 track 7 (Multi Player)" → "A04 track 7": the machine is in the tooltip. */
