@@ -163,7 +163,11 @@ none), drawn in the Lucide style.
    last_saved, project_bytes, user/factory_sample_bytes/count, patterns, sequences, songs }`. Each sample and wavetable
    carries its `pool_slot` as the device shows it (the id is the slot: sample `038`, wavetable `W021`; pools of 1023 and
    127, manual 5.2.6; ids from 8191 down are samples an instrument brought, outside the pool: `None`), shown in a "Pool"
-   column; the missing list marks the ones no track plays.
+   column; the missing list marks the ones no track plays. `unknown_sounds` (`UnknownSound { table, id, label, uses }`,
+   `ProjectV19` only, 0 = nothing loaded left out): what a track's current machine plays by a number its table does not
+   hold, grouped by table and number ("sample 057", "multi-sample #2"), shown in "Sounds the project no longer holds".
+   A `ProjectV15` project gets a warning: 1.5.0 converts it for good the first time it opens it. Kit n = pattern n is
+   the manual's model too (chapter 9: "a pattern contains up to 12 presets", "the active pattern's kit").
    **Where a sound plays** (`SoundUse { pattern, track, machine, subtrack, oscillator }`, on every sample, wavetable and
    multi-sample as `uses`, shown as "Played on" and in the Health Check): read from the kits, one per pattern (kit n =
    pattern n, `A01` = 0 … `H16` = 127), `/project/data/kits/<k>/data/presets/<TTNN>/data/parameters/<p>` = an `f32`
@@ -206,7 +210,8 @@ none), drawn in the Lucide style.
    tolerant RIFF walk because hound chokes on odd-sized chunks), and reports `Issue { kind, severity, path, detail,
    size }` grouped in `by_kind`. Kinds: `missing_project_sample` (played by a track, or the
    project's multi-samples could not all be decoded), `unplayed_missing_project_sample` (warning: still in the pool, no
-   track plays it; sample locks not read; the device still reports it), `missing_mapping_source`, `missing_elmulti_sample`,
+   track plays it; sample locks not read; the device still reports it), `unknown_project_sound` (warning, one per
+   project / table / number, path = the project folder), `old_format_project` (info, `ProjectV15`, links to Backup), `missing_mapping_source`, `missing_elmulti_sample`,
    `unreadable_elmulti`, `missing_preset_sample`, `unreadable_preset`, `unreadable_project`, `unsupported_project` (a
    format Tontools does not know: nothing it uses could be listed), `unflushed_project_log`, `unreadable_wav` (errors / warnings), `not48k`,
    `junk_file`, `asd_file` (info). `missing_project_sample` covers project wavetables too. `Issue.places` lists where a project plays a missing
@@ -475,7 +480,7 @@ src/
 - storage: categories by extension / `Projects/`, size tree with descending children, totals and largest files, junk skipped,
   progress reported in two phases
 - project: synthetic SST written by the test helper `project::tests::write_sst`; samples and mappings decoded, deleted key dropped, missing file flagged, warning on unflushed log, refusal of non-project folders, duplicate next to the original (work folder outside `Projects/`, old `.tontools-part` leftovers removed), pool slots, rename refused for the active project read from a synthetic `.system/active_project`, a `ProjectV19` project (packed samples, wavetables, multi-samples decoded whole with an empty drum pad, firmware from the tag), a real packed multi-sample decoded and a broken one falling back to its tail, unknown format reported; tracks that play each sound (Multi Player, Subtracks, Single Player with no machine set, Wavefinder oscillators, Grainer,
-  Stretcher, Waveswarmer, MIDI playing nothing; stale parameter of another machine, track 9, non-machine node and unknown number ignored), pattern names A01…H16
+  Stretcher, Waveswarmer, MIDI playing nothing; stale parameter of another machine, track 9, non-machine node and unknown number ignored), sounds a `ProjectV19` project no longer holds (grouped, 0 and other machines left out, none for `ProjectV15`), pattern names A01…H16
 - preview: templates stay inside the range and sorted, zone/layer selection, transposition measured on a sine, missing slot file reported, slot with a stray data byte loaded, loop sustains past the sample end, limiter
 - thin: levels follow the built-in ladder, nearest-zone picking (step 12 and 3 on a step-2 source), layer grouping
   (20→4 = thresholds 0/5/10/15, samples 2/7/12/17), end-to-end on a synthetic folder (only kept samples copied and
@@ -496,7 +501,8 @@ src/
   files planned (used and wavetable skipped), in place through the work folder, cancel leaves the card untouched,
   unreadable reference blocks the run, interrupted work folder refused, metadata chunks carried over in order with
   smpl / cue / ltxt positions rescaled and acid / INFO copied as is
-- health: synthetic card with every issue kind (presets included, a missing sample no track plays), same-name files
+- health: synthetic card with every issue kind (presets included, a missing sample no track plays, an old-format
+  project, a sound a `ProjectV19` project no longer holds), same-name files
   found for a moved sample and a moved multi-sample source and their ranking, a `ProjectV19` project's missing wavetable (with the track playing it) and used files, an unknown project format reported and blocking Convert to 48 kHz, Clean Up finds the same junk as the check, unused list order, junk deletion limited to junk under `User/`, odd-chunk WAV header
 
 ## Windows and macOS builds

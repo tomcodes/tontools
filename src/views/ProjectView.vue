@@ -200,6 +200,24 @@ function toggle(id: number) {
             </div>
           </div>
           <div class="msg msg-warn" v-for="w in store.info.warnings" :key="w">{{ w }}</div>
+          <div class="msg msg-warn" v-if="store.info.version_tag === 'ProjectV15'">
+            Saved before firmware 1.5.0. The first time 1.5.0 opens this project, it converts it to its new format for good: back up
+            the card before opening it on 1.5.0.
+          </div>
+
+          <div class="panel flex flex-col gap-2.5" v-if="store.info.unknown_sounds.length">
+            <h3>Sounds the project no longer holds</h3>
+            <div class="text-fg-dim">
+              These tracks point at a pool slot or instrument the project does not have, so they most likely play nothing. Read from
+              each pattern's sound settings the way Tontools understands them (Elektron does not document this).
+            </div>
+            <div class="list-box max-h-50 tabular-nums">
+              <div v-for="u in store.info.unknown_sounds" :key="u.label" class="flex gap-2.5" :title="placesTitle(u.uses)">
+                <span class="w-36 shrink-0">{{ u.label }}</span>
+                <span class="truncate text-fg-dim">{{ places(u.uses) }}</span>
+              </div>
+            </div>
+          </div>
 
           <div class="panel flex flex-col gap-2.5" v-if="store.missing.length">
             <h3>Missing samples</h3>

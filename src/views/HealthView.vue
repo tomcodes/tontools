@@ -21,6 +21,7 @@ const FIX: Partial<Record<IssueKind, { tool: ToolId; label: string }>> = {
   junk_file: { tool: "clean_up", label: "Clean up…" },
   asd_file: { tool: "clean_up", label: "Clean up…" },
   not48k: { tool: "convert_48k", label: "Convert…" },
+  old_format_project: { tool: "sd_backup", label: "Back up…" },
 };
 
 const SEVERITY_CLASS: Record<string, string> = { error: "text-bad", warning: "text-warn", info: "text-fg-dim" };
@@ -118,7 +119,7 @@ const SEVERITY_CLASS: Record<string, string> = { error: "text-bad", warning: "te
                 <div class="list-box max-h-80 tabular-nums">
                   <div
                     v-for="i in store.issuesOf(k.kind).slice(0, SHOWN)"
-                    :key="i.path"
+                    :key="`${i.path}\n${i.detail}`"
                     class="grid grid-cols-[minmax(0,3fr)_minmax(0,2fr)] gap-x-3"
                     :title="[i.path, i.detail, ...i.places, ...i.found_at.map((f) => `same name at ${f}`)].join('\n')"
                   >

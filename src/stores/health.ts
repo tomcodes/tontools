@@ -7,6 +7,7 @@ import { useCardStore } from "./card";
 export const KIND_LABEL: Record<IssueKind, string> = {
   missing_project_sample: "Samples and wavetables missing from projects",
   unplayed_missing_project_sample: "Missing samples and wavetables no track plays",
+  unknown_project_sound: "Tracks playing a sound the project no longer holds",
   missing_mapping_source: "Multi-sample source files gone",
   missing_elmulti_sample: "Samples missing from .elmulti files",
   unreadable_elmulti: "Unreadable .elmulti files",
@@ -15,6 +16,7 @@ export const KIND_LABEL: Record<IssueKind, string> = {
   unreadable_project: "Unreadable projects",
   unsupported_project: "Projects in an unknown format",
   unflushed_project_log: "Projects with unwritten changes",
+  old_format_project: "Projects saved before firmware 1.5.0",
   unreadable_wav: "Unreadable WAV files",
   not48k: "Not 48 kHz",
   junk_file: "Computer junk files",
@@ -23,7 +25,7 @@ export const KIND_LABEL: Record<IssueKind, string> = {
 
 export const KIND_HINT: Record<IssueKind, string> = {
   missing_project_sample:
-    "The project will play silence for these. Put the file back or reload the sound on the Tonverk. The pattern and track come from each pattern's sound settings, read the way Tontools understands them (Elektron does not document this).",
+    "The project will play silence for these. Put the file back or reload the sound on the Tonverk. The pattern and track come from each pattern's sound settings, read the way Tontools understands them (Elektron does not document this). The Tonverk may give other counts: it seems to count a missing wavetable as a missing sample too.",
   unplayed_missing_project_sample:
     "Still in the project's sample or wavetable pool, but no track's sound uses them, so nothing goes silent. The Tonverk still reports them as missing: unload them from the pool on the device to clear the message. Sample locks on sequencer steps are not read, so check those patterns before unloading.",
   missing_mapping_source: "The project still holds its own copy of the multi-sample, so it plays, but the .elmulti it came from is gone.",
@@ -34,6 +36,10 @@ export const KIND_HINT: Record<IssueKind, string> = {
   unreadable_project: "The project database could not be read.",
   unsupported_project:
     "Saved by a Tonverk firmware this version of Tontools does not know yet: the files it uses could not be checked, and the unused list may include some of them. Look for a newer Tontools.",
+  unknown_project_sound:
+    "The track's sound points at a pool slot or instrument the project no longer has, so it most likely plays nothing. Load a sound on that track on the Tonverk. Read from each pattern's sound settings the way Tontools understands them (Elektron does not document this), for projects saved by firmware 1.5.0 or later.",
+  old_format_project:
+    "The first time firmware 1.5.0 opens one of these projects, it converts it to its new format for good: there is no way back to an older firmware. Back up the card before opening them on 1.5.0. Nothing to do if the Tonverk is still on an older firmware.",
   unflushed_project_log: "The device did not write out its last changes; the report may miss what they reference.",
   unreadable_wav: "Not a readable WAV file.",
   not48k: "The Tonverk prefers 48 kHz (these play, resampled on the fly). The ones nothing uses can be converted in place with Convert to 48 kHz.",

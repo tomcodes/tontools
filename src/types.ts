@@ -296,6 +296,15 @@ export interface ProjectMapping {
   uses: SoundUse[];
 }
 
+/** A sound the tracks play by a number the project's table no longer holds (firmware 1.5.0 projects). */
+export interface UnknownSound {
+  table: "sample" | "wavetable" | "multi-sample";
+  id: number;
+  /** "sample 057", "wavetable W003", "multi-sample #2". */
+  label: string;
+  uses: SoundUse[];
+}
+
 export interface ProjectInfo {
   dir: string;
   name: string;
@@ -307,6 +316,7 @@ export interface ProjectInfo {
   mappings: ProjectMapping[];
   /** Samples and wavetables not found on the card. */
   missing_samples: number;
+  unknown_sounds: UnknownSound[];
   /** The project's format is one Tontools knows. */
   format_supported: boolean;
   /** Firmware that saved it, from the format tag: "before 1.5.0", "1.5.0 or later"; null if unknown. */
@@ -339,6 +349,7 @@ export interface ProjectProgress {
 export type IssueKind =
   | "missing_project_sample"
   | "unplayed_missing_project_sample"
+  | "unknown_project_sound"
   | "missing_mapping_source"
   | "missing_elmulti_sample"
   | "unreadable_elmulti"
@@ -347,6 +358,7 @@ export type IssueKind =
   | "unreadable_project"
   | "unsupported_project"
   | "unflushed_project_log"
+  | "old_format_project"
   | "unreadable_wav"
   | "not48k"
   | "junk_file"

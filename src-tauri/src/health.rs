@@ -23,6 +23,9 @@ pub enum IssueKind {
     /// A sample or wavetable missing from the card, still in a project's pool but played by no
     /// track (as far as the kits tell: sample locks on sequencer steps are not read).
     UnplayedMissingProjectSample,
+    /// A project's track plays a sample, wavetable or multi-sample by a number the project no
+    /// longer holds ([`project::UnknownSound`]).
+    UnknownProjectSound,
     /// A project's multi-sample was loaded from a file that is no longer on the card.
     MissingMappingSource,
     /// An `.elmulti` points at a sample slot file that does not exist next to it.
@@ -37,6 +40,8 @@ pub enum IssueKind {
     UnsupportedProject,
     /// A project has unsaved changes in its write-ahead log (the device did not flush it).
     UnflushedProjectLog,
+    /// A project saved before firmware 1.5.0: 1.5.0 converts it for good the first time it opens it.
+    OldFormatProject,
     UnreadableWav,
     /// Sample rate other than 48 kHz: information only (Tontools' Slice needs 48 kHz; whole sample
     /// libraries are 44.1 kHz and play fine on the device).
@@ -59,8 +64,10 @@ impl IssueKind {
     pub fn severity(self) -> Severity {
         match self {
             IssueKind::MissingProjectSample | IssueKind::MissingElmultiSample | IssueKind::UnreadableElmulti | IssueKind::MissingPresetSample | IssueKind::UnreadablePreset | IssueKind::UnreadableProject | IssueKind::UnsupportedProject | IssueKind::UnreadableWav => Severity::Error,
-            IssueKind::UnplayedMissingProjectSample | IssueKind::MissingMappingSource | IssueKind::UnflushedProjectLog => Severity::Warning,
-            IssueKind::Not48k | IssueKind::JunkFile | IssueKind::AsdFile => Severity::Info,
+            IssueKind::UnplayedMissingProjectSample | IssueKind::UnknownProjectSound | IssueKind::MissingMappingSource | IssueKind::UnflushedProjectLog => {
+                Severity::Warning
+            }
+            IssueKind::OldFormatProject | IssueKind::Not48k | IssueKind::JunkFile | IssueKind::AsdFile => Severity::Info,
         }
     }
 }
@@ -264,6 +271,28 @@ pub fn check_with_progress(card: &Path, mut on_progress: impl FnMut(&HealthProgr
                             found_at: Vec::new(),
                         });
                     }
+                }
+                for u in &info.unknown_sounds {
+                    issues.push(Issue {
+                        kind: IssueKind::UnknownProjectSound,
+                        severity: Severity::Warning,
+                        path: rel_dir.clone(),
+                        detail: format!("plays {}, which the project no longer holds", u.label),
+                        size: 0,
+                        places: u.uses.iter().map(project::SoundUse::label).collect(),
+                        found_at: Vec::new(),
+                    });
+                }
+                if info.version_tag == "ProjectV15" {
+                    issues.push(Issue {
+                        kind: IssueKind::OldFormatProject,
+                        severity: Severity::Info,
+                        path: rel_dir.clone(),
+                        detail: "saved before firmware 1.5.0".into(),
+                        size: 0,
+                        places: Vec::new(),
+                        found_at: Vec::new(),
+                    });
                 }
                 if info.warnings.iter().any(|w| w.contains("write-ahead log")) {
                     issues.push(Issue {
@@ -600,6 +629,7 @@ mod tests {
         assert_eq!(kinds(&r, IssueKind::JunkFile), ["User/Single Samples/.DS_Store", "User/Single Samples/._kick.wav"]);
         assert_eq!(kinds(&r, IssueKind::AsdFile), ["User/Single Samples/kick.wav.asd"]);
         assert!(kinds(&r, IssueKind::UnflushedProjectLog).is_empty());
+        assert_eq!(kinds(&r, IssueKind::OldFormatProject), ["User/Projects/DEMO"]);
 
         let unused: Vec<&str> = r.unused.iter().map(|u| u.rel.as_str()).collect();
         assert_eq!(
@@ -663,6 +693,7 @@ mod tests {
         sample.extend_from_slice(b"User/Single Samples/kick.wav");
         const FIVE: [u8; 4] = 5.0f32.to_le_bytes();
         const TWO: [u8; 4] = 2.0f32.to_le_bytes();
+        const FIFTY_SEVEN: [u8; 4] = 57.0f32.to_le_bytes();
         let entries: Vec<(&str, Option<&[u8]>, u64)> = vec![
             ("/project/tag", Some(tag), 1),
             ("/project/data/samples/0000000001", Some(&sample), 1),
@@ -671,6 +702,8 @@ mod tests {
             // A03 track 6: a Wavefinder machine (5) with the missing wavetable on oscillator 1.
             ("/project/data/kits/00002/data/presets/00604/data/parameters/00000", Some(&FIVE), 1),
             ("/project/data/kits/00002/data/presets/00604/data/parameters/00940", Some(&TWO), 1),
+            // A04 track 1: Single Player on sample 57, which the project does not hold.
+            ("/project/data/kits/00003/data/presets/00104/data/parameters/00007", Some(&FIFTY_SEVEN), 1),
         ];
         write_sst(&proj.join("000009.sst"), &entries, 4);
         root
@@ -686,6 +719,14 @@ mod tests {
         let places = &r.issues.iter().find(|i| i.kind == IssueKind::MissingProjectSample).unwrap().places;
         assert_eq!(places, &["A03 track 6 oscillator 1 (Wavefinder)"]);
         assert!(kinds(&r, IssueKind::UnsupportedProject).is_empty());
+        let unknown: Vec<(&str, &str, &[String])> = r
+            .issues
+            .iter()
+            .filter(|i| i.kind == IssueKind::UnknownProjectSound)
+            .map(|i| (i.path.as_str(), i.detail.as_str(), i.places.as_slice()))
+            .collect();
+        assert_eq!(unknown, [("User/Projects/NEW", "plays sample 057, which the project no longer holds", &["A04 track 1 (Single Player)".to_string()][..])]);
+        assert!(kinds(&r, IssueKind::OldFormatProject).is_empty());
         assert!(r.unused.is_empty(), "the sample and the wavetable are used by the project");
     }
 

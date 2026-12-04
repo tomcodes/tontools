@@ -196,6 +196,25 @@ pub struct ProjectMapping {
     pub uses: Vec<SoundUse>,
 }
 
+/// A sound the tracks play by a number the project's table no longer holds (see [`track_sounds`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnknownSound {
+    /// `sample`, `wavetable` or `multi-sample`.
+    pub table: String,
+    pub id: u32,
+    /// "sample 057", "wavetable W003", "multi-sample #2": pool slots as the device shows them.
+    pub label: String,
+    /// The tracks that play it.
+    pub uses: Vec<SoundUse>,
+}
+
+fn unknown_label(table: &str, id: u32) -> String {
+    match pool_slot(id, table == "wavetable") {
+        Some(slot) if table != "multi-sample" => format!("{table} {slot}"),
+        _ => format!("{table} #{id}"),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProjectInfo {
     pub dir: PathBuf,
@@ -218,6 +237,11 @@ pub struct ProjectInfo {
     /// `ProjectV19` multi-sample did not parse: only its name and source are then known, and
     /// sample `slot_uses` are 0).
     pub mappings_decoded: bool,
+    /// Sounds the tracks' current machines play by a number missing from its table, likeliest
+    /// silent on the device. Only for `ProjectV19`, whose machine parameters were checked on
+    /// controlled projects; 0 (nothing loaded) is never listed.
+    #[serde(default)]
+    pub unknown_sounds: Vec<UnknownSound>,
     pub warnings: Vec<String>,
     /// Unix seconds. Creation = mtime of `IDENTITY` (written once when the database is created).
     pub created: Option<u64>,
@@ -664,9 +688,16 @@ fn track_sounds(tree: &Tree) -> Vec<(u32, u8, Sound)> {
 
 /// Records on each sample, wavetable and multi-sample the tracks that play it. A sample of a
 /// multi-sample is played by every track playing the multi-sample; in a drum set, the subtrack is
-/// the key zone holding it. A number naming no entry of its table is ignored: a kit keeps the
-/// parameters of a machine it no longer uses, and absent parameters fall back to defaults.
-fn attach_track_uses(sounds: &[(u32, u8, Sound)], samples: &mut [ProjectSample], wavetables: &mut [ProjectSample], mappings: &mut [ProjectMapping]) {
+/// the key zone holding it. Only the current machine's parameter is in `sounds` (a kit keeps the
+/// parameters of a machine it no longer uses); a number naming no entry of its table is returned,
+/// grouped by table and number, 0 (nothing loaded in a sample or wavetable slot) left out.
+fn attach_track_uses(
+    sounds: &[(u32, u8, Sound)],
+    samples: &mut [ProjectSample],
+    wavetables: &mut [ProjectSample],
+    mappings: &mut [ProjectMapping],
+) -> Vec<UnknownSound> {
+    let mut unknown: BTreeMap<(&'static str, u32), Vec<SoundUse>> = BTreeMap::new();
     fn add(list: &mut Vec<SoundUse>, u: SoundUse) {
         if !list.contains(&u) {
             list.push(u);
@@ -681,19 +712,25 @@ fn attach_track_uses(sounds: &[(u32, u8, Sound)], samples: &mut [ProjectSample],
     };
     for &(kit, track, sound) in sounds {
         match sound {
-            Sound::Sample { machine, id } => {
-                if let Some(s) = samples.iter_mut().find(|s| s.id == id) {
-                    add(&mut s.uses, use_of(kit, track, machine));
-                }
-            }
+            Sound::Sample { machine, id } => match samples.iter_mut().find(|s| s.id == id) {
+                Some(s) => add(&mut s.uses, use_of(kit, track, machine)),
+                None if id != 0 => add(unknown.entry(("sample", id)).or_default(), use_of(kit, track, machine)),
+                None => {}
+            },
             Sound::Wavetable { machine, oscillator, id } => {
-                if let Some(w) = wavetables.iter_mut().find(|w| w.id == id) {
-                    add(&mut w.uses, SoundUse { oscillator, ..use_of(kit, track, machine) });
+                let u = SoundUse { oscillator, ..use_of(kit, track, machine) };
+                match wavetables.iter_mut().find(|w| w.id == id) {
+                    Some(w) => add(&mut w.uses, u),
+                    None if id != 0 => add(unknown.entry(("wavetable", id)).or_default(), u),
+                    None => {}
                 }
             }
             Sound::Mapping { drum, id } => {
                 let machine = if drum { tvpst::SUBTRACKS } else { tvpst::MULTI_PLAYER };
-                let Some(m) = mappings.iter_mut().find(|m| m.id == id) else { continue };
+                let Some(m) = mappings.iter_mut().find(|m| m.id == id) else {
+                    add(unknown.entry(("multi-sample", id)).or_default(), use_of(kit, track, machine));
+                    continue;
+                };
                 add(&mut m.uses, use_of(kit, track, machine));
                 for (z, zone) in m.key_zones.iter().enumerate() {
                     for slot in zone.velocity_layers.iter().flat_map(|l| &l.sample_slots) {
@@ -705,9 +742,17 @@ fn attach_track_uses(sounds: &[(u32, u8, Sound)], samples: &mut [ProjectSample],
             }
         }
     }
-    for list in samples.iter_mut().chain(wavetables.iter_mut()).map(|s| &mut s.uses).chain(mappings.iter_mut().map(|m| &mut m.uses)) {
+    let mut unknown: Vec<UnknownSound> = unknown.into_iter().map(|((table, id), uses)| UnknownSound { table: table.into(), id, label: unknown_label(table, id), uses }).collect();
+    for list in samples
+        .iter_mut()
+        .chain(wavetables.iter_mut())
+        .map(|s| &mut s.uses)
+        .chain(mappings.iter_mut().map(|m| &mut m.uses))
+        .chain(unknown.iter_mut().map(|u| &mut u.uses))
+    {
         list.sort_by(|a, b| (&a.pattern, a.track, a.subtrack, a.oscillator).cmp(&(&b.pattern, b.track, b.subtrack, b.oscillator)));
     }
+    unknown
 }
 
 /// Card root when `dir` is `<root>/User/Projects/<Name>` and `<root>` looks like a card.
@@ -867,7 +912,10 @@ pub fn inspect_with_progress(dir: &Path, on_progress: &mut dyn FnMut(u64, u64)) 
         }
         wavetables.push(ProjectSample { id, path, exists, slot_uses: 0, pool_slot: pool_slot(id, true), uses: Vec::new() });
     }
-    attach_track_uses(&track_sounds(&tree), &mut samples, &mut wavetables, &mut mappings);
+    let mut unknown_sounds = attach_track_uses(&track_sounds(&tree), &mut samples, &mut wavetables, &mut mappings);
+    if version_tag != "ProjectV19" {
+        unknown_sounds.clear();
+    }
     let (created, last_saved, project_bytes) = folder_facts(dir);
     let count = |list: &str| tree.children(&format!("/project/data/{list}")).len() as u32;
 
@@ -893,6 +941,7 @@ pub fn inspect_with_progress(dir: &Path, on_progress: &mut dyn FnMut(u64, u64)) 
         format_supported,
         firmware,
         mappings_decoded,
+        unknown_sounds,
         warnings,
     })
 }
@@ -1174,6 +1223,7 @@ pub mod tests {
         assert_eq!(labels("Demo_C4_v127.wav"), ["A01 track 1 (Multi Player)", "A01 track 3 subtrack 1 (Subtracks)", "A01 track 3 subtrack 2 (Subtracks)"]);
         assert_eq!(labels("gone.wav"), ["B02 track 2 (Single Player)"], "the Single Player parameter of a Multi Player track is not read");
         assert!(labels("kick.wav").is_empty());
+        assert!(info.unknown_sounds.is_empty(), "not reported for ProjectV15 (sample 99 of kit 1)");
         assert_eq!(m.uses.iter().map(SoundUse::label).collect::<Vec<_>>(), ["A01 track 1 (Multi Player)", "A01 track 3 (Subtracks)"]);
     }
 
@@ -1272,6 +1322,16 @@ pub mod tests {
             kit_param(3, 304, 1045, 1.0, true),
             kit_param(3, 404, 0, 3.0, true),
             kit_param(3, 404, 7, 2.0, true),
+            // A05: sounds the tables do not hold. Track 1 Single Player sample 57, also on B01 track 3;
+            // track 2 Multi Player mapping 4; track 3 Waveswarmer with nothing loaded (0); track 4
+            // Single Player with a stale Multi Player mapping 9 (another machine: not read).
+            kit_param(4, 104, 7, 57.0, true),
+            kit_param(16, 304, 7, 57.0, true),
+            kit_param(4, 204, 0, 1.0, true),
+            kit_param(4, 204, 86, 4.0, true),
+            kit_param(4, 304, 0, 6.0, true),
+            kit_param(4, 304, 1045, 0.0, true),
+            kit_param(4, 404, 86, 9.0, true),
         ];
         let refs: Vec<(&str, Option<&[u8]>, u64)> = entries.iter().map(|(k, v, s)| (k.as_str(), v.as_deref(), *s)).collect();
         write_sst(&proj.join("000020.sst"), &refs, 4);
@@ -1328,6 +1388,15 @@ pub mod tests {
         assert_eq!(labels(&info.wavetables[1]), ["A03 track 6 oscillator 1 (Wavefinder)"]);
         assert_eq!(labels(&info.wavetables[0]), ["A03 track 6 oscillator 2 (Wavefinder)", "A04 track 3 (Waveswarmer)"]);
         assert_eq!(info.mappings[1].uses.iter().map(SoundUse::label).collect::<Vec<_>>(), ["A01 track 2 (Subtracks)"]);
+        let unknown: Vec<(String, Vec<String>)> =
+            info.unknown_sounds.iter().map(|u| (u.label.clone(), u.uses.iter().map(SoundUse::label).collect())).collect();
+        assert_eq!(
+            unknown,
+            [
+                ("multi-sample #4".to_string(), vec!["A05 track 2 (Multi Player)".to_string()]),
+                ("sample 057".to_string(), vec!["A05 track 1 (Single Player)".to_string(), "B01 track 3 (Single Player)".to_string()]),
+            ]
+        );
     }
 
     #[test]
