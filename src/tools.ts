@@ -64,7 +64,9 @@ export type ToolStatus = "available" | "experimental" | "planned";
 export interface Tool {
   id: ToolId;
   title: string;
-  /** One line shown on the Home card. */
+  /** A few words on Home, under the title. */
+  short?: string;
+  /** The full description, shown on Home on hover. */
   description: string;
   group: string;
   status: ToolStatus;
@@ -78,22 +80,23 @@ export interface Tool {
 
 export interface ToolGroup {
   name: string;
-  /** Shown under the group title on Home. */
+  /** Shown under the group title on Home: a few words. */
   hint: string;
 }
 
 export const TOOL_GROUPS: ToolGroup[] = [
-  { name: "Multi-samples", hint: "From a VST render to a multi-sample on the card, step by step." },
-  { name: "Drum kits", hint: "Drum sets for the Subtracks machine, built from the samples on the card." },
-  { name: "SD Card · Inspect", hint: "Read only: these work on a write-protected card too." },
-  { name: "SD Card · Fix", hint: "These change files on the card. Back it up first." },
-  { name: "SD Card · Backup", hint: "Keep a copy of the whole card on disk." },
+  { name: "Multi-samples", hint: "From a VST render to the card, step by step" },
+  { name: "Drum kits", hint: "Drum sets for the Subtracks machine" },
+  { name: "SD Card · Inspect", hint: "Read only" },
+  { name: "SD Card · Fix", hint: "Writes to the card: back it up first" },
+  { name: "SD Card · Backup", hint: "A copy of the whole card on disk" },
 ];
 
 export const TOOLS: Tool[] = [
   {
     id: "generate",
     title: "Generate",
+    short: "MIDI file and plan for a VST render",
     description: "Build the MIDI file and the plan that drive a VST render in Ableton Live, from a preset or custom key range, velocity layers and timing.",
     group: "Multi-samples",
     status: "available",
@@ -103,6 +106,7 @@ export const TOOLS: Tool[] = [
   {
     id: "slice",
     title: "Slice",
+    short: "Rendered WAV to samples and .elmulti",
     description: "Cut the rendered WAV into one sample per key zone and velocity layer, and write the .elmulti multi-sample.",
     group: "Multi-samples",
     status: "available",
@@ -112,6 +116,7 @@ export const TOOLS: Tool[] = [
   {
     id: "edit",
     title: "Edit",
+    short: "Name, velocity layers, trims",
     description: "Open an .elmulti: rename it, move velocity layer thresholds, adjust trim per sample slot.",
     group: "Multi-samples",
     status: "available",
@@ -121,6 +126,7 @@ export const TOOLS: Tool[] = [
   {
     id: "multi_preview",
     title: "Preview",
+    short: "Hear a multi-sample on ready-made notes",
     description: "Audition a multi-sample from the card with ready-made note sequences: keys, bass, pads, chromatic sweep, velocity ramp. Export the result as WAV.",
     group: "Multi-samples",
     status: "available",
@@ -138,6 +144,7 @@ export const TOOLS: Tool[] = [
   {
     id: "thin_out",
     title: "Thin Out",
+    short: "A lighter multi-sample, no re-render",
     description: "Derive a lighter multi-sample from a heavy one without re-rendering: pick a detail level, keep fewer key zones and velocity layers, copy only those samples.",
     group: "Multi-samples",
     status: "available",
@@ -147,6 +154,7 @@ export const TOOLS: Tool[] = [
   {
     id: "kit_generator",
     title: "Kit Generator",
+    short: "Random drum kits from your one-shots",
     description: "Draw drum kits at random from the one-shots of the card, by sound (kick, snare, hats…) or in chaos, play them, replace a pad on the fly, and save the one you like as a drum set.",
     group: "Drum kits",
     status: "available",
@@ -220,6 +228,7 @@ export const TOOLS: Tool[] = [
   {
     id: "card_health",
     title: "Health Check",
+    short: "What is missing or broken on the card",
     description: "One read-only pass over the card: samples missing from projects, multi-samples and presets, broken files, leftover junk, and the audio files nothing references.",
     group: "SD Card · Inspect",
     status: "available",
@@ -228,6 +237,7 @@ export const TOOLS: Tool[] = [
   {
     id: "samples",
     title: "Samples",
+    short: "Browse and listen to every sample",
     description: "Every sample on the card, yours and the factory library's: browse the folders or search by name, and listen with the arrow keys. WAV, AIFF and FLAC.",
     group: "SD Card · Inspect",
     status: "available",
@@ -236,6 +246,7 @@ export const TOOLS: Tool[] = [
   {
     id: "sd_report",
     title: "Storage Report",
+    short: "What takes the space, as a treemap",
     description: "A WinDirStat-style treemap of the card: size per folder and multi-sample at a glance, totals per file type, largest files.",
     group: "SD Card · Inspect",
     status: "available",
@@ -244,6 +255,7 @@ export const TOOLS: Tool[] = [
   {
     id: "project_inspector",
     title: "Projects",
+    short: "What each project uses; duplicate, rename",
     description: "Every project on the card and what it uses: samples and multi-samples, flagging files missing from the card. Duplicate or rename a project.",
     group: "SD Card · Inspect",
     status: "available",
@@ -252,6 +264,7 @@ export const TOOLS: Tool[] = [
   {
     id: "clean_up",
     title: "Clean Up",
+    short: "Delete computer junk and .asd files",
     description: "Delete the junk computers leave on the card (.DS_Store, ._ files, Thumbs.db…) and Ableton's .asd analysis files.",
     group: "SD Card · Fix",
     status: "available",
@@ -261,6 +274,7 @@ export const TOOLS: Tool[] = [
   {
     id: "convert_48k",
     title: "Convert to 48 kHz",
+    short: "Resample the WAV files nothing uses",
     description: "Resample to 48 kHz the WAV files nothing on the card uses, in place, through a checked copy. Projects, presets and multi-samples are never touched.",
     group: "SD Card · Fix",
     status: "available",
@@ -270,6 +284,7 @@ export const TOOLS: Tool[] = [
   {
     id: "relink",
     title: "Relink Missing Files",
+    short: "Point projects at moved samples",
     description: "Point projects at the samples and wavetables that were moved or renamed on the card.",
     group: "SD Card · Fix",
     status: "experimental",
@@ -288,6 +303,7 @@ export const TOOLS: Tool[] = [
   {
     id: "sd_backup",
     title: "Backup",
+    short: "Mirror the card into a folder on disk",
     description: "Mirror the whole card into one folder on disk, copying only what changed.",
     group: "SD Card · Backup",
     status: "available",

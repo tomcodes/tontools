@@ -20,7 +20,10 @@ pnpm tauri build    # native binary + packages in src-tauri/target/release/bundl
 
 ## Home and the tool registry
 
-The app opens on a **Home** screen listing the available tools as cards, grouped. `planned` entries are the
+The app opens on a **Home** screen in two parts on the same three columns: **Create** (Multi-samples, its tools in
+workflow order, and Drum kits) and **SD Card** (Inspect, Fix, Backup); a column = a group, its title and `hint` on one
+line. Each entry shows
+its icon, title and `short` (a few words); the full `description` appears in a bubble after a short hover. `planned` entries are the
 roadmap: kept in the registry but hidden from Home (`SHOW_PLANNED = false` in `HomeView.vue` shows them greyed
 out as "Coming soon"). `experimental` entries are built but not yet checked on the device: Home shows them (badge
 "Experimental") only in a development build (`import.meta.env.DEV`) or once unlocked by Alt + click on the version
