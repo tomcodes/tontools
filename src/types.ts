@@ -377,6 +377,8 @@ export interface Issue {
   places: string[];
   /** For a missing file: files of the same name elsewhere under User/, likeliest first (5 at most). */
   found_at: string[];
+  /** For a finding about a project: its folder name. */
+  project: string | null;
 }
 
 export interface UnusedFile {

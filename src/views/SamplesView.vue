@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ChevronDown, ChevronRight, Drum, FileAudio, Folder, FolderOpen, KeyboardMusic, LoaderCircle, Minus, Play, Plus, RefreshCw, Repeat, Search, Square } from "lucide-vue-next";
+import SearchField from "../components/SearchField.vue";
+import { ChevronDown, ChevronRight, Drum, FileAudio, Folder, FolderOpen, KeyboardMusic, LoaderCircle, Minus, Play, Plus, RefreshCw, Repeat, Square } from "lucide-vue-next";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { open } from "@tauri-apps/plugin-dialog";
 import { DRUM_KEYS, KEY_NOTES, LIVE_VELOCITY, OCTAVE_DOWN, OCTAVE_UP, WAVE_POINTS, isPreset, useSamplesStore } from "../stores/samples";
@@ -290,10 +291,7 @@ onUnmounted(() => {
         </div>
         <NoCard v-if="!store.root" />
         <div class="panel flex flex-col gap-2.5" v-else>
-          <div class="relative">
-            <Search class="icon absolute left-2.5 top-1/2 -translate-y-1/2 text-fg-dim" />
-            <input v-model="store.query" class="w-full pl-8" :placeholder="store.onCard ? 'Search the card by name or folder' : 'Search by name or folder'" />
-          </div>
+          <SearchField v-model="store.query" :placeholder="store.onCard ? 'Search the card by name or folder' : 'Search by name or folder'" />
           <div class="flex flex-col gap-1.5" v-if="store.listing">
             <div class="progress">
               <div class="bar" :class="{ 'animate-pulse': store.listPercent === null }" :style="{ width: (store.listPercent ?? 100) + '%' }"></div>

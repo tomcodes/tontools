@@ -87,6 +87,9 @@ pub struct Issue {
     /// ([`same_name_candidates`]), at most [`MAX_FOUND_AT`].
     #[serde(default)]
     pub found_at: Vec<String>,
+    /// For a finding about a project: its folder name, so the view can group by project.
+    #[serde(default)]
+    pub project: Option<String>,
 }
 
 impl IssueKind {
@@ -195,6 +198,7 @@ pub fn check_with_progress(card: &Path, mut on_progress: impl FnMut(&HealthProgr
     for (n, dir) in projects.iter().enumerate() {
         on_progress(&HealthProgress { phase: "Reading projects".into(), done: n as u64, total: projects.len() as u64 });
         let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let folder = name.clone();
         let rel_dir = rel_string(dir.strip_prefix(&root).unwrap_or(dir));
         match project::inspect(dir) {
             Ok(info) => {
@@ -227,6 +231,7 @@ pub fn check_with_progress(card: &Path, mut on_progress: impl FnMut(&HealthProgr
                             size: 0,
                             places: s.uses.iter().map(project::SoundUse::label).collect(),
                             found_at: Vec::new(),
+                            project: Some(folder.clone()),
                         });
                     }
                 }
@@ -245,6 +250,7 @@ pub fn check_with_progress(card: &Path, mut on_progress: impl FnMut(&HealthProgr
                             size: 0,
                             places: w.uses.iter().map(project::SoundUse::label).collect(),
                             found_at: Vec::new(),
+                            project: Some(folder.clone()),
                         });
                     }
                 }
@@ -257,6 +263,7 @@ pub fn check_with_progress(card: &Path, mut on_progress: impl FnMut(&HealthProgr
                         size: 0,
                         places: Vec::new(),
                         found_at: Vec::new(),
+                        project: Some(folder.clone()),
                     });
                 }
                 for m in &info.mappings {
@@ -269,6 +276,7 @@ pub fn check_with_progress(card: &Path, mut on_progress: impl FnMut(&HealthProgr
                             size: 0,
                             places: m.uses.iter().map(project::SoundUse::label).collect(),
                             found_at: Vec::new(),
+                            project: Some(folder.clone()),
                         });
                     }
                 }
@@ -281,6 +289,7 @@ pub fn check_with_progress(card: &Path, mut on_progress: impl FnMut(&HealthProgr
                         size: 0,
                         places: u.uses.iter().map(project::SoundUse::label).collect(),
                         found_at: Vec::new(),
+                        project: Some(folder.clone()),
                     });
                 }
                 if info.version_tag == "ProjectV15" {
@@ -292,6 +301,7 @@ pub fn check_with_progress(card: &Path, mut on_progress: impl FnMut(&HealthProgr
                         size: 0,
                         places: Vec::new(),
                         found_at: Vec::new(),
+                        project: Some(folder.clone()),
                     });
                 }
                 if info.warnings.iter().any(|w| w.contains("write-ahead log")) {
@@ -303,10 +313,11 @@ pub fn check_with_progress(card: &Path, mut on_progress: impl FnMut(&HealthProgr
                         size: 0,
                         places: Vec::new(),
                         found_at: Vec::new(),
+                        project: Some(folder.clone()),
                     });
                 }
             }
-            Err(e) => issues.push(Issue { kind: IssueKind::UnreadableProject, severity: Severity::Error, path: rel_dir, detail: e, size: 0, places: Vec::new(), found_at: Vec::new() }),
+            Err(e) => issues.push(Issue { kind: IssueKind::UnreadableProject, severity: Severity::Error, path: rel_dir, detail: e, size: 0, places: Vec::new(), found_at: Vec::new(), project: Some(folder.clone()) }),
         }
     }
 
@@ -335,12 +346,12 @@ pub fn check_with_progress(card: &Path, mut on_progress: impl FnMut(&HealthProgr
         let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
         let file_name = entry.file_name().to_string_lossy();
         if backup::is_junk(&file_name) {
-            issues.push(Issue { kind: IssueKind::JunkFile, severity: Severity::Info, path: rel_string(rel), detail: "left by the computer, ignored by the Tonverk".into(), size, places: Vec::new(), found_at: Vec::new() });
+            issues.push(Issue { kind: IssueKind::JunkFile, severity: Severity::Info, path: rel_string(rel), detail: "left by the computer, ignored by the Tonverk".into(), size, places: Vec::new(), found_at: Vec::new(), project: None });
             continue;
         }
         let ext = ext_of(path);
         if ext == "asd" {
-            issues.push(Issue { kind: IssueKind::AsdFile, severity: Severity::Info, path: rel_string(rel), detail: "Ableton Live analysis file".into(), size, places: Vec::new(), found_at: Vec::new() });
+            issues.push(Issue { kind: IssueKind::AsdFile, severity: Severity::Info, path: rel_string(rel), detail: "Ableton Live analysis file".into(), size, places: Vec::new(), found_at: Vec::new(), project: None });
         } else if ext == "elmulti" {
             elmultis.push(path.to_path_buf());
             by_name.entry(file_name.to_lowercase()).or_default().push(rel_string(rel));
@@ -361,9 +372,10 @@ pub fn check_with_progress(card: &Path, mut on_progress: impl FnMut(&HealthProgr
                         size,
                         places: Vec::new(),
                         found_at: Vec::new(),
+                        project: None,
                     }),
                     Ok(_) => {}
-                    Err(e) => issues.push(Issue { kind: IssueKind::UnreadableWav, severity: Severity::Error, path: rel_string(rel), detail: e, size, places: Vec::new(), found_at: Vec::new() }),
+                    Err(e) => issues.push(Issue { kind: IssueKind::UnreadableWav, severity: Severity::Error, path: rel_string(rel), detail: e, size, places: Vec::new(), found_at: Vec::new(), project: None }),
                 }
             }
         }
@@ -392,13 +404,14 @@ pub fn check_with_progress(card: &Path, mut on_progress: impl FnMut(&HealthProgr
                                     size: 0,
                                     places: Vec::new(),
                                     found_at: Vec::new(),
+                                    project: None,
                                 });
                             }
                         }
                     }
                 }
             }
-            Err(e) => issues.push(Issue { kind: IssueKind::UnreadableElmulti, severity: Severity::Error, path: rel, detail: e, size: 0, places: Vec::new(), found_at: Vec::new() }),
+            Err(e) => issues.push(Issue { kind: IssueKind::UnreadableElmulti, severity: Severity::Error, path: rel, detail: e, size: 0, places: Vec::new(), found_at: Vec::new(), project: None }),
         }
     }
 
@@ -421,11 +434,11 @@ pub fn check_with_progress(card: &Path, mut on_progress: impl FnMut(&HealthProgr
                     let key = r.to_lowercase();
                     referenced.insert(key.clone());
                     if !audio.contains_key(&key) && !root.join(&r).is_file() {
-                        issues.push(Issue { kind: IssueKind::MissingPresetSample, severity: Severity::Error, path: r, detail: format!("referenced by preset {rel}"), size: 0, places: Vec::new(), found_at: Vec::new() });
+                        issues.push(Issue { kind: IssueKind::MissingPresetSample, severity: Severity::Error, path: r, detail: format!("referenced by preset {rel}"), size: 0, places: Vec::new(), found_at: Vec::new(), project: None });
                     }
                 }
             }
-            Err(e) => issues.push(Issue { kind: IssueKind::UnreadablePreset, severity: Severity::Error, path: rel, detail: e, size: 0, places: Vec::new(), found_at: Vec::new() }),
+            Err(e) => issues.push(Issue { kind: IssueKind::UnreadablePreset, severity: Severity::Error, path: rel, detail: e, size: 0, places: Vec::new(), found_at: Vec::new(), project: None }),
         }
     }
 
@@ -630,6 +643,10 @@ mod tests {
         assert_eq!(kinds(&r, IssueKind::AsdFile), ["User/Single Samples/kick.wav.asd"]);
         assert!(kinds(&r, IssueKind::UnflushedProjectLog).is_empty());
         assert_eq!(kinds(&r, IssueKind::OldFormatProject), ["User/Projects/DEMO"]);
+        let project_of = |kind: IssueKind| r.issues.iter().filter(|i| i.kind == kind).map(|i| i.project.as_deref()).collect::<Vec<_>>();
+        assert_eq!(project_of(IssueKind::MissingProjectSample), [Some("DEMO")]);
+        assert_eq!(project_of(IssueKind::MissingMappingSource), [Some("DEMO")]);
+        assert_eq!(project_of(IssueKind::MissingPresetSample), [None, None]);
 
         let unused: Vec<&str> = r.unused.iter().map(|u| u.rel.as_str()).collect();
         assert_eq!(

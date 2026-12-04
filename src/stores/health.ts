@@ -1,7 +1,7 @@
 import { defineStore } from "pinia";
 import { computed, ref, watch } from "vue";
 import { api } from "../api";
-import type { HealthProgress, HealthReport, Issue, IssueKind } from "../types";
+import type { HealthProgress, HealthReport, Issue, IssueKind, Severity, UnusedFile } from "../types";
 import { useCardStore } from "./card";
 
 export const KIND_LABEL: Record<IssueKind, string> = {
@@ -23,29 +23,97 @@ export const KIND_LABEL: Record<IssueKind, string> = {
   asd_file: "Ableton .asd files",
 };
 
+/** One line under a group of findings: what it means, what to do. */
 export const KIND_HINT: Record<IssueKind, string> = {
-  missing_project_sample:
-    "The project will play silence for these. Put the file back or reload the sound on the Tonverk. The pattern and track come from each pattern's sound settings, read the way Tontools understands them (Elektron does not document this). The Tonverk may give other counts: it seems to count a missing wavetable as a missing sample too.",
-  unplayed_missing_project_sample:
-    "Still in the project's sample or wavetable pool, but no track's sound uses them, so nothing goes silent. The Tonverk still reports them as missing: unload them from the pool on the device to clear the message. Sample locks on sequencer steps are not read, so check those patterns before unloading.",
-  missing_mapping_source: "The project still holds its own copy of the multi-sample, so it plays, but the .elmulti it came from is gone.",
-  missing_elmulti_sample: "The multi-sample references a file that is not next to it. Those key zones will be silent.",
-  unreadable_elmulti: "The file could not be parsed. Open it in Edit or fix it by hand.",
-  missing_preset_sample: "The preset references this file by its full path on the card. Put it back at that exact place, or load the preset on the Tonverk, point it at the sample again and save it.",
-  unreadable_preset: "The .tvpst file could not be parsed.",
+  missing_project_sample: "These tracks play silence. Put the file back, or load the sound again on the Tonverk.",
+  unplayed_missing_project_sample: "Still in the project's pool, but no track plays them: unload them from the pool on the Tonverk to clear the message.",
+  unknown_project_sound: "The track points at a sound the project does not have, so it most likely plays nothing. Load a sound on it on the Tonverk.",
+  missing_mapping_source: "The project keeps its own copy of the multi-sample, so it still plays. Only the file it was loaded from is gone.",
+  missing_elmulti_sample: "The multi-sample points at a file that is not next to it: those key zones are silent.",
+  unreadable_elmulti: "The file could not be read. Open it in Edit or fix it by hand.",
+  missing_preset_sample: "The preset points at this file by its full path on the card. Put it back there, or fix the preset on the Tonverk and save it.",
+  unreadable_preset: "The .tvpst file could not be read.",
   unreadable_project: "The project database could not be read.",
-  unsupported_project:
-    "Saved by a Tonverk firmware this version of Tontools does not know yet: the files it uses could not be checked, and the unused list may include some of them. Look for a newer Tontools.",
-  unknown_project_sound:
-    "The track's sound points at a pool slot or instrument the project no longer has, so it most likely plays nothing. Load a sound on that track on the Tonverk. Read from each pattern's sound settings the way Tontools understands them (Elektron does not document this), for projects saved by firmware 1.5.0 or later.",
-  old_format_project:
-    "The first time firmware 1.5.0 opens one of these projects, it converts it to its new format for good: there is no way back to an older firmware. Back up the card before opening them on 1.5.0. Nothing to do if the Tonverk is still on an older firmware.",
-  unflushed_project_log: "The device did not write out its last changes; the report may miss what they reference.",
+  unsupported_project: "Saved by a firmware this version of Tontools does not know yet: its files could not be checked. Look for a newer Tontools.",
+  unflushed_project_log: "The Tonverk did not write out its last changes: this report may miss what they use.",
+  old_format_project: "Firmware 1.5.0 converts these for good the first time it opens them. Back up the card before.",
   unreadable_wav: "Not a readable WAV file.",
-  not48k: "The Tonverk prefers 48 kHz (these play, resampled on the fly). The ones nothing uses can be converted in place with Convert to 48 kHz.",
-  junk_file: ".DS_Store, ._* and friends. Harmless for the Tonverk, safe to delete.",
+  not48k: "They play, resampled on the fly. The ones nothing uses can be converted in place.",
+  junk_file: ".DS_Store, ._* and friends, left by a computer. Safe to delete.",
   asd_file: "Analysis files Ableton Live writes next to samples. Safe to delete.",
 };
+
+/** The fine print, shown on hover (ⓘ). */
+export const KIND_NOTE: Partial<Record<IssueKind, string>> = {
+  missing_project_sample:
+    "The pattern and track come from each pattern's sound settings, read the way Tontools understands them (Elektron does not document this). The Tonverk may give other counts: it seems to count a missing wavetable as a missing sample too.",
+  unplayed_missing_project_sample:
+    "Sample locks on sequencer steps are not read: check those patterns before unloading. The Tonverk still reports these as missing.",
+  unknown_project_sound:
+    "Read from each pattern's sound settings the way Tontools understands them (Elektron does not document this), for projects saved by firmware 1.5.0 or later.",
+  old_format_project: "There is no way back to an older firmware. Nothing to do if the Tonverk is still on an older firmware.",
+  not48k: "The Tonverk prefers 48 kHz. Whole sample libraries are 44.1 kHz and play fine.",
+};
+
+/** Kinds about one project, shown in its card. */
+const PROJECT_KINDS = new Set<IssueKind>([
+  "missing_project_sample",
+  "unplayed_missing_project_sample",
+  "unknown_project_sound",
+  "missing_mapping_source",
+  "unreadable_project",
+  "unsupported_project",
+  "unflushed_project_log",
+  "old_format_project",
+]);
+
+/** Kinds that become a line of a project's card, in this order (the others are badges on its title). */
+const PROJECT_LINES: IssueKind[] = [
+  "unreadable_project",
+  "unsupported_project",
+  "missing_project_sample",
+  "unknown_project_sound",
+  "unplayed_missing_project_sample",
+  "missing_mapping_source",
+  "unflushed_project_log",
+];
+
+const RANK: Record<Severity, number> = { error: 0, warning: 1, info: 2 };
+
+export interface FindingGroup {
+  key: string;
+  kind: IssueKind;
+  severity: Severity;
+  issues: Issue[];
+  /** Of them, the ones whose file was found elsewhere on the card under the same name. */
+  moved: number;
+}
+
+export interface ProjectFindings {
+  key: string;
+  name: string;
+  /** Saved before firmware 1.5.0. */
+  oldFormat: boolean;
+  severity: Severity;
+  groups: FindingGroup[];
+}
+
+export interface UnusedFolder {
+  key: string;
+  folder: string;
+  files: UnusedFile[];
+  bytes: number;
+}
+
+/** Folder an unused file is summed under: at most three levels below the card root. */
+function unusedFolder(rel: string): string {
+  const parts = rel.split("/");
+  return parts.slice(0, Math.min(parts.length - 1, 3)).join("/");
+}
+
+function group(key: string, kind: IssueKind, issues: Issue[]): FindingGroup {
+  return { key, kind, severity: issues[0].severity, issues, moved: issues.filter((i) => i.found_at.length).length };
+}
 
 export const useHealthStore = defineStore("health", () => {
   const cardStore = useCardStore();
@@ -56,59 +124,128 @@ export const useHealthStore = defineStore("health", () => {
   const stale = ref(false);
   const checking = ref(false);
   const error = ref<string | null>(null);
-  /** The finding groups unfolded, any number at once. */
-  const openKinds = ref<Set<IssueKind>>(new Set());
   const progress = ref<HealthProgress | null>(null);
   /** Search over the findings and the unused list: every word must appear (case ignored). */
   const query = ref("");
-  /** Groups the user folded during the current search (they all open while searching). */
-  const closedWhileSearching = ref<Set<IssueKind>>(new Set());
+  /** Sections whose folding differs from their default (projects open, the rest folded; all open while searching). */
+  const toggled = ref<Set<string>>(new Set());
   let listening = false;
 
   const terms = computed(() => query.value.toLowerCase().split(/\s+/).filter(Boolean));
   const searching = computed(() => terms.value.length > 0);
-  watch(query, () => (closedWhileSearching.value = new Set()));
-
-  /** The text a finding is searched in: path, detail (project, .elmulti or preset), places, same-name files. */
-  const haystacks = computed(() => {
-    const m = new Map<Issue, string>();
-    for (const i of report.value?.issues ?? []) m.set(i, [i.path, i.detail, ...i.places, ...i.found_at].join("\n").toLowerCase());
-    return m;
-  });
+  watch(query, () => (toggled.value = new Set()));
   const matches = (text: string) => terms.value.every((t) => text.includes(t));
 
-  /** Findings matching the search, by kind. */
-  const shown = computed(() => {
-    const out = new Map<IssueKind, Issue[]>();
-    for (const i of report.value?.issues ?? []) {
-      if (searching.value && !matches(haystacks.value.get(i) ?? "")) continue;
-      const list = out.get(i.kind);
-      if (list) list.push(i);
-      else out.set(i.kind, [i]);
-    }
-    return out;
+  /** Findings matching the search; for a project, its name is searched too. */
+  const issues = computed(() => {
+    const all = report.value?.issues ?? [];
+    if (!searching.value) return all;
+    return all.filter((i) => matches([i.path, i.detail, i.project ?? "", ...i.places, ...i.found_at].join("\n").toLowerCase()));
   });
-  /** The groups to list: every kind, or while searching those with a match. */
-  const kinds = computed(() => (report.value?.by_kind ?? []).filter((k) => !searching.value || shown.value.has(k.kind)));
+
+  /** Projects with something to fix, worst first. A project saved before 1.5.0 and nothing else is listed apart. */
+  const projects = computed<ProjectFindings[]>(() => {
+    const byProject = new Map<string, Issue[]>();
+    for (const i of issues.value) {
+      if (!i.project || !PROJECT_KINDS.has(i.kind)) continue;
+      const list = byProject.get(i.project);
+      if (list) list.push(i);
+      else byProject.set(i.project, [i]);
+    }
+    const out: ProjectFindings[] = [];
+    for (const [name, list] of byProject) {
+      const groups = PROJECT_LINES.map((kind) => list.filter((i) => i.kind === kind))
+        .filter((l) => l.length)
+        .map((l) => group(`project:${name}:${l[0].kind}`, l[0].kind, l));
+      if (!groups.length) continue;
+      const severity = groups.map((g) => g.severity).sort((a, b) => RANK[a] - RANK[b])[0];
+      out.push({ key: `project:${name}`, name, oldFormat: list.some((i) => i.kind === "old_format_project"), severity, groups });
+    }
+    return out.sort((a, b) => RANK[a.severity] - RANK[b.severity] || a.name.localeCompare(b.name));
+  });
+
+  /** Projects saved before 1.5.0 (all of them, also those with a card above). */
+  const oldFormatProjects = computed(() => issues.value.filter((i) => i.kind === "old_format_project").map((i) => i.project ?? i.path));
+
+  /** Findings about the card's files (presets, .elmulti, audio, junk), one group per kind, worst first. */
+  const cardGroups = computed<FindingGroup[]>(() => {
+    const byKind = new Map<IssueKind, Issue[]>();
+    for (const i of issues.value) {
+      if (PROJECT_KINDS.has(i.kind)) continue;
+      const list = byKind.get(i.kind);
+      if (list) list.push(i);
+      else byKind.set(i.kind, [i]);
+    }
+    return [...byKind].map(([kind, list]) => group(`kind:${kind}`, kind, list)).sort((a, b) => RANK[a.severity] - RANK[b.severity]);
+  });
+
   const unusedShown = computed(() => {
     const all = report.value?.unused ?? [];
     return searching.value ? all.filter((u) => matches(u.rel.toLowerCase())) : all;
   });
+  /** Unused files summed by folder, biggest first. */
+  const unusedFolders = computed<UnusedFolder[]>(() => {
+    const byFolder = new Map<string, UnusedFolder>();
+    for (const u of unusedShown.value) {
+      const folder = unusedFolder(u.rel);
+      let f = byFolder.get(folder);
+      if (!f) byFolder.set(folder, (f = { key: `unused:${folder}`, folder, files: [], bytes: 0 }));
+      f.files.push(u);
+      f.bytes += u.size;
+    }
+    return [...byFolder.values()].sort((a, b) => b.bytes - a.bytes || a.folder.localeCompare(b.folder));
+  });
+  const unusedBytes = computed(() => unusedShown.value.reduce((n, u) => n + u.size, 0));
 
-  function isOpen(kind: IssueKind) {
-    return searching.value ? !closedWhileSearching.value.has(kind) : openKinds.value.has(kind);
+  /** A few sentences on the whole card, worst first (not affected by the search). */
+  const summary = computed<{ severity: Severity; text: string }[]>(() => {
+    const all = report.value?.issues ?? [];
+    const projectsWith = (test: (i: Issue) => boolean) => [...new Set(all.filter((i) => i.project && test(i)).map((i) => i.project!))].sort();
+    const names = (list: string[]) => (list.length <= 3 ? list.join(", ") : `${list.slice(0, 3).join(", ")}…`);
+    const projectsText = (n: number) => (n === 1 ? "1 project" : `${n} projects`);
+    const fileKinds = new Set<IssueKind>(["missing_project_sample", "unplayed_missing_project_sample", "missing_mapping_source"]);
+    const out: { severity: Severity; text: string }[] = [];
+    const unreadable = projectsWith((i) => i.kind === "unreadable_project" || i.kind === "unsupported_project");
+    if (unreadable.length) out.push({ severity: "error", text: `${projectsText(unreadable.length)} could not be read (${names(unreadable)}).` });
+    const lost = projectsWith((i) => i.kind === "missing_project_sample" && !i.found_at.length);
+    if (lost.length) out.push({ severity: "error", text: `${projectsText(lost.length)} play files that are nowhere on the card (${names(lost)}).` });
+    const moved = projectsWith((i) => fileKinds.has(i.kind) && i.found_at.length > 0);
+    if (moved.length)
+      out.push({
+        severity: all.some((i) => i.kind === "missing_project_sample" && i.found_at.length) ? "error" : "warning",
+        text: `${projectsText(moved.length)} point at files that were moved (${names(moved)}). Nothing is lost: a file of the same name is on the card, in another folder.`,
+      });
+    const unknown = projectsWith((i) => i.kind === "unknown_project_sound");
+    if (unknown.length) out.push({ severity: "warning", text: `${projectsText(unknown.length)} have tracks pointing at a sound they no longer hold (${names(unknown)}).` });
+    const cardErrors = all.filter((i) => !PROJECT_KINDS.has(i.kind) && i.severity === "error").length;
+    if (cardErrors) out.push({ severity: "error", text: `${cardErrors} problem${cardErrors > 1 ? "s" : ""} with presets, multi-samples or audio files.` });
+    if (!out.length) out.push({ severity: "info", text: "Every project, multi-sample and preset finds its files. Nothing needs fixing." });
+    return out;
+  });
+
+  function defaultOpen(key: string) {
+    if (searching.value) return !key.startsWith("unused:");
+    return key.startsWith("project:") && key.split(":").length === 2;
   }
-  function toggle(kind: IssueKind) {
-    const set = new Set(searching.value ? closedWhileSearching.value : openKinds.value);
-    if (!set.delete(kind)) set.add(kind);
-    if (searching.value) closedWhileSearching.value = set;
-    else openKinds.value = set;
+  function isOpen(key: string) {
+    return defaultOpen(key) !== toggled.value.has(key);
   }
-  const allOpen = computed(() => kinds.value.length > 0 && kinds.value.every((k) => isOpen(k.kind)));
+  function toggle(key: string) {
+    const set = new Set(toggled.value);
+    if (!set.delete(key)) set.add(key);
+    toggled.value = set;
+  }
+  /** The sections "Expand all" acts on: projects and the card's file groups. */
+  const sections = computed(() => [...projects.value.map((p) => p.key), ...cardGroups.value.map((g) => g.key)]);
+  const allOpen = computed(() => sections.value.length > 0 && sections.value.every(isOpen));
   function toggleAll() {
-    const all = kinds.value.map((k) => k.kind);
-    if (searching.value) closedWhileSearching.value = allOpen.value ? new Set(all) : new Set();
-    else openKinds.value = allOpen.value ? new Set() : new Set(all);
+    const open = !allOpen.value;
+    const set = new Set(toggled.value);
+    for (const k of sections.value) {
+      if (open !== defaultOpen(k)) set.add(k);
+      else set.delete(k);
+    }
+    toggled.value = set;
   }
 
   const percent = computed(() => {
@@ -129,7 +266,7 @@ export const useHealthStore = defineStore("health", () => {
       if (d.kind === "finished") {
         report.value = d;
         stale.value = false;
-        openKinds.value = new Set();
+        toggled.value = new Set();
       } else {
         report.value = null;
         error.value = d.message;
@@ -170,12 +307,8 @@ export const useHealthStore = defineStore("health", () => {
     if (report.value) stale.value = true;
   }
 
-  function issuesOf(kind: IssueKind) {
-    return shown.value.get(kind) ?? [];
-  }
-
   return {
-    card, report, stale, checking, error, progress, percent, query, searching, kinds, unusedShown,
-    detect, check, markStale, issuesOf, isOpen, toggle, allOpen, toggleAll,
+    card, report, stale, checking, error, progress, percent, query, searching, issues, summary, projects, oldFormatProjects, cardGroups,
+    unusedShown, unusedFolders, unusedBytes, detect, check, markStale, isOpen, toggle, allOpen, toggleAll,
   };
 });

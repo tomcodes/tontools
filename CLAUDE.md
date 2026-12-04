@@ -222,10 +222,16 @@ none), drawn in the Lucide style.
    Pool slots appear in the detail ("sample pool slot 038", "wavetable W002 of project X").
    `unused` = audio files under `User/` referenced by no project sample or wavetable table, no
    `.elmulti` slot and no preset (paths compared case-insensitively, exFAT), largest first; the UI stresses that "unused" means
-   "never loaded", not "junk". It writes nothing. The view (`stores/health.ts`) folds each kind of finding separately
-   (any number open, "Expand all"), and a search field filters the findings (path, detail, places, same-name files) and
-   the unused list, every word required, case ignored: counts become "n of m", kinds without a match are hidden, the
-   others open (folding one only lasts for that search).
+   "never loaded", not "junk". It writes nothing. `Issue.project` = the project folder name on findings about a project.
+   The view (`stores/health.ts`, `HealthView`) tells the story rather than listing kinds: a few summary sentences (projects
+   that cannot be read, that play files found nowhere, that point at moved files, with unknown sounds; card file
+   errors), then one card per project with something to fix (open by default, worst first; a line per kind with a one-line
+   hint, the fine print behind an ⓘ (`KIND_NOTE`); file rows = file name, then "moved into STRINGS/" (only the folders
+   that changed, from `found_at[0]`) or the folder it was expected in, then the patterns and tracks), one line for the
+   projects saved before 1.5.0 (Backup link), "Card files" grouped by kind (folded, with Clean up / Convert links), and
+   "Unused audio" folded into a summary, unfolding into folders (three levels below the card root, biggest first) then
+   their files. A search field filters everything (path, detail, project, places, same-name files; every word required,
+   case ignored) and opens what matches; "Expand all" acts on the projects and the card file groups.
 
 6b. **Samples** (`SamplesView`, `stores/samples.ts`, `library.rs`, `decode.rs`) — browse and audition every audio
    file of the card like Ableton Live's browser: one tree on the left, folders and files mixed in natural name order
@@ -467,7 +473,7 @@ src/
   stores/        card.ts (the app's SD card), midi.ts (MIDI input), cleanup.ts, convert.ts, samples.ts, kits.ts, generate.ts, slice.ts, edit.ts, backup.ts, storage.ts, project.ts, health.ts, preview.ts, thin.ts (Pinia)
   tools.ts       tool registry (Home cards + tabs)
   views/         HomeView, GenerateView, SliceView, EditView, BackupView, StorageView, ProjectView, HealthView, SamplesView, KitView, CleanUpView, ConvertView, PreviewView, ThinView
-  components/    MidiPicker, DropZone, SlotGrid, VelocityBar, SampleEditor, AboutDialog, Treemap, StorageTree, CardPicker, NoCard, SdCardIcon
+  components/    MidiPicker, DropZone, SlotGrid, VelocityBar, SampleEditor, AboutDialog, Treemap, StorageTree, CardPicker, NoCard, SdCardIcon, SearchField (magnifier + clear button, Esc clears with `clear-on-esc`), InfoHint (ⓘ with a hover bubble: the webview does not reliably show native `title` tooltips)
 ```
 
 ## Required tests (cargo)

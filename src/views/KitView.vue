@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { Check, Dice5, Dices, LoaderCircle, Lock, LockOpen, Replace, Save, Search, X } from "lucide-vue-next";
+import SearchField from "../components/SearchField.vue";
+import { Check, Dice5, Dices, LoaderCircle, Lock, LockOpen, Replace, Save, X } from "lucide-vue-next";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import NoCard from "../components/NoCard.vue";
 import { keyLabel } from "../keyboardLayout";
@@ -207,10 +208,7 @@ onUnmounted(() => {
                 <button @click="store.cancelSwap()"><X class="icon" />Cancel</button>
               </div>
             </div>
-            <div class="relative">
-              <Search class="icon absolute left-2.5 top-1/2 -translate-y-1/2 text-fg-dim" />
-              <input v-model="store.swap.query" class="w-full pl-8" placeholder="Search by name or folder" />
-            </div>
+            <SearchField v-model="store.swap.query" placeholder="Search by name or folder" />
             <div class="list-box max-h-80 overflow-auto" ref="listEl">
               <div
                 v-for="f in store.swapList"
