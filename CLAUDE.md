@@ -84,10 +84,22 @@ none), drawn in the Lucide style.
    ↑ / ↓ = a semitone) and `components/KeyRangePiano.vue` (SVG piano C0…C8, wider if the range goes past; range
    highlighted, sampled keys dotted from the plan's `pitches`; click / drag moves the nearer end; keys drawn with the
    `--key-white` / `--key-black` tokens, the same in both themes).
+   Velocity layers: `components/VelocityChart.vue`, a small SVG in the Velocity Layers panel in the manner of Live's
+   Velocity device (across: "velocity layers, softest → loudest"; up: "velocity 1–127"; a legend names dots and bars): the curve, each layer's velocity recorded in Live (dots) and the band
+   of velocities played on the Tonverk that pick it (threshold to next threshold, as Slice writes them); hovering a
+   column names both. Dragging the first / last dot sets min / max, anywhere else bends the curve (drive, the curve
+   made to pass through the pointer), double-click = drive 0; the chart computes the velocities as `plan.rs` does, so
+   it follows the pointer before the plan comes back. Next to it: Min / Max fields, a Drive slider and field.
+   Timing: `components/TimingChart.vue`, one note drawn as an envelope (pre-roll, note held, release falling, guard,
+   the next note starting), each segment named with its duration, widths proportional with a 40 px minimum, above it
+   the length of a note × the note count = the render; dragging an edge sets the duration before it (at that
+   segment's seconds per pixel when the drag starts); the number fields stay below. The BPM only has to match Live.
    The sections 1 and 2 below describe the plan and the slicing it relies on.
 1. **Plan** (`plan.rs`, `midi.rs`) — a `<Name>.mid` + `plan.json`.
-   Params: low/high key (MIDI 0-127), step in semitones, velocity layers, curve
-   (`linear` or `tight_high` = denser near the top, exponent 0.5), velocity min/max, note length,
+   Params: low/high key (MIDI 0-127), step in semitones, velocity layers, drive (-100..100, as Live's Velocity
+   device: layer at position t in 0..1 recorded at `min + (max - min) × t^(2^(-drive / 50))`, 0 = evenly spaced,
+   50 = the square root older versions called `tight_high`, negative = denser near the bottom; repeated velocities
+   merged), velocity min/max, note length,
    release, guard, pre-roll (s), BPM. Defaults: 21-108, step 3, 16 layers, linear 8→127,
    note 10 s, release 1.5 s, guard 0.5 s, pre-roll 1 s, 120 BPM → **480 slots, 96.2 min**.
    Timeline: `slot_len = note + release + guard`, `start_i = pre_roll + i × slot_len`,
@@ -99,6 +111,7 @@ none), drawn in the Lucide style.
    render ends before the last note-off, and warns when it ends before the last release. The user should
    set the export selection to at least `total_secs` to keep the last tail intact.
    Size estimate: stereo 48 kHz 24-bit, GB = 1e9 bytes.
+   Files written before the drive (`curve`: `linear` / `tight_high`) are read through `PlanParamsFile` (0 / 50).
    Presets: six built-in detail levels XLite → XHigh (compiled in `presets.rs`, read-only) + user presets in `<app config dir>/presets.json`
    (`{ presets: [{ name, params }] }`). The last params used are saved to `last_params.json` in the same
    folder (debounced) and restored at startup. Saving under a built-in name is refused.
@@ -445,7 +458,7 @@ none), drawn in the Lucide style.
   (`inspect_project`) with a progress bar (`project-progress` { phase, done, total } in bytes of SST files, one event
   per percent).
 - Rust `Serialize/Deserialize` structs are the source of truth, mirrored in TS in `src/types.ts`.
-  App enums are `snake_case` (`linear`, `tight_high`, `ok`…); `.elmulti` keys are `kebab-case`.
+  App enums are `snake_case` (`ok`, `silence`…); `.elmulti` keys are `kebab-case`.
 - Sample paths inside the `.elmulti` are relative to its folder (bare file name).
 - UI: Tailwind v4 (`@tailwindcss/vite`), one font (system stack), no component library. `src/style.css` holds
   the theme tokens (`--bg`, `--bg-2`, `--bg-3`, `--line`, `--fg`, `--fg-dim`, `--accent`, `--on-accent`, `--warn`,
@@ -540,12 +553,13 @@ src/
   stores/        card.ts (the app's SD card), midi.ts (MIDI input), cleanup.ts, convert.ts, relink.ts, samples.ts, kits.ts, multisample.ts, generate.ts, slice.ts, edit.ts, backup.ts, storage.ts, project.ts, health.ts, preview.ts, thin.ts (Pinia)
   tools.ts       tool registry (Home cards + tabs)
   views/         HomeView, MultisampleView, EditView, BackupView, StorageView, ProjectView, HealthView, SamplesView, KitView, CleanUpView, ConvertView, RelinkView, PreviewView, ThinView
-  components/    MidiPicker, DragFile (a file dragged out of the window into another app), DropZone, SlotGrid, VelocityBar, SampleEditor, AboutDialog, Treemap, StorageTree, CardPicker, NoCard, SdCardIcon, NoteInput, KeyRangePiano, SearchField (magnifier + clear button, Esc clears with `clear-on-esc`), InfoHint (ⓘ with a hover bubble: the webview does not reliably show native `title` tooltips)
+  components/    MidiPicker, DragFile (a file dragged out of the window into another app), DropZone, SlotGrid, VelocityBar, SampleEditor, AboutDialog, Treemap, StorageTree, CardPicker, NoCard, SdCardIcon, NoteInput, KeyRangePiano, VelocityChart, TimingChart, SearchField (magnifier + clear button, Esc clears with `clear-on-esc`), InfoHint (ⓘ with a hover bubble: the webview does not reliably show native `title` tooltips)
 ```
 
 ## Required tests (cargo)
 
 - default plan: 480 slots, 96.2 min
+- drive: positive packs the layers near the top, negative near the bottom, out of range refused; an older `curve` read back (`tight_high` = drive 50, same velocities as the old square root)
 - jobs: a job written with its MIDI (named after the multi-sample) and plan, listed, refused without a name, deleted only by id,
   kept as history once sliced (outcome recorded, `.elmulti` presence checked)
 - velocity thresholds 0.0 / 0.0944882 / 0.1574803

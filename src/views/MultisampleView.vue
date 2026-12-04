@@ -14,6 +14,8 @@ import DropZone from "../components/DropZone.vue";
 import SlotGrid from "../components/SlotGrid.vue";
 import NoteInput from "../components/NoteInput.vue";
 import KeyRangePiano from "../components/KeyRangePiano.vue";
+import VelocityChart from "../components/VelocityChart.vue";
+import TimingChart from "../components/TimingChart.vue";
 import { formatDuration, noteName } from "../format";
 import type { Job } from "../types";
 
@@ -155,7 +157,7 @@ async function pickFolder() {
               <h3>Settings</h3>
               <div class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-[3px] tabular-nums">
                 <span class="text-fg-dim">Keys</span><span>{{ store.job.plan.params.low_note }} – {{ store.job.plan.params.high_note }}, every {{ store.job.plan.params.step }} semitones</span>
-                <span class="text-fg-dim">Velocity layers</span><span>{{ store.job.plan.params.layers }} ({{ store.job.plan.params.curve === "linear" ? "linear" : "tight at the top" }}), {{ store.job.plan.params.vel_min }} – {{ store.job.plan.params.vel_max }}</span>
+                <span class="text-fg-dim">Velocity layers</span><span>{{ store.job.plan.velocities.length }}, {{ store.job.plan.params.vel_min }} – {{ store.job.plan.params.vel_max }}, drive {{ Math.round(store.job.plan.params.drive ?? 0) }}</span>
                 <span class="text-fg-dim">Note / release</span><span>{{ store.job.plan.params.note_len }} s / {{ store.job.plan.params.release }} s</span>
                 <span class="text-fg-dim">Guard / pre-roll</span><span>{{ store.job.plan.params.guard }} s / {{ store.job.plan.params.pre_roll }} s</span>
                 <span class="text-fg-dim">BPM</span><span>{{ store.job.plan.params.bpm }}</span>
@@ -221,28 +223,41 @@ async function pickFolder() {
               <h3>Velocity Layers</h3>
               <div class="field"><label>Layers</label><input type="number" min="1" max="32" v-model.number="settings.params.layers" /></div>
               <div class="field">
-                <label>Curve</label>
-                <select v-model="settings.params.curve">
-                  <option value="linear">Linear</option>
-                  <option value="tight_high">Tight at the top</option>
-                </select>
-              </div>
-              <div class="field">
                 <label>Velocity Min / Max</label>
                 <span class="flex items-center gap-1.5">
                   <input type="number" min="1" max="127" v-model.number="settings.params.vel_min" />
                   <input type="number" min="1" max="127" v-model.number="settings.params.vel_max" />
                 </span>
               </div>
-              <div class="text-fg-dim tabular-nums" v-if="settings.plan">{{ settings.plan.velocities.join(" · ") }}</div>
+              <div class="field">
+                <label>Drive</label>
+                <span class="flex items-center gap-2">
+                  <input type="range" class="w-[130px] accent-accent" min="-100" max="100" step="1" v-model.number="settings.params.drive" @dblclick="settings.params.drive = 0" />
+                  <input type="number" class="w-[64px]" min="-100" max="100" v-model.number="settings.params.drive" />
+                </span>
+              </div>
+              <VelocityChart
+                v-model:min="settings.params.vel_min"
+                v-model:max="settings.params.vel_max"
+                v-model:drive="settings.params.drive"
+                :layers="settings.params.layers"
+              />
             </div>
             <div class="panel flex flex-col gap-2.5">
               <h3>Timing</h3>
+              <TimingChart
+                v-model:pre-roll="settings.params.pre_roll"
+                v-model:note-len="settings.params.note_len"
+                v-model:release="settings.params.release"
+                v-model:guard="settings.params.guard"
+                :count="settings.plan?.sample_count"
+              />
               <div class="field"><label>Note Length</label><span><input type="number" min="0.1" step="0.5" v-model.number="settings.params.note_len" /><span class="unit">s</span></span></div>
               <div class="field"><label>Release</label><span><input type="number" min="0" step="0.1" v-model.number="settings.params.release" /><span class="unit">s</span></span></div>
               <div class="field"><label>Guard</label><span><input type="number" min="0" step="0.1" v-model.number="settings.params.guard" /><span class="unit">s</span></span></div>
               <div class="field"><label>Pre-roll</label><span><input type="number" min="0" step="0.1" v-model.number="settings.params.pre_roll" /><span class="unit">s</span></span></div>
               <div class="field"><label>BPM</label><span><input type="number" min="20" max="300" v-model.number="settings.params.bpm" /><span class="unit"></span></span></div>
+              <div class="text-fg-dim text-[13px]">The BPM only has to match the Live set's tempo: the durations are in seconds whatever it is.</div>
             </div>
           </div>
 

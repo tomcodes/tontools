@@ -9,22 +9,28 @@ use serde::{Deserialize, Serialize};
 
 use crate::notes::note_name;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// The curve settings older versions saved (`curve`), read back as a drive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum VelocityCurve {
-    /// Evenly spaced velocities between min and max.
+enum LegacyCurve {
     Linear,
-    /// Layers packed more densely near the top of the range.
     TightHigh,
 }
 
+/// The drive the old "tight at the top" curve (a square root) amounts to.
+pub const TIGHT_HIGH_DRIVE: f64 = 50.0;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "PlanParamsFile")]
 pub struct PlanParams {
     pub low_note: u8,
     pub high_note: u8,
     pub step: u8,
     pub layers: u8,
-    pub curve: VelocityCurve,
+    /// Bends the velocity curve, as Ableton Live's Velocity device: -100..100, 0 = evenly spaced, positive packs
+    /// the layers near the top (the curve rises fast, then flattens), negative near the bottom. The layer at
+    /// position t in 0..1 is recorded at `vel_min + (vel_max - vel_min) * t^(2^(-drive / 50))`.
+    pub drive: f64,
     pub vel_min: u8,
     pub vel_max: u8,
     pub note_len: f64,
@@ -41,7 +47,7 @@ impl Default for PlanParams {
             high_note: 108,
             step: 3,
             layers: 16,
-            curve: VelocityCurve::Linear,
+            drive: 0.0,
             vel_min: 8,
             vel_max: 127,
             note_len: 10.0,
@@ -49,6 +55,49 @@ impl Default for PlanParams {
             guard: 0.5,
             pre_roll: 1.0,
             bpm: 120.0,
+        }
+    }
+}
+
+/// `PlanParams` as stored (presets, last params, jobs): `drive`, or the `curve` of older versions.
+#[derive(Deserialize)]
+struct PlanParamsFile {
+    low_note: u8,
+    high_note: u8,
+    step: u8,
+    layers: u8,
+    #[serde(default)]
+    drive: Option<f64>,
+    #[serde(default)]
+    curve: Option<LegacyCurve>,
+    vel_min: u8,
+    vel_max: u8,
+    note_len: f64,
+    release: f64,
+    guard: f64,
+    pre_roll: f64,
+    bpm: f64,
+}
+
+impl From<PlanParamsFile> for PlanParams {
+    fn from(f: PlanParamsFile) -> Self {
+        let drive = f.drive.unwrap_or(match f.curve {
+            Some(LegacyCurve::TightHigh) => TIGHT_HIGH_DRIVE,
+            _ => 0.0,
+        });
+        Self {
+            low_note: f.low_note,
+            high_note: f.high_note,
+            step: f.step,
+            layers: f.layers,
+            drive,
+            vel_min: f.vel_min,
+            vel_max: f.vel_max,
+            note_len: f.note_len,
+            release: f.release,
+            guard: f.guard,
+            pre_roll: f.pre_roll,
+            bpm: f.bpm,
         }
     }
 }
@@ -87,6 +136,8 @@ pub enum PlanError {
     Layers,
     #[error("velocities must be between 1 and 127, min <= max")]
     VelocityRange,
+    #[error("drive must be between -100 and 100")]
+    Drive,
     #[error("durations must be positive and BPM > 0")]
     Durations,
 }
@@ -105,6 +156,9 @@ impl PlanParams {
         if self.vel_min == 0 || self.vel_max > 127 || self.vel_min > self.vel_max {
             return Err(PlanError::VelocityRange);
         }
+        if !(-100.0..=100.0).contains(&self.drive) {
+            return Err(PlanError::Drive);
+        }
         if self.note_len <= 0.0
             || self.release < 0.0
             || self.guard < 0.0
@@ -114,6 +168,11 @@ impl PlanParams {
             return Err(PlanError::Durations);
         }
         Ok(())
+    }
+
+    /// The exponent the drive gives the curve: 1 at 0, 0.5 at 50 (a square root), 2 at -50.
+    pub fn curve_exponent(&self) -> f64 {
+        2f64.powf(-self.drive.clamp(-100.0, 100.0) / 50.0)
     }
 
     pub fn slot_len(&self) -> f64 {
@@ -133,10 +192,7 @@ impl PlanParams {
         let mut out: Vec<u8> = (0..n)
             .map(|k| {
                 let t = if n == 1 { 1.0 } else { k as f64 / (n - 1) as f64 };
-                let shaped = match self.curve {
-                    VelocityCurve::Linear => t,
-                    VelocityCurve::TightHigh => t.sqrt(),
-                };
+                let shaped = t.powf(self.curve_exponent());
                 (lo + (hi - lo) * shaped).round().clamp(1.0, 127.0) as u8
             })
             .collect();
@@ -229,9 +285,9 @@ mod tests {
     }
 
     #[test]
-    fn tight_high_curve_is_denser_near_the_top() {
+    fn positive_drive_is_denser_near_the_top() {
         let p = PlanParams {
-            curve: VelocityCurve::TightHigh,
+            drive: TIGHT_HIGH_DRIVE,
             ..Default::default()
         };
         let v = p.velocities();
@@ -241,6 +297,27 @@ mod tests {
         let first_gap = v[1] - v[0];
         let last_gap = v[15] - v[14];
         assert!(first_gap > last_gap);
+        let low = PlanParams { drive: -TIGHT_HIGH_DRIVE, ..Default::default() }.velocities();
+        assert!(low[1] - low[0] < low[15] - low[14]);
+        assert!(PlanParams { drive: 101.0, ..Default::default() }.validate().is_err());
+    }
+
+    #[test]
+    fn reads_the_curve_older_versions_saved() {
+        let mut json = serde_json::to_value(PlanParams::default()).unwrap();
+        let obj = json.as_object_mut().unwrap();
+        assert!(obj.remove("drive").is_some());
+        assert!(!obj.contains_key("curve"));
+        obj.insert("curve".into(), "tight_high".into());
+        let p: PlanParams = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(p.drive, TIGHT_HIGH_DRIVE);
+        // The old square root, velocity for velocity.
+        let old: Vec<u8> = (0..16)
+            .map(|k| (8.0 + 119.0 * (k as f64 / 15.0).sqrt()).round() as u8)
+            .collect();
+        assert_eq!(p.velocities(), old);
+        json.as_object_mut().unwrap().insert("curve".into(), "linear".into());
+        assert_eq!(serde_json::from_value::<PlanParams>(json).unwrap().drive, 0.0);
     }
 
     #[test]

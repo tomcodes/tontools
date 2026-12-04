@@ -1,13 +1,13 @@
 // Mirrors of the Rust structs in src-tauri/src (serde JSON).
 
-export type VelocityCurve = "linear" | "tight_high";
-
 export interface PlanParams {
   low_note: number;
   high_note: number;
   step: number;
   layers: number;
-  curve: VelocityCurve;
+  /** Bends the velocity curve (as Live's Velocity device): -100..100, 0 = evenly spaced, positive = layers packed
+   * near the top. */
+  drive: number;
   vel_min: number;
   vel_max: number;
   note_len: number;
