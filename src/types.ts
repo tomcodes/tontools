@@ -799,3 +799,54 @@ export interface Relink {
   id: number;
   path: string;
 }
+
+// Record Test (src-tauri/src/record.rs)
+export interface AudioInput {
+  name: string;
+  is_default: boolean;
+}
+
+export interface RecordTestParams {
+  midi_out: string;
+  /** 1..16 */
+  channel: number;
+  /** null = the system's default input. */
+  audio_in: string | null;
+  note: number;
+  note_secs: number;
+  gap_secs: number;
+}
+
+export interface RecordTestProgress {
+  phase: string;
+  elapsed: number;
+  total: number;
+}
+
+export interface RecordNoteResult {
+  velocity: number;
+  sent_secs: number;
+  /** null: no sound above the threshold. */
+  onset_ms: number | null;
+  /** dBFS, null = digital silence. */
+  peak_db: number | null;
+}
+
+export interface RecordTestResult {
+  path: string;
+  midi_out: string;
+  audio_in: string;
+  rate: number;
+  channels: number;
+  sample_format: string;
+  secs: number;
+  noise_rms_db: number | null;
+  noise_peak_db: number | null;
+  onset_threshold_db: number;
+  peak_db: number | null;
+  clipped: boolean;
+  input_errors: number;
+  notes: RecordNoteResult[];
+}
+
+export type RecordTestDone = ({ kind: "finished" } & RecordTestResult) | { kind: "failed"; message: string };

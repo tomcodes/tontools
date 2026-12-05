@@ -22,6 +22,7 @@ import {
   KeyboardMusic,
   Link,
   ListMusic,
+  Mic,
   RotateCcw,
   Shuffle,
   SlidersHorizontal,
@@ -31,6 +32,7 @@ import {
 
 export type ToolId =
   | "new_multisample"
+  | "record_test"
   | "edit"
   | "multi_preview"
   | "normalize"
@@ -55,8 +57,8 @@ export type ToolId =
   | "clean_up"
   | "convert_48k";
 
-/** `experimental`: built, but not yet checked on the device; shown on Home only in a development build or
- * once unlocked (see `experimental.ts`). */
+/** `experimental`: built, but not fully tested yet (not checked on the device): shown on Home with an
+ * "Experimental" badge, and its screen opens with a warning (App.vue). */
 export type ToolStatus = "available" | "experimental" | "planned";
 
 export interface Tool {
@@ -94,12 +96,21 @@ export const TOOLS: Tool[] = [
   {
     id: "new_multisample",
     title: "New Multi-sample",
-    short: "From a VST in Live to a multi-sample on the card",
-    description: "Pick the key range, velocity layers and timing, drag the MIDI file into Live, render, then drop the render: it is sliced into a multi-sample on the card.",
+    short: "From a VST in your DAW to a multi-sample on the card",
+    description: "Pick the key range, velocity layers and timing, drag the MIDI file into your DAW, render, then drop the render: it is sliced into a multi-sample on the card.",
     group: "Multi-samples",
     status: "available",
     icon: FileMusic,
     step: 1,
+  },
+  {
+    id: "record_test",
+    title: "Record Test",
+    short: "Play a note on an instrument and record it",
+    description: "Check that Tontools can play an instrument over MIDI and record its audio: one note at three velocities, then the noise floor, the delay before each sound and its level.",
+    group: "Multi-samples",
+    status: "experimental",
+    icon: Mic,
   },
   {
     id: "edit",

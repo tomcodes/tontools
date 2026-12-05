@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
 import { goHome, openTool, screen } from "./nav";
-import { Info, Monitor, Moon, Sun, Wrench } from "lucide-vue-next";
+import { Info, Monitor, Moon, Sun, TriangleAlert, Wrench } from "lucide-vue-next";
 import HomeView from "./views/HomeView.vue";
 import MultisampleView from "./views/MultisampleView.vue";
 import EditView from "./views/EditView.vue";
@@ -16,6 +16,7 @@ import RelinkView from "./views/RelinkView.vue";
 import ConvertView from "./views/ConvertView.vue";
 import SamplesView from "./views/SamplesView.vue";
 import KitView from "./views/KitView.vue";
+import RecordTestView from "./views/RecordTestView.vue";
 import AboutDialog from "./components/AboutDialog.vue";
 import CardPicker from "./components/CardPicker.vue";
 import MidiPicker from "./components/MidiPicker.vue";
@@ -58,6 +59,10 @@ const THEME_LABEL = { system: "Theme: system", dark: "Theme: dark", light: "Them
       <button class="bg-transparent border-none px-2 py-1 text-fg-dim hover:bg-transparent hover:text-fg" @click="about = true"><Info class="icon" />About</button>
     </nav>
     <AboutDialog v-if="about" @close="about = false" />
+    <div class="msg msg-warn mx-6 mt-4 mb-0 flex items-center gap-2" v-if="current?.status === 'experimental'">
+      <TriangleAlert class="icon shrink-0" />
+      <span>Experimental: this tool is new and not fully tested yet, its results may be wrong.<template v-if="current.writes"> It writes to the card: back the card up first.</template></span>
+    </div>
     <HomeView v-if="screen === 'home'" @open="openTool" />
     <MultisampleView v-else-if="screen === 'new_multisample'" />
     <EditView v-else-if="screen === 'edit'" />
@@ -72,5 +77,6 @@ const THEME_LABEL = { system: "Theme: system", dark: "Theme: dark", light: "Them
     <ConvertView v-else-if="screen === 'convert_48k'" />
     <SamplesView v-else-if="screen === 'samples'" />
     <KitView v-else-if="screen === 'kit_generator'" />
+    <RecordTestView v-else-if="screen === 'record_test'" />
   </div>
 </template>

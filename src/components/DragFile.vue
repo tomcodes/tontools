@@ -3,8 +3,8 @@ import { FileMusic, GripVertical } from "lucide-vue-next";
 import { ref } from "vue";
 import { startDrag } from "@crabnebula/tauri-plugin-drag";
 
-/** A file on disk that can be dragged out of Tontools into another app (the MIDI file into Ableton
- * Live), as if it came from the file manager. The drag image is drawn here from the theme tokens. */
+/** A file on disk that can be dragged out of Tontools into another app (the MIDI file into the
+ * DAW), as if it came from the file manager. The drag image is drawn here from the theme tokens. */
 const props = defineProps<{ path: string; label: string }>();
 const status = ref<string | null>(null);
 
@@ -48,7 +48,7 @@ async function drag() {
       <FileMusic class="w-5 h-5 text-accent shrink-0" />
       <span class="flex flex-col min-w-0">
         <span class="font-semibold truncate">{{ label }}</span>
-        <span class="text-fg-dim text-[12px]">Drag it onto a MIDI track in Live</span>
+        <span class="text-fg-dim text-[12px]">Drag it onto a MIDI track in your DAW</span>
       </span>
     </div>
     <div class="text-fg-dim text-[12px]" v-if="status">{{ status }}</div>

@@ -192,3 +192,14 @@ export const thinApi = {
     listen<ThinProgress>("thin-progress", (e) => cb(e.payload)),
   onDone: (cb: (d: ThinDone) => void): Promise<UnlistenFn> => listen<ThinDone>("thin-done", (e) => cb(e.payload)),
 };
+
+import type { AudioInput, RecordTestDone, RecordTestParams, RecordTestProgress } from "./types";
+
+export const recordApi = {
+  midiOutputs: () => invoke<string[]>("list_midi_outputs"),
+  audioInputs: () => invoke<AudioInput[]>("list_audio_inputs"),
+  start: (params: RecordTestParams) => invoke<void>("start_record_test", { params }),
+  onProgress: (cb: (p: RecordTestProgress) => void): Promise<UnlistenFn> =>
+    listen<RecordTestProgress>("record-test-progress", (e) => cb(e.payload)),
+  onDone: (cb: (d: RecordTestDone) => void): Promise<UnlistenFn> => listen<RecordTestDone>("record-test-done", (e) => cb(e.payload)),
+};

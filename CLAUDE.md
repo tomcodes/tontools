@@ -7,6 +7,8 @@ No Python. All audio and file processing is Rust (`src-tauri/`); Vue (`src/`) is
 **Language: everything is in English** (UI text, error messages, comments, docs), using the Tonverk's
 own vocabulary: multi-sample, key zone, key center, velocity layer, sample slot, loop mode / loop start /
 loop end / loop crossfade / keep looping on release, trim start / trim end.
+The render comes from any DAW: UI text and docs say "your DAW", not Ableton Live (Live is named only for its own
+files, `.asd`, and for comparisons such as "like Ableton Live's browser").
 
 ## Commands
 
@@ -25,9 +27,9 @@ workflow order, and Drum kits) and **SD Card** (Inspect, Fix, Backup); a column 
 line. Each entry shows
 its icon, title and `short` (a few words); the full `description` appears in a bubble after a short hover. `planned` entries are the
 roadmap: kept in the registry but hidden from Home (`SHOW_PLANNED = false` in `HomeView.vue` shows them greyed
-out as "Coming soon"). `experimental` entries are built but not yet checked on the device: Home shows them (badge
-"Experimental") only in a development build (`import.meta.env.DEV`) or once unlocked by Alt + click on the version
-number in About (again to hide; `src/experimental.ts`, kept in localStorage, About then says so). Home is built from `src/tools.ts` (`TOOLS`): to add a feature, add an entry there and a view branch in
+out as "Coming soon"). `experimental` entries are built but not fully tested yet (not checked on the device): Home shows them to everyone
+with an "Experimental" badge, and `App.vue` opens their screen with a warning banner (plus "back the card up first"
+when the tool `writes`). Home is built from `src/tools.ts` (`TOOLS`): to add a feature, add an entry there and a view branch in
 `App.vue`. There are no tool tabs: the top bar shows "Tontools / <group> / <tool>" and the brand goes back to Home.
 Groups (`TOOL_GROUPS`, each with a one-line `hint` under its title): **Multi-samples** (New Multi-sample → Edit /
 Preview → Thin Out, `step` = position in that workflow), **Drum kits** (Kit Generator), **SD Card · Inspect** (read only: Health Check, Samples, Storage Report, Projects),
@@ -64,11 +66,11 @@ none), drawn in the Lucide style.
 
 0. **New Multi-sample** (`MultisampleView`, `stores/multisample.ts` over `generate.ts` (settings, presets) and
    `slice.ts` (slicing), `jobs.rs`) — one screen in three steps: **Settings** (name + the plan parameters below),
-   **Render in Live** (checklist with this plan's BPM and length; the MIDI file is dragged out of Tontools into Live by
+   **Render in your DAW** (checklist with this plan's BPM and length; the MIDI file is dragged out of Tontools into the DAW by
    `components/DragFile.vue`, `tauri-plugin-drag` (`drag:default`), drag image drawn on a canvas from the theme
    tokens, "Show the file instead" via the opener's `revealItemInDir`), **Slice** (drop the WAV; output into
    `<card>/User/Multi-sampled Instruments/<Name>/` unless the card is missing / read-only or a folder was picked;
-   `start_slice` refuses an existing output folder). The user never handles the MIDI or the plan: "Save and render in Live" (under the name; Enter in the field does the same) calls
+   `start_slice` refuses an existing output folder). The user never handles the MIDI or the plan: "Save and render in your DAW" (under the name; Enter in the field does the same) calls
    `create_job(params, name)`, which writes `<Name>.mid` (sanitized), `plan.json` and `job.json` `{ name, created, sliced }`
    into `<app data dir>/multi-samples/<id>/` (through `<id>.tontools-part`); `list_jobs` (newest first) feeds the
    "In progress" and "History" lists on the left, `delete_job(id)`; the open job id is kept in localStorage and reopened
@@ -85,7 +87,7 @@ none), drawn in the Lucide style.
    highlighted, sampled keys dotted from the plan's `pitches`; click / drag moves the nearer end; keys drawn with the
    `--key-white` / `--key-black` tokens, the same in both themes).
    Velocity layers: `components/VelocityChart.vue`, a small SVG in the Velocity Layers panel in the manner of Live's
-   Velocity device (across: "velocity layers, softest → loudest"; up: "velocity 1–127"; a legend names dots and bars): the curve, each layer's velocity recorded in Live (dots) and the band
+   Velocity device (across: "velocity layers, softest → loudest"; up: "velocity 1–127"; a legend names dots and bars): the curve, each layer's velocity recorded in the DAW (dots) and the band
    of velocities played on the Tonverk that pick it (threshold to next threshold, as Slice writes them); hovering a
    column names both. Dragging the first / last dot sets min / max, anywhere else bends the curve (drive, the curve
    made to pass through the pointer), double-click = drive 0; the chart computes the velocities as `plan.rs` does, so
@@ -106,10 +108,12 @@ none), drawn in the Lucide style.
    `total = pre_roll + n × slot_len + (note + release)` (final tail margin).
    Slot order: ascending pitch, then ascending velocity. One MIDI marker (meta Marker) per key.
    MIDI: format 0, PPQ 480, tempo = plan BPM. **The Live set must run at the same BPM.**
-   Live ignores the MIDI end-of-track and sizes the clip to the last note-off rounded up to the bar
-   (5760 s with defaults), so a render is normally shorter than `total_secs`. Slice only errors when the
-   render ends before the last note-off, and warns when it ends before the last release. The user should
-   set the export selection to at least `total_secs` to keep the last tail intact.
+   Live ignores the MIDI end-of-track and sizes the clip to the last note-off rounded up to the bar, so the
+   file ends with an **end note** (`midi::end_note`: G9 = 127, velocity 1, a sixteenth, its note-off at
+   `total_secs`, its note-on after the last slot's slicing window, both pushed later when there is no room):
+   the clip then reaches `total_secs` and the user exports the whole clip; Slice never sees that note. Not
+   yet checked in Live. Slice errors when the render ends before the last note-off, and warns when it ends
+   before the last release.
    Size estimate: stereo 48 kHz 24-bit, GB = 1e9 bytes.
    Files written before the drive (`curve`: `linear` / `tight_high`) are read through `PlanParamsFile` (0 / 50).
    Presets: six built-in detail levels XLite → XHigh (compiled in `presets.rs`, read-only) + user presets in `<app config dir>/presets.json`
@@ -159,6 +163,20 @@ none), drawn in the Lucide style.
    missing), `plan_thin(path, options)` → `ThinPlan` (per zone / layer `kept` flags for the preview grid, counts,
    bytes), `start_thin(path, options, parent, name)` (thread; `thin-progress` { done, total, file } then
    `thin-done`).
+
+3d. **Record Test** (`RecordTestView`, `stores/recordTest.ts`, `record.rs`; status `experimental`) — the first brick of
+   a multi-sample recorded live (a hardware instrument, or Live listening to MIDI): Tontools plays one note on a MIDI
+   output (`midir` `MidiOutput`, `list_midi_outputs`, ALSA's "Midi Through" hidden, channel 1-16) at velocities 40, 80,
+   127 (`VELOCITIES`), each held `note_secs` then `gap_secs` of silence, after 1 s of silence for the noise floor, while
+   recording an audio input (`list_audio_inputs`, cpal input, the default first; 48 kHz when offered, stereo then mono
+   first, float first, else the device's default config, reported). The frame a note is sent at = frames received at the
+   last input callback + time since it. Every channel is written to `<app data dir>/record-tests/test-<unix secs>.wav`
+   (32-bit float). `analyse` measures the noise (RMS and peak from 0.1 s to the first note), the onset threshold
+   (−60 dBFS, or 6 dB over the noise peak), and per note the delay to the first frame above it and the peak up to the
+   next note. `start_record_test(params)` runs in a thread (`record-test-progress` { phase, elapsed, total } about every
+   100 ms, then `record-test-done`); all notes off (CC 123) is sent when the output closes, even on an error. Input
+   callback errors are counted (`input_errors`: lost audio). The settings are kept in localStorage. No virtual MIDI port
+   yet (Live would need one).
 
 4. **SD Card Backup** — mirrors the whole Tonverk SD card into one folder on disk (`User/`, `Elektron/`, `.system/`…,
    same layout as the card; OS folders at the root such as `System Volume Information`, `$RECYCLE.BIN` are left out).
@@ -541,6 +559,7 @@ src-tauri/src/
   loop_hint.rs   loop or one-shot: acid / smpl / INST chunks, then the name
   kit.rs         Kit Generator: one-shot pool and roles, kit decoding, .eldrum writing
   keyboard.rs    the desktop's keyboard layout (KDE / GNOME settings), for the key labels
+  record.rs      Record Test: a note played on a MIDI output while an audio input is recorded
   live.rs        live playing from the computer keyboard or a MIDI keyboard (note on / off, voices)
   midi_in.rs     MIDI input device (midir): note messages to the live instrument
   preset_setup.rs a preset's setup in readable form (sections, raw parameters)
@@ -550,9 +569,9 @@ src/
   api.ts         invoke/listen wrappers
   types.ts       TS mirrors
   nav.ts         current screen (Home or a tool), openTool / goHome
-  stores/        card.ts (the app's SD card), midi.ts (MIDI input), cleanup.ts, convert.ts, relink.ts, samples.ts, kits.ts, multisample.ts, generate.ts, slice.ts, edit.ts, backup.ts, storage.ts, project.ts, health.ts, preview.ts, thin.ts (Pinia)
+  stores/        card.ts (the app's SD card), midi.ts (MIDI input), recordTest.ts, cleanup.ts, convert.ts, relink.ts, samples.ts, kits.ts, multisample.ts, generate.ts, slice.ts, edit.ts, backup.ts, storage.ts, project.ts, health.ts, preview.ts, thin.ts (Pinia)
   tools.ts       tool registry (Home cards + tabs)
-  views/         HomeView, MultisampleView, EditView, BackupView, StorageView, ProjectView, HealthView, SamplesView, KitView, CleanUpView, ConvertView, RelinkView, PreviewView, ThinView
+  views/         HomeView, MultisampleView, EditView, BackupView, StorageView, ProjectView, HealthView, SamplesView, KitView, RecordTestView, CleanUpView, ConvertView, RelinkView, PreviewView, ThinView
   components/    MidiPicker, DragFile (a file dragged out of the window into another app), DropZone, SlotGrid, VelocityBar, SampleEditor, AboutDialog, Treemap, StorageTree, CardPicker, NoCard, SdCardIcon, NoteInput, KeyRangePiano, VelocityChart, TimingChart, SearchField (magnifier + clear button, Esc clears with `clear-on-esc`), InfoHint (ⓘ with a hover bubble: the webview does not reliably show native `title` tooltips)
 ```
 
@@ -588,6 +607,8 @@ src/
   slots / long files / wavetables left out of the pool, pool per folder, a kit decoded with an empty pad and a missing file,
   `.eldrum` saved with its copied samples (header, pitches, `''` pad), existing name and empty kit refused; keyboard: first KDE layout (variant, `Use=false`) and GNOME source read; midi_in: note on / off on every
   channel, velocity 0 = off, CC 120 / 123, other messages ignored, a device recognised when its ALSA numbers change; decode: WAV header and samples, peaks over both channels, 60 Hz / 800 Hz / 10 kHz sines land in the low / mid / high band
+- record: MIDI note on / off / all off on the chosen channel, noise floor, onset delay and peak per note measured on a
+  synthetic recording, a noisy input raising the threshold, a silent note found silent, settings checked
 - convert: pitch, length, level and layout kept (16-bit, 24-bit, float; 44.1 and 96 kHz), truncated copy caught, only unused
   files planned (used and wavetable skipped), in place through the work folder, cancel leaves the card untouched,
   unreadable reference blocks the run, interrupted work folder refused, metadata chunks carried over in order with

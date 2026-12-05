@@ -1,7 +1,7 @@
 # Tontools
 
 A free desktop toolbox for the **Elektron Tonverk**, for Windows and macOS. It builds multi-sampled instruments from
-a VST rendered in Ableton Live, draws drum kits from your one-shots, and looks after the Tonverk's SD card: health
+a VST rendered in a DAW, draws drum kits from your one-shots, and looks after the Tonverk's SD card: health
 check, sample browser, storage report, projects, clean up, 48 kHz conversion and backup.
 
 Everything runs locally: no data leaves your computer, and the card is only written to when you ask.
@@ -13,11 +13,11 @@ Everything runs locally: no data leaves your computer, and the card is only writ
 
 ### Multi-samples
 
-- **New Multi-sample**: from a VST in Ableton Live to a multi-sample on the card, in three steps.
+- **New Multi-sample**: from a VST in a DAW to a multi-sample on the card, in three steps.
   - **Settings**: key range by note name or on a keyboard that shows the keys sampled; velocity layers on a curve
     (min, max and a Drive, as in Live's Velocity device) drawn with the velocities that play each layer; timing
     drawn as one note (pre-roll, note, release, guard). Six built-in detail levels, or your own presets.
-  - **Render in Live**: drag the MIDI file from Tontools onto a MIDI track, render the track at 48 kHz.
+  - **Render in your DAW**: drag the MIDI file from Tontools onto a MIDI track, render the track at 48 kHz.
   - **Slice**: drop the render; it is cut into one sample per key zone and velocity layer, silences trimmed, and
     the multi-sample is written to the card with its `.elmulti`.
 

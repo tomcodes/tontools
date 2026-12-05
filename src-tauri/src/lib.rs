@@ -21,6 +21,7 @@ pub mod preset_setup;
 pub mod presets;
 pub mod relink;
 pub mod project;
+pub mod record;
 pub mod sampler;
 pub mod slice;
 pub mod sst;
@@ -121,6 +122,9 @@ pub fn run() {
             commands::inspect_thin,
             commands::plan_thin,
             commands::start_thin,
+            commands::list_midi_outputs,
+            commands::list_audio_inputs,
+            commands::start_record_test,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

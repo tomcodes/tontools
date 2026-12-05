@@ -3,7 +3,6 @@ import { PencilLine } from "lucide-vue-next";
 import { TOOLS, TOOL_GROUPS, type Tool, type ToolId } from "../tools";
 import { useCardStore } from "../stores/card";
 import SdCardIcon from "../components/SdCardIcon.vue";
-import { showExperimental } from "../experimental";
 
 const emit = defineEmits<{ open: [id: ToolId] }>();
 const card = useCardStore();
@@ -12,8 +11,8 @@ const card = useCardStore();
 // Flip to true to show them again as greyed-out "Coming soon" entries.
 const SHOW_PLANNED = false;
 
-// Experimental tools (built, not yet checked on the device) only show in a development build or once unlocked.
-const shown = (t: Tool) => t.status === "available" || (t.status === "experimental" && showExperimental()) || (t.status === "planned" && SHOW_PLANNED);
+// Experimental tools are shown to everyone, badged here and with a warning at the top of their screen (App.vue).
+const shown = (t: Tool) => t.status === "available" || t.status === "experimental" || (t.status === "planned" && SHOW_PLANNED);
 const byGroup = (group: string): Tool[] => TOOLS.filter((t) => t.group === group && shown(t));
 const hint = (name: string) => TOOL_GROUPS.find((g) => g.name === name)?.hint ?? "";
 

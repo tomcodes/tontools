@@ -27,7 +27,7 @@ onMounted(store.init);
 
 const STEPS: { id: Step; label: string }[] = [
   { id: "settings", label: "Settings" },
-  { id: "render", label: "Render in Live" },
+  { id: "render", label: "Render in your DAW" },
   { id: "slice", label: "Slice" },
 ];
 const stepIndex = computed(() => STEPS.findIndex((s) => s.id === store.step));
@@ -175,15 +175,15 @@ async function pickFolder() {
             <div class="panel flex flex-col gap-2.5">
               <h3>Name</h3>
               <input type="text" v-model="store.name" placeholder="Keys IntGrand Close" @keydown.enter="store.create()" />
-              <div class="text-fg-dim text-[13px]">The multi-sample's name on the Tonverk, and the MIDI clip's name in Live.</div>
+              <div class="text-fg-dim text-[13px]">The multi-sample's name on the Tonverk, and the MIDI clip's name in your DAW.</div>
               <div class="msg msg-err" v-if="settings.error">{{ settings.error }}</div>
               <div class="flex">
                 <button class="primary" :disabled="!settings.plan || !store.name.trim() || store.busy" @click="store.create()">
-                  <Save class="icon" />Save and render in Live
+                  <Save class="icon" />Save and render in your DAW
                 </button>
               </div>
               <div class="text-fg-dim text-[13px]" v-if="store.editing">
-                Saving makes a new MIDI file and replaces the one of “{{ store.editing.name }}”: drag the new one into Live.
+                Saving makes a new MIDI file and replaces the one of “{{ store.editing.name }}”: drag the new one into your DAW.
               </div>
             </div>
             <div class="panel flex flex-col gap-2.5">
@@ -257,16 +257,16 @@ async function pickFolder() {
               <div class="field"><label>Guard</label><span><input type="number" min="0" step="0.1" v-model.number="settings.params.guard" /><span class="unit">s</span></span></div>
               <div class="field"><label>Pre-roll</label><span><input type="number" min="0" step="0.1" v-model.number="settings.params.pre_roll" /><span class="unit">s</span></span></div>
               <div class="field"><label>BPM</label><span><input type="number" min="20" max="300" v-model.number="settings.params.bpm" /><span class="unit"></span></span></div>
-              <div class="text-fg-dim text-[13px]">The BPM only has to match the Live set's tempo: the durations are in seconds whatever it is.</div>
+              <div class="text-fg-dim text-[13px]">The BPM only has to match your DAW project's tempo: the durations are in seconds whatever it is.</div>
             </div>
           </div>
 
-          <!-- 2. Render in Live -->
+          <!-- 2. Render in the DAW -->
           <div class="flex flex-col gap-2.5 min-w-0 w-90 shrink-0" v-if="store.step === 'render' && store.job">
             <div class="panel flex flex-col gap-3">
-              <h3>Render in Live</h3>
+              <h3>Render in your DAW</h3>
               <ol class="m-0 pl-5 flex flex-col gap-2.5 leading-normal list-decimal marker:text-fg-dim">
-                <li>Set the Live set to <b>{{ store.job.plan.params.bpm }} BPM</b>.</li>
+                <li>Set your DAW project to <b>{{ store.job.plan.params.bpm }} BPM</b>.</li>
                 <li>
                   Drag the MIDI file onto a MIDI track holding the instrument to sample.
                   <div class="mt-2 flex flex-col gap-1.5">
@@ -275,10 +275,10 @@ async function pickFolder() {
                   </div>
                 </li>
                 <li>
-                  Set the export selection from 1.1.1 to at least <b>{{ formatDuration(store.job.plan.total_secs) }}</b> (the loop brace or the clip end):
-                  Live ends the clip at the last note-off, which would cut the last release.
+                  Select the whole clip, from its start to its end (at least <b>{{ formatDuration(store.job.plan.total_secs) }}</b>).
+                  A short, very quiet note at the top of the keyboard marks the end so the last release is not cut: it stays out of the samples.
                 </li>
-                <li>Export the track's audio at <b>48 kHz</b>, 24-bit (File › Export Audio/Video).</li>
+                <li>Export the selection as audio at <b>48 kHz</b>, 24-bit.</li>
               </ol>
               <div class="text-fg-dim text-[13px]">The render can take a while: Tontools can be closed meanwhile, this multi-sample stays under In progress.</div>
               <div class="flex mt-1">
@@ -291,7 +291,7 @@ async function pickFolder() {
           <div class="flex flex-col gap-2.5 min-w-0 w-90 shrink-0" v-if="store.step === 'slice' && store.job">
             <div class="panel flex flex-col gap-2.5">
               <h3>Rendered WAV</h3>
-              <DropZone label="Ableton render (48 kHz)" :extensions="['wav']" hint="The track exported from 1.1.1" @file="slice.loadWav" />
+              <DropZone label="DAW render (48 kHz)" :extensions="['wav']" hint="The track exported from the start of the clip" @file="slice.loadWav" />
               <div v-if="slice.wav" class="text-fg-dim">
                 {{ slice.wav.sample_rate }} Hz · {{ slice.wav.channels }} ch · {{ slice.wav.bits_per_sample }}-bit · {{ formatDuration(slice.wav.duration_secs) }}
                 <div class="tabular-nums break-all">{{ slice.wav.path }}</div>

@@ -2,7 +2,7 @@
 import { computed, ref } from "vue";
 
 /** The velocity layers, as Ableton Live's Velocity device draws its curve. Across: the layers, first to last.
- * Up: velocity. For each layer, the velocity Live records it at (dot), on the curve set by min, max and drive,
+ * Up: velocity. For each layer, the velocity the DAW records it at (dot), on the curve set by min, max and drive,
  * and the band of velocities played on the Tonverk that pick it (bar: from its threshold up to the next one's,
  * thresholds halfway between two recorded velocities, as Slice writes them). Drag the first dot for the min, the
  * last one for the max, anywhere else to bend the curve (drive); double-click puts the drive back to 0. The
@@ -172,7 +172,7 @@ function up() {
           style="fill: var(--fg-dim); font-size: 10px"
         >{{ i + 1 }}</text>
       </g>
-      <!-- The curve and the velocities Live records -->
+      <!-- The curve and the velocities the DAW records -->
       <polyline v-if="line" :points="line" style="fill: none; stroke: var(--accent); stroke-width: 1.25" />
       <circle
         v-for="(v, i) in velocities"
@@ -193,7 +193,7 @@ function up() {
       />
     </svg>
     <div class="flex flex-col gap-0.5 text-fg-dim text-[12px]">
-      <span class="inline-flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-accent shrink-0" />the velocity Live records the layer at</span>
+      <span class="inline-flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-accent shrink-0" />the velocity the layer is recorded at</span>
       <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-3 rounded-[2px] bg-accent opacity-35 shrink-0" />the velocities you play on the Tonverk that sound this layer</span>
     </div>
     <div class="text-fg-dim text-[12px]">Drag the end dots for min and max, the curve to bend it. Double-click: straight again.</div>

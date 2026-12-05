@@ -1111,3 +1111,51 @@ pub fn current_midi_input(midi: State<'_, MidiState>) -> Option<String> {
 pub async fn preset_setup(root: PathBuf, rel: String) -> Result<crate::preset_setup::PresetSetup, String> {
     blocking(move || library::preset_setup(&root, &rel)).await?
 }
+
+// ---- Record Test (record.rs) ----
+
+use crate::record::{AudioInput, TestParams, TestProgress, TestResult};
+
+/// Emitted while a record test runs (payload: `TestProgress`), about every 100 ms.
+pub const EVT_RECORD_TEST_PROGRESS: &str = "record-test-progress";
+/// Emitted once at the end (payload: `RecordTestDone`).
+pub const EVT_RECORD_TEST_DONE: &str = "record-test-done";
+
+#[derive(Clone, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RecordTestDone {
+    Finished(TestResult),
+    Failed { message: String },
+}
+
+#[tauri::command]
+pub async fn list_midi_outputs() -> Result<Vec<String>, String> {
+    blocking(crate::record::list_outputs).await?
+}
+
+#[tauri::command]
+pub async fn list_audio_inputs() -> Result<Vec<AudioInput>, String> {
+    blocking(crate::record::list_inputs).await?
+}
+
+/// Plays the test note on the MIDI output while recording the audio input, in a thread; the WAV goes
+/// into `<app data dir>/record-tests/`.
+#[tauri::command]
+pub fn start_record_test(app: AppHandle, params: TestParams) -> Result<(), String> {
+    crate::record::validate(&params)?;
+    let dir = app.path().app_data_dir().map_err(|e| format!("no app data dir: {e}"))?.join("record-tests");
+    std::thread::Builder::new()
+        .name("record-test".into())
+        .spawn(move || {
+            let result = crate::record::run(&params, &dir, |p: &TestProgress| {
+                let _ = app.emit(EVT_RECORD_TEST_PROGRESS, p);
+            });
+            let done = match result {
+                Ok(r) => RecordTestDone::Finished(r),
+                Err(message) => RecordTestDone::Failed { message },
+            };
+            let _ = app.emit(EVT_RECORD_TEST_DONE, done);
+        })
+        .map_err(|e| format!("cannot start the test: {e}"))?;
+    Ok(())
+}

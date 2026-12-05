@@ -21,7 +21,7 @@ export const useSliceStore = defineStore("slice", () => {
   const total = computed(() => plan.value?.sample_count ?? 0);
   const ready = computed(() => !!plan.value && !!wav.value && !running.value);
 
-  // Render length checks. Live sizes the imported clip to the last note-off rounded up to the
+  // Render length checks. A DAW (Live at least) sizes the imported clip to the last note-off rounded up to the
   // bar, so a render is usually shorter than plan.total_secs without losing any note.
   const lastSlot = computed(() => plan.value?.slots[plan.value.slots.length - 1] ?? null);
   const lastNoteOff = computed(() => (lastSlot.value ? lastSlot.value.start + lastSlot.value.note_len : 0));

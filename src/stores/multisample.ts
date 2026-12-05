@@ -14,7 +14,7 @@ export type Step = "settings" | "render" | "slice" | "summary";
 export const CARD_FOLDER = "User/Multi-sampled Instruments";
 const CURRENT_KEY = "tontools.currentJob";
 
-/** New Multi-sample: settings → render in Live → slice, over the jobs Tontools keeps (in progress, then history). */
+/** New Multi-sample: settings → render in the DAW → slice, over the jobs Tontools keeps (in progress, then history). */
 export const useMultisampleStore = defineStore("multisample", () => {
   const settings = useGenerateStore();
   const slice = useSliceStore();
