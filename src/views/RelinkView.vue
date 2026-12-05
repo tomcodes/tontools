@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Link, RefreshCw, TriangleAlert, X } from "lucide-vue-next";
+import { ChevronDown, ChevronRight, Link, RefreshCw, TriangleAlert, X } from "lucide-vue-next";
 import { onMounted, onUnmounted, ref } from "vue";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useRelinkStore } from "../stores/relink";
@@ -27,6 +27,119 @@ function options(p: ProjectRepair, m: MissingFile): string[] {
 
 const pickError = ref<string | null>(null);
 
+/** The card-relative path of a file or folder picked on disk, `null` when it is not under User or Elektron. */
+function cardRelative(picked: string): string | null {
+  const root = store.card;
+  if (!root) return null;
+  const norm = (s: string) => s.replaceAll("\\", "/").replace(/\/+$/, "");
+  const base = norm(root) + "/";
+  const path = norm(picked);
+  const rel = path.startsWith(base) ? path.slice(base.length) : null;
+  return rel && /^(User|Elektron)\//.test(rel) ? rel : null;
+}
+
+// Missing files of a project that were in the same folder (the samples of a multi-sample, a sample pack)
+// form a group with one choice: the folder they are in now. Each file then takes its same-name file in that
+// folder; one without is left missing. A file alone in its folder keeps its own row.
+interface Group {
+  key: string;
+  folder: string;
+  files: MissingFile[];
+}
+type Item = { kind: "group"; group: Group } | { kind: "file"; file: MissingFile };
+
+function itemsOf(p: ProjectRepair): Item[] {
+  const byFolder = new Map<string, MissingFile[]>();
+  for (const m of p.missing) {
+    const f = folderOf(m.path);
+    byFolder.set(f, [...(byFolder.get(f) ?? []), m]);
+  }
+  const items: Item[] = [];
+  const done = new Set<string>();
+  for (const m of p.missing) {
+    const f = folderOf(m.path);
+    const files = byFolder.get(f)!;
+    if (files.length < 2) items.push({ kind: "file", file: m });
+    else if (!done.has(f)) {
+      done.add(f);
+      items.push({ kind: "group", group: { key: `${p.dir}\n${f}`, folder: f, files } });
+    }
+  }
+  return items;
+}
+
+/** The file of `m` in `folder` among its same-name files, if any. */
+const inFolder = (m: MissingFile, folder: string) => m.candidates.find((c) => folderOf(c) === folder) ?? null;
+
+/** Folders holding files of the group now, the one holding the most first; plus a folder picked by hand. */
+const pickedFolders = ref(new Map<string, string>());
+function folderOptions(g: Group): { folder: string; count: number }[] {
+  const counts = new Map<string, number>();
+  for (const m of g.files) for (const f of new Set(m.candidates.map(folderOf))) counts.set(f, (counts.get(f) ?? 0) + 1);
+  const picked = pickedFolders.value.get(g.key);
+  if (picked && !counts.has(picked)) counts.set(picked, 0);
+  return [...counts].map(([folder, count]) => ({ folder, count })).sort((a, b) => b.count - a.count);
+}
+
+const MIXED = "\u0000mixed";
+const PICK_FOLDER = "\u0000pickFolder";
+
+/** What the group's choice shows: every file left missing, one folder, or a mix set file by file. */
+function groupValue(p: ProjectRepair, g: Group): string {
+  const chosen = g.files.map((m) => store.choice(p, m));
+  if (chosen.every((c) => !c)) return LEAVE;
+  const folders = new Set(chosen.filter((c): c is string => !!c).map(folderOf));
+  if (folders.size !== 1) return MIXED;
+  const [folder] = folders;
+  return g.files.every((m, i) => chosen[i] === inFolder(m, folder)) ? folder : MIXED;
+}
+
+function setGroupFolder(p: ProjectRepair, g: Group, folder: string | null) {
+  for (const m of g.files) store.choose(p, m, folder === null ? null : inFolder(m, folder));
+}
+
+async function onGroupSelect(p: ProjectRepair, g: Group, value: string, el: HTMLSelectElement) {
+  pickError.value = null;
+  if (value === MIXED) return;
+  if (value !== PICK_FOLDER) {
+    setGroupFolder(p, g, value === LEAVE ? null : value);
+    return;
+  }
+  el.value = groupValue(p, g);
+  const root = store.card;
+  if (!root) return;
+  const picked = await open({ directory: true, title: `The folder the files of ${g.folder || "the card root"} are in now`, defaultPath: root });
+  if (typeof picked !== "string") return;
+  const rel = cardRelative(picked);
+  if (!rel) {
+    pickError.value = "Pick a folder on the card, under User or Elektron: the Tonverk only finds files there.";
+    return;
+  }
+  if (!g.files.some((m) => inFolder(m, rel))) {
+    pickError.value = `None of the ${g.files.length} files of ${g.folder} is in ${rel}.`;
+    return;
+  }
+  const next = new Map(pickedFolders.value);
+  next.set(g.key, rel);
+  pickedFolders.value = next;
+  setGroupFolder(p, g, rel);
+}
+
+/** Groups unfolded to show their files. */
+const open_ = ref(new Set<string>());
+function toggle(key: string) {
+  const next = new Set(open_.value);
+  if (next.has(key)) next.delete(key);
+  else next.add(key);
+  open_.value = next;
+}
+
+/** Where the files of a group play, without repeats. */
+function groupPlaces(g: Group): string[] {
+  return [...new Set(g.files.flatMap((m) => m.played_on))];
+}
+const relinkedIn = (p: ProjectRepair, g: Group) => g.files.filter((m) => store.choice(p, m)).length;
+
 async function onSelect(p: ProjectRepair, m: MissingFile, value: string, el: HTMLSelectElement) {
   pickError.value = null;
   if (value !== PICK) {
@@ -38,11 +151,8 @@ async function onSelect(p: ProjectRepair, m: MissingFile, value: string, el: HTM
   if (!root) return;
   const picked = await open({ title: `A file for ${fileName(m.path)}`, defaultPath: root, filters: [{ name: "Audio", extensions: ["wav", "aif", "aiff", "flac"] }] });
   if (typeof picked !== "string") return;
-  const norm = (s: string) => s.replaceAll("\\", "/").replace(/\/+$/, "");
-  const base = norm(root) + "/";
-  const path = norm(picked);
-  const rel = path.startsWith(base) ? path.slice(base.length) : null;
-  if (!rel || !/^(User|Elektron)\//.test(rel)) {
+  const rel = cardRelative(picked);
+  if (!rel) {
     pickError.value = "Pick a file on the card, under User or Elektron: the Tonverk only finds files there.";
     return;
   }
@@ -104,7 +214,7 @@ onUnmounted(() => window.removeEventListener("keydown", onKey));
       <div class="flex flex-col gap-2.5 min-w-0 flex-1">
         <div class="msg msg-err" v-if="store.error">{{ store.error }}</div>
         <div class="msg msg-err" v-if="pickError">{{ pickError }}</div>
-        <div class="text-fg-dim" v-if="store.loading && !store.plan">Reading the projects and looking for the missing files…</div>
+        <div class="text-fg-dim" v-if="store.loading">{{ store.plan ? "Reading the card again…" : "Reading the projects and looking for the missing files…" }}</div>
         <div class="panel text-fg-dim" v-else-if="store.plan && !store.plan.projects.length">Every project finds its samples and wavetables. Nothing to relink.</div>
 
         <div class="panel flex flex-col gap-2.5" v-for="p in store.plan?.projects ?? []" :key="p.dir">
@@ -114,29 +224,82 @@ onUnmounted(() => window.removeEventListener("keydown", onKey));
           </h3>
           <div class="msg msg-warn" v-if="p.blocked">{{ p.blocked }}</div>
           <div class="flex flex-col gap-2" v-if="p.missing.length">
-            <div
-              v-for="m in p.missing"
-              :key="(m.wavetable ? 'w' : 's') + m.id"
-              class="grid grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] gap-3 items-center"
-              :class="{ 'opacity-55': p.blocked }"
-            >
-              <div class="min-w-0">
-                <div class="truncate" :title="m.path">{{ fileName(m.path) }}</div>
-                <div class="text-fg-dim text-[12px] truncate" :title="m.path">
-                  {{ slotText(m) }} · was in {{ folderOf(m.path) || "the card root" }}<template v-if="m.played_on.length"> · plays on {{ m.played_on.slice(0, 2).join(", ") }}<template v-if="m.played_on.length > 2"> and {{ m.played_on.length - 2 }} more</template></template><template v-else> · no track plays it</template>
+            <template v-for="it in itemsOf(p)" :key="it.kind === 'group' ? it.group.key : (it.file.wavetable ? 'w' : 's') + it.file.id">
+              <template v-if="it.kind === 'file'">
+                <div
+                  v-for="m in [it.file]"
+                  :key="(m.wavetable ? 'w' : 's') + m.id"
+                  class="grid grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] gap-3 items-center"
+                  :class="{ 'opacity-55': p.blocked }"
+                >
+                  <div class="min-w-0">
+                    <div class="truncate" :title="m.path">{{ fileName(m.path) }}</div>
+                    <div class="text-fg-dim text-[12px] truncate" :title="m.path">
+                      {{ slotText(m) }} · was in {{ folderOf(m.path) || "the card root" }}<template v-if="m.played_on.length"> · plays on {{ m.played_on.slice(0, 2).join(", ") }}<template v-if="m.played_on.length > 2"> and {{ m.played_on.length - 2 }} more</template></template><template v-else> · no track plays it</template>
+                    </div>
+                  </div>
+                  <select
+                    class="min-w-0 w-full"
+                    :disabled="!!p.blocked || store.applying"
+                    :value="store.choice(p, m) ?? LEAVE"
+                    @change="onSelect(p, m, ($event.target as HTMLSelectElement).value, $event.target as HTMLSelectElement)"
+                  >
+                    <option :value="LEAVE">Leave it missing</option>
+                    <option v-for="c in options(p, m)" :key="c" :value="c">{{ c }}</option>
+                    <option :value="PICK">Choose a file on the card…</option>
+                  </select>
+                </div>
+              </template>
+              <div v-else class="flex flex-col gap-2 rounded-md border border-line p-2.5" :class="{ 'opacity-55': p.blocked }">
+                <div class="grid grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] gap-3 items-center">
+                  <div class="min-w-0">
+                    <button class="bg-transparent border-none p-0 justify-start text-left min-w-0 max-w-full hover:bg-transparent hover:text-accent" @click="toggle(it.group.key)" :title="it.group.folder">
+                      <component :is="open_.has(it.group.key) ? ChevronDown : ChevronRight" class="icon shrink-0" />
+                      <span class="truncate">{{ it.group.files.length }} files from {{ it.group.folder || "the card root" }}</span>
+                    </button>
+                    <div class="text-fg-dim text-[12px] truncate">
+                      {{ relinkedIn(p, it.group) }} of {{ it.group.files.length }} relinked<template v-if="groupPlaces(it.group).length"> · plays on {{ groupPlaces(it.group).slice(0, 2).join(", ") }}<template v-if="groupPlaces(it.group).length > 2"> and {{ groupPlaces(it.group).length - 2 }} more</template></template><template v-else> · no track plays them</template>
+                    </div>
+                  </div>
+                  <select
+                    class="min-w-0 w-full"
+                    :disabled="!!p.blocked || store.applying"
+                    :value="groupValue(p, it.group)"
+                    @change="onGroupSelect(p, it.group, ($event.target as HTMLSelectElement).value, $event.target as HTMLSelectElement)"
+                  >
+                    <option :value="LEAVE">Leave them missing</option>
+                    <option v-for="o in folderOptions(it.group)" :key="o.folder" :value="o.folder">{{ o.folder }} ({{ o.count }} of {{ it.group.files.length }})</option>
+                    <option :value="MIXED" disabled>Set file by file</option>
+                    <option :value="PICK_FOLDER">Choose a folder on the card…</option>
+                  </select>
+                </div>
+                <div class="flex flex-col gap-2 pl-5" v-if="open_.has(it.group.key)">
+                    <div
+                      v-for="m in it.group.files"
+                      :key="(m.wavetable ? 'w' : 's') + m.id"
+                      class="grid grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] gap-3 items-center"
+                      :class="{ 'opacity-55': p.blocked }"
+                    >
+                      <div class="min-w-0">
+                        <div class="truncate" :title="m.path">{{ fileName(m.path) }}</div>
+                        <div class="text-fg-dim text-[12px] truncate" :title="m.path">
+                          {{ slotText(m) }} · was in {{ folderOf(m.path) || "the card root" }}<template v-if="m.played_on.length"> · plays on {{ m.played_on.slice(0, 2).join(", ") }}<template v-if="m.played_on.length > 2"> and {{ m.played_on.length - 2 }} more</template></template><template v-else> · no track plays it</template>
+                        </div>
+                      </div>
+                      <select
+                        class="min-w-0 w-full"
+                        :disabled="!!p.blocked || store.applying"
+                        :value="store.choice(p, m) ?? LEAVE"
+                        @change="onSelect(p, m, ($event.target as HTMLSelectElement).value, $event.target as HTMLSelectElement)"
+                      >
+                        <option :value="LEAVE">Leave it missing</option>
+                        <option v-for="c in options(p, m)" :key="c" :value="c">{{ c }}</option>
+                        <option :value="PICK">Choose a file on the card…</option>
+                      </select>
+                    </div>
                 </div>
               </div>
-              <select
-                class="min-w-0 w-full"
-                :disabled="!!p.blocked || store.applying"
-                :value="store.choice(p, m) ?? LEAVE"
-                @change="onSelect(p, m, ($event.target as HTMLSelectElement).value, $event.target as HTMLSelectElement)"
-              >
-                <option :value="LEAVE">Leave it missing</option>
-                <option v-for="c in options(p, m)" :key="c" :value="c">{{ c }}</option>
-                <option :value="PICK">Choose a file on the card…</option>
-              </select>
-            </div>
+            </template>
           </div>
         </div>
       </div>

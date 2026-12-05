@@ -7,7 +7,9 @@
 //!
 //! Supported: footer (legacy 48-byte and 53-byte forms), index block (format_version >= 4), data
 //! blocks, Snappy or uncompressed, point deletions, and the `rocksdb.range_del` meta block when
-//! present. Unsupported: other compressions, checksums (ignored).
+//! present. Unsupported: checksums (ignored), and on purpose any other compression: the Tonverk only
+//! writes Snappy, so another one means another tool rewrote the project ([`other_compression`] says how
+//! to get it back: the Tonverk still reads it, saving it there writes Snappy again).
 //!
 //! [`open`] reads the `MANIFEST` ([`crate::wal`]) to read only the live SST files, then replays
 //! the write-ahead logs not flushed yet, so changes the device did not write out are read too.
@@ -73,8 +75,24 @@ fn block(file: &[u8], offset: u64, size: u64) -> Result<Vec<u8>, String> {
     match file[end] {
         0 => Ok(body.to_vec()),
         1 => snap::raw::Decoder::new().decompress_vec(body).map_err(|e| format!("snappy: {e}")),
-        other => Err(format!("unsupported block compression {other}")),
+        other => Err(other_compression(other)),
     }
+}
+
+/// The error for a block in a compression the Tonverk never writes (RocksDB's `CompressionType`).
+fn other_compression(kind: u8) -> String {
+    let name = match kind {
+        2 => "zlib".to_string(),
+        3 => "bzip2".to_string(),
+        4 => "LZ4".to_string(),
+        5 => "LZ4HC".to_string(),
+        6 => "Xpress".to_string(),
+        7 => "Zstd".to_string(),
+        n => format!("type {n}"),
+    };
+    format!(
+        "This project was rewritten by another tool ({name} compression, the Tonverk only writes Snappy): the Tonverk still reads it, but Tontools does not. Open the project on the Tonverk and save it, then check again."
+    )
 }
 
 /// Restart offsets of a block, and the end of its entry area.
@@ -385,6 +403,18 @@ pub fn open_with_progress(dir: &Path, on_progress: &mut dyn FnMut(u64, u64)) -> 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_block_in_another_compression_says_how_to_fix_it() {
+        // A 3-byte block followed by its compression type (4 = LZ4).
+        let file = [1u8, 2, 3, 4, 0, 0, 0, 0, 0];
+        let e = super::block(&file, 0, 3).unwrap_err();
+        assert!(e.contains("LZ4 compression"), "{e}");
+        assert!(e.contains("save it"), "{e}");
+        let e = super::block(&[1, 2, 3, 9, 0, 0, 0, 0, 0], 0, 3).unwrap_err();
+        assert!(e.contains("type 9 compression"), "{e}");
+        assert_eq!(super::block(&[1, 2, 3, 0, 0, 0, 0, 0, 0], 0, 3).unwrap(), vec![1, 2, 3], "uncompressed");
+    }
+
     use super::*;
 
     #[test]

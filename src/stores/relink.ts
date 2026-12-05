@@ -48,9 +48,11 @@ export const useRelinkStore = defineStore("relink", () => {
   );
   const pendingCount = computed(() => pending.value.reduce((n, x) => n + x.changes.length, 0));
 
+  /** Called each time the tool opens: the card is read again, it may have changed since (a project saved
+   * on the Tonverk, a sample deleted). */
   async function detect() {
     await cardStore.init();
-    if (!plan.value) await load();
+    await load();
   }
 
   watch(card, () => {

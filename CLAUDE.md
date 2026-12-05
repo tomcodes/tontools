@@ -219,7 +219,8 @@ none), drawn in the Lucide style.
 
 6. **Project Inspector** — opens a Tonverk project (`User/Projects/<Name>/`, a RocksDB database) read-only and
    lists what it references. `src-tauri/src/sst.rs` parses the block-based SST files directly (footer, index with
-   delta-encoded handles, Snappy blocks via the `snap` crate, point and range deletions applied in one sweep in key order — the card's `.system/active_project` holds ~1 M keys
+   delta-encoded handles, Snappy blocks via the `snap` crate (any other compression is refused on purpose: the Tonverk
+   only writes Snappy, so it means another tool rewrote the project, and the error says to open and save it on the Tonverk), point and range deletions applied in one sweep in key order — the card's `.system/active_project` holds ~1 M keys
    and ~40 k ranges —, newest sequence number wins across files); the RocksDB C++ library is never linked. `wal.rs` reads RocksDB's log format (32 KiB blocks,
    fragments with a masked CRC32C, torn tail = end, as point-in-time recovery): the `MANIFEST` named by `CURRENT` (version
    edits: live SST files, log number, next file number, last sequence; unknown tags fail it unless safe to ignore) and the
@@ -430,10 +431,15 @@ none), drawn in the Lucide style.
    { wavetable, id, pool_slot, path, played_on, candidates }`, candidates = same-name audio files under `User/` and
    `Elektron/`, `health::same_name_candidates`) or that cannot be read, with `blocked` set for the active project, an
    unsupported format or an unreadable log. Each row starts on its likeliest candidate; "Leave it missing" or "Choose a
-   file on the card…" (must be under `User/` or `Elektron/`). The Relink button opens a warning modal (undocumented
+   file on the card…" (must be under `User/` or `Elektron/`). Missing files of a project that were in the same folder (a multi-sample's samples, a pack)
+   are grouped (front only, `itemsOf` in `RelinkView`): one choice for the group, the folder they are in now (from their
+   candidates, the folder holding the most first, "N of M"), "Leave them missing" or "Choose a folder on the card…";
+   each file then takes its same-name file in that folder or stays missing; the group unfolds into its rows to change one
+   file ("Set file by file" shows once they differ). The Relink button opens a warning modal (undocumented
    format, back up first, card out of the Tonverk, open and save each project on the device after) whose checkbox
    ("I have a backup… I take full responsibility") must be ticked; then `relink_project(dir, changes)` per project
-   (`project::relink`), results per project, plan reloaded, `health.markStale()`.
+   (`project::relink`), results per project, plan reloaded, `health.markStale()`. The plan is read again each time the
+   tool opens (the card may have changed meanwhile).
 
 7a. **Clean Up** (`CleanUpView`, `stores/cleanup.ts`) — `scan_junk(card)` (`health::find_junk`: a walk of `User/`
    only, the same junk / `.asd` files the check reports) lists them on opening; `delete_junk(card, paths)` removes
