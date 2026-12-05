@@ -266,7 +266,8 @@ none), drawn in the Lucide style.
    community study of 1.5.0 projects, one machine per track). Only the current machine's parameter is
    read (a kit keeps the others), a number naming no table entry is ignored, a drum subtrack = the key zone holding the
    sample (checked on real drum sets: `8_Clave…` on subtrack 8). Undocumented by Elektron, deduced from real projects
-   and stated in the UI. Not read: sample locks on sequencer steps. When the project
+   and stated in the UI. Not read: sample locks on sequencer steps (their layout, found on real projects and not yet
+   checked on a controlled one, is noted at the top of `project.rs`). When the project
    sits in `<card>/User/Projects/`, each sample is checked for existence on the card and weighed. Dates come from
    the folder, not the database: `IDENTITY` mtime = creation (written once), newest of `CURRENT` and `*.sst` =
    last save. A multi-sample loaded on several tracks is stored once per track; the view marks repeated names `×n`. Kits, presets and

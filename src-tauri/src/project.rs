@@ -47,9 +47,25 @@
 //! the current machine is read. Only the audio tracks 1-8 play samples. None of this is documented
 //! by Elektron: it was read off real projects, and 3, 4, 6 and 7 with their parameters come from a
 //! community study of firmware 1.5.0 projects (one machine per track); see [`track_sounds`]. Sample
-//! locks on sequencer steps are not read.
+//! locks on sequencer steps are not read yet; where they are is known (below).
 //!
 //! Presets, patterns and sequencer data are present too but not decoded.
+//!
+//! **Parameter locks** (found on real projects, both `ProjectV15` and `ProjectV19`, not read yet). A
+//! pattern's track points at its sequence: `/project/data/patterns/<p>/data/tracks/<t>/data/sequence_id`
+//! (u16 LE, `<t>` 0-based). A sequence holds its trigs in `/project/data/sequences/<s>/data/events/…` and its
+//! locks in three tables, `event_modifiers/<id>` (one trig), `group_modifiers/<id>` (a group of trigs) and
+//! `tick_modifiers/<id>`, each with
+//! `…/data/plocks_by_destination/<TTNN>/data/node_plocks/<param>/data/value/data/data` = an `f32`
+//! (value tag `Constant`), `<TTNN>` and `<param>` being the kits' node and parameter numbers (node `TT04` =
+//! the machine of track TT). A **sample lock** is then a lock on the parameter that holds the sound of the
+//! track's machine (7, 86, 168, 715, 940 / 941, 1045, 1136, table above), its value the number of the
+//! sound in that table. Checked once: CUMBERSOME WOOMERA (`ProjectV15`), pattern A01 track 3 plays sequence 2
+//! on Subtracks with multi-sample 2 (kit parameter 168 = 2), and sequence 2 holds a `group_modifiers` lock
+//! on node `00304` parameter 168 = 2, the same drum set. Still to check on a controlled project: a lock
+//! pointing at another sound than the track's (a Single Player trig locked to another pool sample, parameter
+//! 7), whose value should be that sample's id. Until then, read them only to count a sound as used, never to
+//! show where it plays.
 //!
 //! Firmware 1.5.0 writes `ProjectV19`, where most objects are packed into one binary value per key
 //! instead of a key tree:
