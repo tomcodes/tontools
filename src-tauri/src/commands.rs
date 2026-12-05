@@ -110,8 +110,22 @@ pub fn load_elmulti(path: PathBuf) -> Result<LoadedElMulti, String> {
 }
 
 #[tauri::command]
-pub fn save_elmulti(path: PathBuf, multi: ElMulti) -> Result<(), String> {
-    elmulti::write(&multi, &path)
+pub async fn save_elmulti(path: PathBuf, multi: ElMulti) -> Result<(), String> {
+    blocking(move || {
+        crate::backup::require_writable(&path)?;
+        elmulti::write_safely(&multi, &path)
+    })
+    .await?
+}
+
+/// Saves the multi-sample as a new `.elmulti` called `name` next to the one at `path` (samples shared).
+#[tauri::command]
+pub async fn save_elmulti_as(path: PathBuf, name: String, multi: ElMulti) -> Result<PathBuf, String> {
+    blocking(move || {
+        crate::backup::require_writable(&path)?;
+        elmulti::save_as(&multi, &path, &name)
+    })
+    .await?
 }
 
 /// Sample metadata for the editor (no sample-rate requirement here).
@@ -377,6 +391,14 @@ pub async fn active_project(app: AppHandle, card: PathBuf) -> Result<Option<Stri
 
 /// Emitted while a project database is read (payload: `ProjectProgress`, bytes of SST files).
 pub const EVT_PROJECT_PROGRESS: &str = "project-progress";
+/// Edit decoding the samples of the multi-sample it opened, to play it from the keyboard.
+pub const EVT_EDIT_ARM_PROGRESS: &str = "edit-arm-progress";
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct EditArmProgress {
+    pub done: usize,
+    pub total: usize,
+}
 
 #[derive(Clone, serde::Serialize)]
 pub struct ProjectProgress {
@@ -910,8 +932,6 @@ impl LiveState {
     }
 }
 
-/// Decoded audio kept in memory at most for one live instrument (f32 samples): beyond, arming is refused.
-const LIVE_MAX_BYTES: u64 = 1_500_000_000;
 
 /// A preset armed for live playing.
 #[derive(Clone, serde::Serialize)]
@@ -935,45 +955,10 @@ pub async fn arm_preset(player: State<'_, Player>, state: State<'_, LiveState>, 
     let (instrument, armed) = blocking(move || -> Result<(Instrument, ArmedPreset), String> {
         let (_, sound) = library::preset(&root, &rel)?;
         let (low, high) = pitch_range(&sound.multi)?;
-        let mut cache = SlotCache::default();
-        let mut bytes = 0u64;
-        let mut missing = Vec::new();
-        let mut slots = Vec::with_capacity(sound.multi.key_zones.len());
-        for zone in &sound.multi.key_zones {
-            let mut layers = Vec::with_capacity(zone.velocity_layers.len());
-            for layer in &zone.velocity_layers {
-                let Some(def) = layer.sample_slots.first() else {
-                    layers.push(None);
-                    continue;
-                };
-                let path = sound.card_root.join(&def.sample);
-                let fresh = cache.get(&path).is_none();
-                cache.load(&path);
-                match cache.get(&path).expect("loaded above") {
-                    Ok(slot) => {
-                        if fresh {
-                            bytes += slot.samples.len() as u64 * 4;
-                            if bytes > LIVE_MAX_BYTES {
-                                return Err(format!("too big to play live: more than {:.1} GB of audio once decoded", LIVE_MAX_BYTES as f64 / 1e9));
-                            }
-                        }
-                        layers.push(Some(slot.clone()));
-                    }
-                    Err(e) => {
-                        if !missing.contains(&def.sample) {
-                            eprintln!("tontools: {}: {e}", def.sample);
-                            missing.push(def.sample.clone());
-                        }
-                        layers.push(None);
-                    }
-                }
-            }
-            slots.push(layers);
-        }
-        let pitches = sound.multi.key_zones.iter().map(|z| z.pitch).collect();
-        let armed = ArmedPreset { machine: sound.machine.into(), key_zones: sound.multi.key_zones.len() as u32, low, high, pitches, missing };
-        let exact = sound.machine == crate::tvpst::SUBTRACKS;
-        Ok((Instrument { multi: sound.multi, slots, exact }, armed))
+        let (mut instrument, a) = crate::slot_audio::instrument(&sound.multi, &sound.card_root, &mut SlotCache::default(), crate::slot_audio::live_max_bytes(), &mut |_, _| {})?;
+        instrument.exact = sound.machine == crate::tvpst::SUBTRACKS;
+        let armed = ArmedPreset { machine: sound.machine.into(), key_zones: sound.multi.key_zones.len() as u32, low, high, pitches: a.pitches, missing: a.missing };
+        Ok((instrument, armed))
     })
     .await??;
     if state.generation.load(Ordering::SeqCst) != mine {
@@ -1042,6 +1027,12 @@ pub async fn save_kit(card: PathBuf, name: String, pads: Vec<Option<String>>) ->
 pub fn disarm_live(state: State<'_, LiveState>) {
     state.generation.fetch_add(1, Ordering::SeqCst);
     state.tx.lock().unwrap().take();
+}
+
+/// Where the voices of the live instrument are in their samples (none when nothing is armed).
+#[tauri::command]
+pub fn live_playheads(state: State<'_, LiveState>) -> Vec<live::Playhead> {
+    state.tx.lock().unwrap().as_ref().map(|(_, out)| out.playheads()).unwrap_or_default()
 }
 
 /// A key of the computer keyboard: note on with `velocity` 1..127, note off with 0.
@@ -1167,4 +1158,131 @@ pub fn start_record_test(app: AppHandle, params: TestParams) -> Result<(), Strin
 #[tauri::command]
 pub async fn find_render(dir: PathBuf, since: u64, min_secs: f64) -> Result<Option<crate::render_watch::FoundRender>, String> {
     blocking(move || crate::render_watch::find(&dir, since, min_secs, std::time::SystemTime::now())).await?
+}
+
+// ---- Edit: loops, waveform, live keyboard (loop_finder.rs, slot_audio.rs) ----
+
+use crate::slot_audio::{self, EditCache, SlotPeaks};
+
+/// A sustain loop for the sample at `path`, inside its trims; `None` when the sound has no held part.
+#[tauri::command]
+pub async fn find_loop(app: AppHandle, path: PathBuf, trim_start: Option<u64>, trim_end: Option<u64>, timbre: bool, min_loop_secs: f64) -> Result<Option<crate::loop_finder::LoopSuggestion>, String> {
+    blocking(move || {
+        let s = app.state::<EditCache>().slot(&path)?;
+        Ok(crate::loop_finder::suggest_loop(&s.samples, s.channels, s.sample_rate, trim_start, trim_end, timbre, min_loop_secs))
+    })
+    .await?
+}
+
+/// The loop `start..end` of another layer carried over to the sample at `path` (zero crossings, trims, score).
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn fit_loop(app: AppHandle, path: PathBuf, trim_start: Option<u64>, trim_end: Option<u64>, start: u64, end: u64, crossfade: u64, timbre: bool) -> Result<Option<crate::loop_finder::LoopSuggestion>, String> {
+    blocking(move || {
+        let s = app.state::<EditCache>().slot(&path)?;
+        Ok(crate::loop_finder::fit_loop(&s.samples, s.channels, s.sample_rate, trim_start, trim_end, start, end, crossfade, timbre))
+    })
+    .await?
+}
+
+/// Plays the sample at `path` as `slot` (its loop and trims, saved or not) on a note held `held_secs`.
+#[tauri::command]
+pub async fn play_held(app: AppHandle, path: PathBuf, slot: crate::elmulti::SampleSlot, held_secs: f64, envelope: Option<sampler::Envelope>) -> Result<(), String> {
+    let app2 = app.clone();
+    let buf = blocking(move || {
+        let loaded = app2.state::<EditCache>().slot(&path)?;
+        Ok::<_, String>(sampler::render_held(&slot, &loaded, held_secs.clamp(0.5, 30.0), 0.3, envelope))
+    })
+    .await??;
+    app.state::<Player>().play_buffer(2, sampler::OUT_RATE, buf, false, 0.0);
+    Ok(())
+}
+
+/// The pitch the sample at `path` really plays at between its trims, against the key center `key_center`;
+/// `None` when it has no clear pitch.
+#[tauri::command]
+pub async fn measure_tuning(app: AppHandle, path: PathBuf, trim_start: Option<u64>, trim_end: Option<u64>, key_center: f64) -> Result<Option<crate::tuning::Tuning>, String> {
+    blocking(move || {
+        let s = app.state::<EditCache>().slot(&path)?;
+        Ok(crate::tuning::measure(&s.samples, s.channels, s.sample_rate, trim_start.unwrap_or(0), trim_end.unwrap_or(s.frames), key_center))
+    })
+    .await?
+}
+
+/// How loud the sample at `path` plays between its trims; `None` for silence.
+#[tauri::command]
+pub async fn measure_level(app: AppHandle, path: PathBuf, trim_start: Option<u64>, trim_end: Option<u64>) -> Result<Option<crate::tuning::Level>, String> {
+    blocking(move || {
+        let s = app.state::<EditCache>().slot(&path)?;
+        Ok(crate::tuning::level(&s.samples, s.channels, s.sample_rate, trim_start.unwrap_or(0), trim_end.unwrap_or(s.frames)))
+    })
+    .await?
+}
+
+/// Where a loop point playback starts and how long its parts last (the front maps its position to frames).
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct LoopPointPlay {
+    pub start_frame: u64,
+    pub pre_secs: f64,
+    pub post_secs: f64,
+    pub gap_secs: f64,
+}
+
+/// Plays the loop point of `slot` (sample at `path`) over and over until stopped: 2 s before the loop end,
+/// the wrap, 2 s after the loop start, a short silence. `None` when the slot does not loop.
+#[tauri::command]
+pub async fn play_loop_point(app: AppHandle, path: PathBuf, slot: crate::elmulti::SampleSlot) -> Result<Option<LoopPointPlay>, String> {
+    let app2 = app.clone();
+    let point = blocking(move || {
+        let loaded = app2.state::<EditCache>().slot(&path)?;
+        Ok::<_, String>(sampler::render_loop_point(&slot, &loaded, 2.0, 2.0, 0.4))
+    })
+    .await??;
+    let Some(p) = point else { return Ok(None) };
+    let play = LoopPointPlay { start_frame: p.start_frame, pre_secs: p.pre_secs, post_secs: p.post_secs, gap_secs: p.gap_secs };
+    app.state::<Player>().play_buffer(2, sampler::OUT_RATE, p.samples, true, 0.0);
+    Ok(Some(play))
+}
+
+/// The waveform of frames `from..to` of the sample at `path`, in `points` columns.
+#[tauri::command]
+pub async fn slot_peaks(app: AppHandle, path: PathBuf, from: u64, to: u64, points: usize) -> Result<SlotPeaks, String> {
+    blocking(move || { let s = app.state::<EditCache>().slot(&path)?; Ok(slot_audio::peaks(&s, from, to, points)) }).await?
+}
+
+/// `frame` moved onto the nearest rising zero crossing within `radius` frames of the sample at `path`.
+#[tauri::command]
+pub async fn snap_loop_point(app: AppHandle, path: PathBuf, frame: u64, radius: u64) -> Result<u64, String> {
+    blocking(move || { let s = app.state::<EditCache>().slot(&path)?; Ok(slot_audio::snap_to_zero(&s, frame, radius)) }).await?
+}
+
+/// Arms the multi-sample open in Edit as it is on screen (unsaved loops and thresholds included), its
+/// samples read from `dir`, every note shaped by `envelope` (listening only); called again after each
+/// change, the instrument is swapped without a gap.
+#[tauri::command]
+pub async fn arm_elmulti(
+    app: AppHandle,
+    player: State<'_, Player>,
+    state: State<'_, LiveState>,
+    dir: PathBuf,
+    multi: ElMulti,
+    envelope: Option<sampler::Envelope>,
+) -> Result<slot_audio::Armed, String> {
+    let mine = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
+    let (mut instrument, armed) = blocking(move || {
+        let cache = app.state::<EditCache>();
+        let mut last = std::time::Instant::now();
+        let mut progress = |done: usize, total: usize| {
+            // The first, the last, and about every 100 ms between.
+            if done == 0 || done == total || last.elapsed().as_millis() >= 100 {
+                last = std::time::Instant::now();
+                let _ = app.emit(EVT_EDIT_ARM_PROGRESS, EditArmProgress { done, total });
+            }
+        };
+        cache.with(&dir, |c| slot_audio::instrument(&multi, &dir, c, crate::slot_audio::live_max_bytes(), &mut progress))
+    })
+    .await??;
+    instrument.envelope = envelope;
+    install(&player, &state, instrument, mine).await?;
+    Ok(armed)
 }

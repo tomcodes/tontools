@@ -278,7 +278,7 @@ pub fn instrument(card: &Path, pads: &[Option<String>], cache: &KitCache) -> Res
             }
         }
     }
-    Ok((crate::live::Instrument { multi: drum_set("Kit", &names), slots, exact: true }, states))
+    Ok((crate::live::Instrument { multi: drum_set("Kit", &names), slots, exact: true, envelope: None }, states))
 }
 
 /// Card-relative `rel` under the card, refusing anything that would leave it.

@@ -12,7 +12,7 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use rodio::cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use rodio::cpal::{self, BufferSize, SampleFormat};
@@ -52,6 +52,13 @@ pub enum LiveEvent {
     AllOff,
 }
 
+impl Instrument {
+    /// The same instrument with another envelope.
+    pub fn clone_with_envelope(&self, envelope: sampler::Envelope) -> Self {
+        Self { multi: self.multi.clone(), slots: self.slots.clone(), exact: self.exact, envelope: Some(envelope) }
+    }
+}
+
 /// A multi-sample ready to play live: the first sample slot of every velocity layer of every key
 /// zone, decoded (`None` when the file could not be read).
 pub struct Instrument {
@@ -59,9 +66,36 @@ pub struct Instrument {
     pub slots: Vec<Vec<Option<Arc<LoadedSlot>>>>,
     /// Only a note on a key zone's own pitch plays (a drum kit: one note per pad, nothing between).
     pub exact: bool,
+    /// Amplitude envelope of every note (Edit); `None` = a 2 ms attack and a 0.4 s release.
+    pub envelope: Option<sampler::Envelope>,
 }
 
+/// Where a voice is in its sample, published for the screen (Edit draws a cursor per voice).
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+pub struct Playhead {
+    /// Counts the notes played since the output opened: tells a new note from one already seen.
+    pub id: u64,
+    pub note: u8,
+    pub velocity: u8,
+    /// Key zone, velocity layer and sample slot of the instrument the voice plays.
+    pub zone: usize,
+    pub layer: usize,
+    pub slot: usize,
+    /// Frame of the sample being played (inside the loop once it wrapped).
+    pub frame: u64,
+    pub held: bool,
+    /// Envelope level, 1 while held, falling to 0 over the release.
+    pub level: f32,
+}
+
+/// The playheads of the voices sounding, refreshed every [`EVENT_EVERY`] frames.
+pub type Playheads = Arc<Mutex<Vec<Playhead>>>;
+
 struct Voice {
+    id: u64,
+    velocity: u8,
+    sel: sampler::Selection,
+    env: Option<sampler::Envelope>,
     note: u8,
     slot: Arc<LoadedSlot>,
     play: SlotPlayer,
@@ -93,6 +127,8 @@ pub struct LiveSource {
     limit_gain: f32,
     limit_down: f32,
     limit_decay: f32,
+    playheads: Playheads,
+    next_id: u64,
 }
 
 /// A live source on `instrument` rendering at `rate`, and the sender its events go through.
@@ -115,6 +151,8 @@ pub fn source(instrument: Arc<Instrument>, master: Arc<AtomicU32>, rate: u32) ->
         limit_gain: 1.0,
         limit_down: coeff(LIMIT_ATTACK_SECS),
         limit_decay: 1.0 - coeff(LIMIT_RELEASE_SECS),
+        playheads: Arc::new(Mutex::new(Vec::with_capacity(MAX_VOICES * 2))),
+        next_id: 0,
     };
     (src, tx)
 }
@@ -149,7 +187,11 @@ impl LiveSource {
         if self.voices.len() >= MAX_VOICES {
             // The oldest voice not already being taken over makes room, quickly faded.
             let steal = self.fall_per_frame(STEAL_SECS);
+            let rate = self.rate as f64;
             if let Some(v) = self.voices.iter_mut().find(|v| v.fall < steal) {
+                if let (true, Some(e)) = (v.held, v.env) {
+                    v.level = e.held_level(v.age as f64 / rate);
+                }
                 v.held = false;
                 v.fall = steal;
             }
@@ -157,14 +199,47 @@ impl LiveSource {
                 self.voices.remove(0);
             }
         }
-        self.voices.push(Voice { note, slot, play, gain: sampler::velocity_gain(velocity), held: true, age: 0, level: 1.0, fall: 0.0 });
+        self.next_id += 1;
+        let env = inst.envelope;
+        self.voices.push(Voice { id: self.next_id, velocity, sel, env, note, slot, play, gain: sampler::velocity_gain(velocity), held: true, age: 0, level: 1.0, fall: 0.0 });
     }
 
     fn release(&mut self, note: Option<u8>) {
         let fall = self.fall_per_frame(RELEASE_SECS);
+        let rate = self.rate as f64;
         for v in self.voices.iter_mut().filter(|v| v.held && note.is_none_or(|n| v.note == n)) {
             v.held = false;
-            v.fall = fall;
+            match v.env {
+                // From the level the envelope had reached, down to 0 over its release.
+                Some(e) => {
+                    v.level = e.held_level(v.age as f64 / rate);
+                    v.fall = (v.level as f64 / (e.release * rate).max(1.0)) as f32;
+                }
+                None => v.fall = fall,
+            }
+        }
+    }
+
+    /// The playheads this source publishes.
+    pub fn playheads(&self) -> Playheads {
+        self.playheads.clone()
+    }
+
+    /// Publishes where every voice is; skipped when the screen is reading them (never waits).
+    fn publish(&self) {
+        if let Ok(mut out) = self.playheads.try_lock() {
+            out.clear();
+            out.extend(self.voices.iter().map(|v| Playhead {
+                id: v.id,
+                note: v.note,
+                velocity: v.velocity,
+                zone: v.sel.zone,
+                layer: v.sel.layer,
+                slot: v.sel.slot,
+                frame: v.play.position().max(0.0) as u64,
+                held: v.held,
+                level: v.level.max(0.0),
+            }));
         }
     }
 
@@ -178,6 +253,18 @@ impl LiveSource {
     fn read_events(&mut self) {
         if let Some(swaps) = &self.swaps {
             while let Ok(next) = swaps.try_recv() {
+                // A voice still on the same sample takes its new loop and trims at once (Edit moving a
+                // loop under a held note); a voice whose sample was replaced (a kit's pad) rings on as it was.
+                for v in &mut self.voices {
+                    let same = next.slots.get(v.sel.zone).and_then(|z| z.get(v.sel.layer)).and_then(|s| s.as_ref()).is_some_and(|s| Arc::ptr_eq(s, &v.slot));
+                    let def = next.multi.key_zones.get(v.sel.zone).and_then(|z| z.velocity_layers.get(v.sel.layer)).and_then(|l| l.sample_slots.get(v.sel.slot));
+                    if let (true, Some(def)) = (same, def) {
+                        v.play.retarget(def, &v.slot);
+                        if v.held {
+                            v.env = next.envelope;
+                        }
+                    }
+                }
                 self.instrument = next;
             }
         }
@@ -194,12 +281,14 @@ impl LiveSource {
     /// frames and dropping the voices that ended.
     pub fn next_frame(&mut self) -> (f32, f32) {
         if self.until_events == 0 {
+            self.publish();
             self.read_events();
             self.until_events = EVENT_EVERY;
         }
         self.until_events -= 1;
         let (mut l, mut r) = (0.0, 0.0);
         let attack = self.attack_frames;
+        let self_rate = self.rate as f64;
         self.voices.retain_mut(|v| {
             if !v.held {
                 v.level -= v.fall;
@@ -208,7 +297,12 @@ impl LiveSource {
                 }
             }
             let Some((a, b)) = v.play.next(&v.slot, v.held) else { return false };
-            let rise = if (v.age as f64) < attack { (v.age as f64 / attack) as f32 } else { 1.0 };
+            let rise = match v.env {
+                Some(e) if v.held => e.held_level(v.age as f64 / self_rate),
+                Some(_) => 1.0,
+                None if (v.age as f64) < attack => (v.age as f64 / attack) as f32,
+                None => 1.0,
+            };
             v.age += 1;
             let g = v.gain * v.level * rise;
             l += a * g;
@@ -254,9 +348,15 @@ pub struct Output {
     /// Dropping it ends the stream's thread, which closes the stream.
     _stop: Sender<()>,
     swap: Sender<Arc<Instrument>>,
+    playheads: Playheads,
 }
 
 impl Output {
+    /// Where the voices sounding are in their samples.
+    pub fn playheads(&self) -> Vec<Playhead> {
+        self.playheads.lock().map(|p| p.clone()).unwrap_or_default()
+    }
+
     /// Plays `instrument` from now on, on the same stream: no gap, no new device to open.
     pub fn swap(&self, instrument: Arc<Instrument>) {
         let _ = self.swap.send(instrument);
@@ -267,15 +367,15 @@ impl Output {
 /// Returns the output (close it by dropping it) and the sender of note events.
 pub fn open(instrument: Arc<Instrument>, master: Arc<AtomicU32>) -> Result<(Output, Sender<LiveEvent>), String> {
     let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
-    type Ready = Result<(Sender<LiveEvent>, Sender<Arc<Instrument>>), String>;
+    type Ready = Result<(Sender<LiveEvent>, Sender<Arc<Instrument>>, Playheads), String>;
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Ready>();
     std::thread::Builder::new()
         .name("live-audio".into())
         .spawn(move || {
             // The cpal stream is not `Send` on every platform: it lives and dies on this thread.
             let stream = match build_stream(instrument, master) {
-                Ok((stream, events, swap)) => {
-                    let _ = ready_tx.send(Ok((events, swap)));
+                Ok((stream, events, swap, playheads)) => {
+                    let _ = ready_tx.send(Ok((events, swap, playheads)));
                     stream
                 }
                 Err(e) => {
@@ -288,11 +388,11 @@ pub fn open(instrument: Arc<Instrument>, master: Arc<AtomicU32>) -> Result<(Outp
             drop(stream);
         })
         .map_err(|e| format!("cannot start the live audio thread: {e}"))?;
-    let (events, swap) = ready_rx.recv().map_err(|_| "the live audio thread stopped".to_string())??;
-    Ok((Output { _stop: stop_tx, swap }, events))
+    let (events, swap, playheads) = ready_rx.recv().map_err(|_| "the live audio thread stopped".to_string())??;
+    Ok((Output { _stop: stop_tx, swap, playheads }, events))
 }
 
-type Built = (cpal::Stream, Sender<LiveEvent>, Sender<Arc<Instrument>>);
+type Built = (cpal::Stream, Sender<LiveEvent>, Sender<Arc<Instrument>>, Playheads);
 
 fn build_stream(instrument: Arc<Instrument>, master: Arc<AtomicU32>) -> Result<Built, String> {
     let device = cpal::default_host().default_output_device().ok_or("no audio output device")?;
@@ -308,6 +408,7 @@ fn build_stream(instrument: Arc<Instrument>, master: Arc<AtomicU32>) -> Result<B
         config.buffer_size = buffer;
         let (mut src, events) = source(instrument.clone(), master.clone(), rate);
         let swap = src.swapper();
+        let playheads = src.playheads();
         let on_error = |e| eprintln!("tontools: live audio: {e}");
         let built = match format {
             SampleFormat::F32 => device.build_output_stream(&config, move |d: &mut [f32], _: &_| src.fill(d, channels, |x| x), on_error, None),
@@ -319,7 +420,7 @@ fn build_stream(instrument: Arc<Instrument>, master: Arc<AtomicU32>) -> Result<B
         match built {
             Ok(stream) => {
                 stream.play().map_err(|e| format!("cannot start the audio output: {e}"))?;
-                return Ok((stream, events, swap));
+                return Ok((stream, events, swap, playheads));
             }
             Err(e) => last_err = e.to_string(),
         }
@@ -339,7 +440,7 @@ mod tests {
         let mut multi = ElMulti::new("T");
         multi.key_zones.push(KeyZone { pitch: 60, key_center: 60.0, velocity_layers: vec![VelocityLayer { velocity: 0.0, strategy: "Forward".into(), sample_slots: vec![SampleSlot::new("t.wav")] }] });
         let slot = Arc::new(LoadedSlot { channels: 1, sample_rate: RATE, samples: vec![0.5; frames], frames: frames as u64 });
-        Arc::new(Instrument { multi, slots: vec![vec![Some(slot)]], exact: false })
+        Arc::new(Instrument { multi, slots: vec![vec![Some(slot)]], exact: false, envelope: None })
     }
 
     fn master() -> Arc<AtomicU32> {
@@ -365,6 +466,85 @@ mod tests {
     }
 
     #[test]
+    fn voices_publish_where_they_are_in_their_sample() {
+        let (mut src, tx) = source(instrument(48_000), master(), RATE);
+        let heads = src.playheads();
+        tx.send(LiveEvent::NoteOn { note: 60, velocity: 90 }).unwrap();
+        frames(&mut src, 1_000);
+        tx.send(LiveEvent::NoteOn { note: 72, velocity: 40 }).unwrap();
+        frames(&mut src, 1_000);
+        let h = heads.lock().unwrap().clone();
+        assert_eq!(h.len(), 2);
+        assert_eq!((h[0].note, h[0].velocity, h[0].zone, h[0].layer, h[0].held), (60, 90, 0, 0, true));
+        assert!(h[0].frame > 1_900 && h[0].frame <= 2_000, "at its own pitch: one frame per frame, {}", h[0].frame);
+        assert!(h[1].id > h[0].id, "a later note has a higher id");
+        assert!(h[1].frame > 1_800 && h[1].frame <= 2_000, "an octave up: two frames per frame, {}", h[1].frame);
+        tx.send(LiveEvent::AllOff).unwrap();
+        frames(&mut src, 2_000);
+        assert!(heads.lock().unwrap().iter().all(|p| !p.held && p.level < 1.0), "released");
+    }
+
+    #[test]
+    fn a_held_note_takes_the_loop_moved_under_it() {
+        let slot = Arc::new(LoadedSlot { channels: 1, sample_rate: RATE, samples: vec![0.5; 48_000], frames: 48_000 });
+        let with_loop = |le: u64| {
+            let mut multi = ElMulti::new("T");
+            let mut def = SampleSlot::new("t.wav");
+            def.loop_mode = Some(crate::elmulti::LoopMode::Forward);
+            def.loop_start = Some(1_000);
+            def.loop_end = Some(le);
+            multi.key_zones.push(KeyZone { pitch: 60, key_center: 60.0, velocity_layers: vec![VelocityLayer { velocity: 0.0, strategy: "Forward".into(), sample_slots: vec![def] }] });
+            Arc::new(Instrument { multi, slots: vec![vec![Some(slot.clone())]], exact: false, envelope: None })
+        };
+        let (mut src, tx) = source(with_loop(20_000), master(), RATE);
+        let swap = src.swapper();
+        let heads = src.playheads();
+        tx.send(LiveEvent::NoteOn { note: 60, velocity: 100 }).unwrap();
+        frames(&mut src, 15_000);
+        swap.send(with_loop(5_000)).unwrap(); // the loop end moved before the playhead
+        frames(&mut src, 64);
+        let f = heads.lock().unwrap()[0].frame;
+        assert!((1_000..5_000).contains(&f), "brought back into the new loop: {f}");
+        frames(&mut src, 20_000);
+        assert!(heads.lock().unwrap()[0].frame < 5_000, "loops on the new loop");
+
+        // Another sample on that key (a kit's pad replaced): the ringing note keeps its own loop.
+        let other = Arc::new(LoadedSlot { channels: 1, sample_rate: RATE, samples: vec![0.5; 48_000], frames: 48_000 });
+        let mut replaced = Instrument { multi: with_loop(30_000).multi.clone(), slots: vec![vec![Some(other)]], exact: false, envelope: None };
+        replaced.multi.key_zones[0].velocity_layers[0].sample_slots[0].loop_end = Some(40_000);
+        swap.send(Arc::new(replaced)).unwrap();
+        frames(&mut src, 20_000);
+        assert!(heads.lock().unwrap()[0].frame < 5_000, "a replaced sample does not change the voice");
+    }
+
+    #[test]
+    fn an_envelope_shapes_the_notes_and_follows_its_changes() {
+        let env = |sustain: f64| sampler::Envelope { delay: 0.0, attack: 0.01, hold: 0.0, decay: 0.01, sustain, release: 0.1 };
+        let with = |e: sampler::Envelope| {
+            let mut i = Instrument { multi: instrument(96_000).multi.clone(), slots: instrument(96_000).slots.clone(), envelope: Some(e), exact: false };
+            i.slots = vec![vec![Some(Arc::new(LoadedSlot { channels: 1, sample_rate: RATE, samples: vec![0.5; 96_000], frames: 96_000 }))]];
+            Arc::new(i)
+        };
+        let first = with(env(0.5));
+        let (mut src, tx) = source(first.clone(), master(), RATE);
+        let swap = src.swapper();
+        tx.send(LiveEvent::NoteOn { note: 60, velocity: 127 }).unwrap();
+        let on = frames(&mut src, 4_800);
+        assert!((on[240] - 0.25).abs() < 0.01, "half way up the attack of a 0.5 sample: {}", on[240]);
+        assert!((on[4_000] - 0.25).abs() < 0.01, "at the sustain level: {}", on[4_000]);
+        // The sustain raised while the note is held, on the same sample: heard at once.
+        let mut raised = (*first).clone_with_envelope(env(1.0));
+        raised.slots = first.slots.clone();
+        swap.send(Arc::new(raised)).unwrap();
+        let after = frames(&mut src, 200);
+        assert!((after[100] - 0.5).abs() < 0.01, "the new sustain: {}", after[100]);
+        tx.send(LiveEvent::NoteOff { note: 60 }).unwrap();
+        let off = frames(&mut src, 6_000);
+        assert!((off[2_400] - 0.25).abs() < 0.02, "half way down the 0.1 s release: {}", off[2_400]);
+        assert_eq!(*off.last().unwrap(), 0.0);
+    }
+
+    #[test]
     fn a_note_outside_any_layer_and_all_off() {
         let (mut src, tx) = source(instrument(48_000), master(), RATE);
         for n in [48, 60, 64] {
@@ -380,7 +560,7 @@ mod tests {
     #[test]
     fn a_drum_kit_plays_only_on_its_pads() {
         let inst = instrument(48_000);
-        let kit = Arc::new(Instrument { multi: inst.multi.clone(), slots: inst.slots.clone(), exact: true });
+        let kit = Arc::new(Instrument { multi: inst.multi.clone(), slots: inst.slots.clone(), exact: true, envelope: None });
         let (mut src, tx) = source(kit, master(), RATE);
         tx.send(LiveEvent::NoteOn { note: 61, velocity: 100 }).unwrap();
         frames(&mut src, 64);
@@ -399,7 +579,7 @@ mod tests {
         let mut multi = ElMulti::new("K");
         multi.key_zones.push(KeyZone { pitch: 62, key_center: 62.0, velocity_layers: vec![VelocityLayer { velocity: 0.0, strategy: "Forward".into(), sample_slots: vec![SampleSlot::new("k.wav")] }] });
         let slot = Arc::new(LoadedSlot { channels: 1, sample_rate: RATE, samples: vec![0.25; 48_000], frames: 48_000 });
-        swap.send(Arc::new(Instrument { multi, slots: vec![vec![Some(slot)]], exact: true })).unwrap();
+        swap.send(Arc::new(Instrument { multi, slots: vec![vec![Some(slot)]], exact: true, envelope: None })).unwrap();
         tx.send(LiveEvent::NoteOn { note: 60, velocity: 127 }).unwrap();
         frames(&mut src, 64);
         assert_eq!(src.voices.len(), 1, "the old note rings on, the new kit has no pad on C4");
@@ -427,7 +607,7 @@ mod tests {
         let mut multi = ElMulti::new("S");
         multi.key_zones.push(KeyZone { pitch: 60, key_center: 60.0, velocity_layers: vec![VelocityLayer { velocity: 0.0, strategy: "Forward".into(), sample_slots: vec![SampleSlot::new("s.wav")] }] });
         let slot = Arc::new(LoadedSlot { channels: 1, sample_rate: RATE, samples: sine, frames: len as u64 });
-        let (mut src, tx) = source(Arc::new(Instrument { multi, slots: vec![vec![Some(slot)]], exact: false }), master(), RATE);
+        let (mut src, tx) = source(Arc::new(Instrument { multi, slots: vec![vec![Some(slot)]], exact: false, envelope: None }), master(), RATE);
         for _ in 0..6 {
             tx.send(LiveEvent::NoteOn { note: 60, velocity: 127 }).unwrap();
         }

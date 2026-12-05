@@ -209,9 +209,71 @@ pub fn write(multi: &ElMulti, path: &Path) -> Result<(), String> {
     std::fs::write(path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
+/// [`write`] without ever leaving a half-written file: written to `<path>.tontools-part`, then renamed over
+/// `path` (the old file or the new one, nothing in between).
+pub fn write_safely(multi: &ElMulti, path: &Path) -> Result<(), String> {
+    let mut part = path.as_os_str().to_owned();
+    part.push(".tontools-part");
+    let part = std::path::PathBuf::from(part);
+    write(multi, &part)?;
+    std::fs::rename(&part, path).map_err(|e| {
+        let _ = std::fs::remove_file(&part);
+        format!("cannot replace {}: {e}", path.display())
+    })
+}
+
+/// Saves `multi` as a new `.elmulti` called `file_stem` next to `original` (same folder, so its samples are
+/// shared), its `name` set to `file_stem`. Refused when the name is empty, holds a path, or a file of that name
+/// is already there (case ignored: exFAT). Returns the new file's path.
+pub fn save_as(multi: &ElMulti, original: &Path, file_stem: &str) -> Result<std::path::PathBuf, String> {
+    let stem = file_stem.trim();
+    if stem.is_empty() {
+        return Err("Give the new multi-sample a name.".into());
+    }
+    if stem.contains(['/', '\\', ':']) || stem.starts_with('.') {
+        return Err(format!("\"{stem}\" cannot be a file name: no slash, colon or leading dot."));
+    }
+    let dir = original.parent().ok_or("the multi-sample has no folder")?;
+    let file = format!("{stem}.elmulti");
+    let taken = std::fs::read_dir(dir)
+        .map_err(|e| format!("cannot read {}: {e}", dir.display()))?
+        .filter_map(Result::ok)
+        .any(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(&file));
+    if taken {
+        return Err(format!("{file} already exists in this folder: choose another name."));
+    }
+    let mut copy = multi.clone();
+    copy.name = stem.to_string();
+    let path = dir.join(&file);
+    write_safely(&copy, &path)?;
+    Ok(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saves_safely_in_place_or_as_a_new_file_next_to_it() {
+        let dir = std::env::temp_dir().join(format!("tontools-elmulti-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let original = dir.join("Pad.elmulti");
+        let mut m = ElMulti::new("Pad");
+        write_safely(&m, &original).unwrap();
+        m.name = "Pad edited".into();
+        write_safely(&m, &original).unwrap();
+        assert_eq!(read(&original).unwrap().name, "Pad edited");
+        assert!(!dir.join("Pad.elmulti.tontools-part").exists());
+
+        let new = save_as(&m, &original, "Pad LOOP").unwrap();
+        assert_eq!(new, dir.join("Pad LOOP.elmulti"));
+        assert_eq!(read(&new).unwrap().name, "Pad LOOP", "named after its file");
+        assert_eq!(read(&original).unwrap().name, "Pad edited", "the original untouched");
+        assert!(save_as(&m, &original, "pad loop").is_err(), "taken, case ignored");
+        assert!(save_as(&m, &original, "  ").is_err());
+        assert!(save_as(&m, &original, "../Pad").is_err());
+    }
 
     const EXAMPLE: &str = "# ELEKTRON MULTI-SAMPLE MAPPING FORMAT
 version = 0

@@ -132,9 +132,80 @@ none), drawn in the Lucide style.
    Slicing runs in a thread (`start_slice`) and emits `slice-progress` (SlotResult) then `slice-done`.
    Statuses: `ok`, `silence`, `clipped`, `error`. Clicking a cell auditions the sample (rodio, dedicated audio thread).
    Output: `<Name>/<Name>_<NoteName>_v<vel:03>.wav` + `<Name>/<Name>.elmulti`. The name is sanitized (spaces → `_`).
-3. **Edit** — opens a `.elmulti`, renames it, moves velocity layer thresholds (0-127 bar, one handle per layer,
+3. **Edit** — opens a `.elmulti`, **undo / redo** (Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y, buttons next to Save as…: JSON
+   snapshots of the multi-sample once it has been still 400 ms, 200 at most; Find loops for every slot and a copied loop
+   are one step (`batch`); undoing writes the snapshot back into the same objects, so the selection, marks and results
+   keep their slots), **Check tuning and levels** (`measure_tuning(path, trims, key_center)` and `measure_level(path, trims)`, `tuning.rs`: each key zone's loudest
+   layer, first slot; windows over 10-70 % of the slot, YIN's normalised difference searched within half an octave of the
+   key center, the deepest dip if under 0.6, the median period; clarity = share of the 9 windows within 15 cents of it,
+   under 0.5 = no clear pitch; cents shown under the grid, "?" under 0.75, derived from the pitch measured and the key
+   center as it is now; nothing changes until "Set the key center to …" (one zone) or "Set their key centers…" (every
+   zone measured surely and 5 cents off or more): a sound detuned on purpose stays; decimal key centers are in the format,
+   not yet checked on the device; level = RMS of the 50 ms windows within 20 dB of the loudest, a bar row under the grid
+   scaled from 6 dB under the softest zone, a zone 3 dB or more off the median of the two zones each side pointed out),
+   **Compare** (the keyboard plays "Edited" or "Original", the file as it was opened, `comparing` / `baseline` in the
+   store, Tab switches), **Key Map** (`components/KeyMap.vue`: each key's key zone, nearest by pitch, a tie to the
+   lower, as the sampler maps it, and its transposition note − key center as a bar up / down, 7 semitones or more in
+   `--warn`; a click shows that zone), **Played** in turn / at random (a layer's `strategy`, shown when it holds several sample
+   slots: every factory multi-sample uses `Forward`, 118 of their layers hold 3 to 8 takes; `Random` reported to work by
+   users, undocumented; Tontools plays the first slot), renames it, moves velocity layer thresholds (0-127 bar, one handle per layer,
    applied by default to every key zone with the same layer count), edits loop points per sample slot,
-   saves. "Find Loop" button is disabled: stub in `src-tauri/src/loop_finder.rs` (future rustfft).
+   saves through `components/SaveElmultiDialog.vue`: either a new `.elmulti` next to the one opened (`save_elmulti_as`,
+   "<name> LOOP" by default, its `name` = the file name, refused when taken case-insensitively; samples shared, the editor
+   goes on with the new file) or the one opened overwritten (`save_elmulti`, after a second modal, Cancel focused); both through `elmulti::write_safely`
+   (`.tontools-part` then rename) after `require_writable`. One sample slot is shown at a time, picked in a grid (key zones across, velocity layers up, coloured by
+   loop state and Find Loop's verdict, a pencil on the slots whose loop was changed by hand since the file was opened,
+   `store.manual` by slot (raw object, not file: one file may sit in many slots; Find Loop results too), set by `markManual` from the fields and handles, cleared by Find Loop;
+   rows named by layer number and threshold ("≥51", "*" when the key zones differ, each cell's own in its tooltip),
+   the shown cell outlined in accent with its row and column names bold, the cells sounding framed with a dot
+   (`store.sounding`, from the playheads, faded over the release); `store.select(zone, layer, slot)`): `components/SampleEditor.vue` holds
+   `components/LoopWaveform.vue`, the waveform (`slot_peaks(path, from, to, points)`, min / max per column, one
+   column per frame when zoomed in) with the loop drawn on it (region, S / E handles, the crossfade as a ramp ending
+   at the loop end and the frames before the loop start it blends in, trims shaded); S, E and the crossfade handle X
+   are dragged, the region by its middle; on release S and E land on the nearest rising zero crossing within 3 ms
+   (`snap_loop_point`; Alt = exact). "Whole sample" (the slot between its trims: one file may hold every note, each slot a stretch of it; times shown from the trim start) / "Around the loop" (localStorage `tontools.editLoopZoom`); Ctrl + wheel (or a pinch) zooms around the pointer, the wheel scrolls, dragging the background moves, + / − zoom around the middle, a scroll bar under it shows and moves the view (`free`: a view set by hand, kept until a view button or another slot; at least 100 frames, never past the trims; the waveform fetched 40 ms later is drawn where its frames are, so it never drifts from the handles); the
+   view follows the loop except during a drag. Under it, the loop point as heard: 400 frames each side, the loop end
+   with the crossfade applied as `SlotPlayer` plays it, then the loop start. Decoded slots stay in the managed
+   `slot_audio::EditCache` (emptied when another folder opens). **Play**: `components/LiveKeyboard.vue` (computer
+   keyboard as in Samples, octave keys, clickable, MIDI notes lit; dots on the key zones, the shown zone outlined,
+   the first key always C3 when Edit opens, moved only by the octave keys / buttons; velocity = middle of the shown layer's range) plays the multi-sample as it
+   is on screen: `arm_elmulti(dir, multi)` on opening (the samples not decoded yet reported as `edit-arm-progress` { done, total } about every 100 ms, shown as a "Loading the samples" bar above the grid) and at most every 60 ms while it changes (the instrument
+   swapped on the live output, no gap; a voice still on the same decoded sample takes the new loop and trims at
+   once, `SlotPlayer::retarget`, brought back into the loop when past its end), `disarm_live` on leaving. Playheads: the live source publishes every voice
+   (`live::Playhead { id, note, velocity, zone, layer, slot, frame, held, level }`, every 32 frames, `try_lock` so
+   the audio thread never waits), read by `live_playheads` every 30 ms; a line per voice playing the slot shown,
+   faded over the release; inside the crossfade a second line (`--warn`) fades in at the same distance before the loop
+   start while the first fades out, as `SlotPlayer` blends them; Play and Hear the loop draw theirs from `playback_position`, mapped through the loop
+   as `SlotPlayer` plays it. **Follow the keyboard** (localStorage `tontools.editFollow`, on by default): each new
+   note (highest `id`) shows the slot it plays. **Amp
+   Envelope** (`components/AmpEnvelope.vue`, `sampler::Envelope { delay, attack, hold, decay, sustain, release }`,
+   seconds, linear segments; localStorage `tontools.editEnvelope`, default 5 ms attack, full sustain, 0.4 s release):
+   for listening only, a multi-sample holds no envelope (the device's AMP page does); drawn as on the AMP page, points
+   dragged (cube-root time scale per stage, the shape stretched to the box, stretch frozen during a drag) or values
+   typed; sent with `arm_elmulti` (`Instrument.envelope`; `None` elsewhere = 2 ms attack, 0.4 s release) and
+   `play_held`; a held voice on the same sample takes a changed envelope at once, a released one goes from the
+   level reached down over the release. **Copy** ("This loop to the N other layer(s) of <note>" / "This loop to all N other slot(s)", in a Find / Copy block above the waveform) (`store.applyLoopTo(scope, keepManual)`, six at a time,
+   `fit_loop(path, trims, start, end, crossfade)`, `loop_finder::fit_loop`; next to Find Loop, above the waveform; a slot it changes loses its "by hand" mark;
+   always shown, disabled with the reason when the slot has no loop or is alone): the shown slot's loop carried over
+   to the other slots (the same note at other velocities, or other notes rendered with the same timing), each point
+   moved onto that sample's nearest rising zero crossing within 3 ms, the crossfade shortened to fit, the match
+   scored like Find Loop (colours in the grid); a sample too short is left as it was. "Every slot" asks first, and
+   whether to replace the loops set by hand too. **Find Loop** (`loop_finder.rs`, `find_loop(path, trim_start, trim_end)`): per slot, or "Find loops for every
+   slot" (three at a time; slots that already loop are kept unless the user says to replace them). The held part (level every 10 ms smoothed over 300 ms) =
+   from 100 ms after the level first comes within 3 dB of the sound's typical level (median where it sounds, down to
+   20 dB under the peak; a swell in the middle must not move the start) to the last moment it still is; at least
+   0.4 s, and not a fade (last fifth 6 dB under the first), else no loop (one-shot, drum, piano: left as it is). Loop end among rising zero crossings
+   of the channels' mean in the last 30 % of the held part, loop start among those at least **Shortest loop** (field next to Match the timbre, localStorage
+   `tontools.editMinLoop`, 2 s by default, never under 0.1 s) or a quarter of the held part before, capped at the
+   longest the held part allows; score = waveform difference over 256 frames around both points + level difference (50 ms RMS);
+   crossfade 10-100 ms when the score is not near 0. **Match the timbre** (checkbox next to Find Loop and to "Find loops for every slot", one setting, localStorage `tontools.editMatchTimbre`, on by default; also for "Find loops for every slot" and the score of a copied loop): the brightness before the end and after the start (`loop_finder::Timbre`: energy above 2.5 kHz, two one-pole high-pass filters, over the whole energy, as an amplitude ratio; mean of the log ratios over 0.1, 0.35 and 1 s each side, so the passages joined count, not only the instant; running sums, no FFT) must match too, its log ratio added to the score; when it still differs by 0.05 or more (a sound that keeps evolving), the crossfade is a long one, 0.5 + 20 × the gap s, 3 s at most (a 3 s fade checked by ear to mask the change), at most a third of the loop. Quality `good` < 0.05 ≤ `fair` < 0.25 ≤ `poor`. The result is
+   written into the slot (loop mode Forward), saved only with Save. "Hear the loop" (`play_held(path, slot,
+   held_secs)`, `sampler::render_held`) plays the slot as it is now on a note held 4 s. **Loop point** (`play_loop_point(path, slot)`,
+   `sampler::render_loop_point`): only the join, over and over until stopped: 2 s before the loop end, the wrap with its
+   crossfade, 2 s after the loop start, 10 ms fades, 0.4 s of silence, the buffer played looped; played again 150 ms after
+   the loop changes; its playhead mapped from `LoopPointPlay { start_frame, pre_secs, post_secs }`. Keys in Edit: ← → key
+   zones, ↑ ↓ velocity layers (each slot reached plays its loop point, one without a loop stops it), Space plays / stops,
+   Esc stops; fields and the letter keys left alone. No FFT.
 
 3b. **Preview** — auditions a multi-sample through ready-made note sequences. `templates.rs` builds a sequence
    (`keys`, `bass`, `pads`, `chromatic`, `velocity_ramp`; `NoteEvent { beat, note, velocity, beats }`) for the
@@ -375,7 +446,7 @@ none), drawn in the Lucide style.
    `gen_multi_mapping_slot` / `gen_drum_mapping_slot`, or one key zone at C4 holding `gen_oneshot_sample_slot`;
    sample paths made relative to the card root, found as the parent of the preset's nearest `User` / `Elektron`
    folder; Grainer, Stretcher, Wavefinder, Waveswarmer and MIDI refused, machines read from `gen_machine` (same numbering
-   as the projects): 0 Single Player, 1 Multi Player, 2 Subtracks, 4 Grainer (keys `gen_granular_*`), 5 Wavefinder (`gen_wavetable_*`, two oscillators `_osc1` / `_osc2` with `gen_wavetable_slot_oscN`)), decodes the first slot of every layer (1.5 GB of f32 at most) and arms it on the audio
+   as the projects): 0 Single Player, 1 Multi Player, 2 Subtracks, 4 Grainer (keys `gen_granular_*`), 5 Wavefinder (`gen_wavetable_*`, two oscillators `_osc1` / `_osc2` with `gen_wavetable_slot_oscN`)), decodes the first slot of every layer (`slot_audio::instrument`: the files not decoded yet may add at most `live_max_bytes()` of f32, half the free memory read by `sysinfo`, at least 1.5 GB; measured from their headers before decoding, checked again while decoding, the files decoded dropped on a refusal) and arms it on the audio
    output (`live.rs`, `LiveState`). It is then played from the computer keyboard as in Ableton Live, by physical key
    (`KeyboardEvent.code`, `KEY_NOTES` in `stores/samples.ts`): the middle letter row = white keys from C3 (Q on AZERTY,
    A on QWERTY), the row above = black keys, the octave set at arming to the one whose 17 keys cover the most key zones
@@ -576,7 +647,9 @@ src-tauri/src/
   live.rs        live playing from the computer keyboard or a MIDI keyboard (note on / off, voices)
   midi_in.rs     MIDI input device (midir): note messages to the live instrument
   preset_setup.rs a preset's setup in readable form (sections, raw parameters)
-  loop_finder.rs stub
+  loop_finder.rs Find Loop: sustain loop of a sample slot (held part, zero crossings, waveform match)
+  tuning.rs      Edit: the pitch a sample slot really plays at (YIN-style, within half an octave of the key center), its level
+  slot_audio.rs  Edit: decoded slots cache, waveform of a stretch, zero-crossing snap, the edited multi-sample as a live instrument
   notes.rs       note names
 src/
   api.ts         invoke/listen wrappers
@@ -585,7 +658,7 @@ src/
   stores/        card.ts (the app's SD card), midi.ts (MIDI input), recordTest.ts, cleanup.ts, convert.ts, relink.ts, samples.ts, kits.ts, multisample.ts, generate.ts, slice.ts, edit.ts, backup.ts, storage.ts, project.ts, health.ts, preview.ts, thin.ts (Pinia)
   tools.ts       tool registry (Home cards + tabs)
   views/         HomeView, MultisampleView, EditView, BackupView, StorageView, ProjectView, HealthView, SamplesView, KitView, RecordTestView, CleanUpView, ConvertView, RelinkView, PreviewView, ThinView
-  components/    MidiPicker, DragFile (a file dragged out of the window into another app), DropZone, SlotGrid, VelocityBar, SampleEditor, ExportFolder, AboutDialog, Treemap, StorageTree, CardPicker, NoCard, SdCardIcon, NoteInput, KeyRangePiano, VelocityChart, TimingChart, SearchField (magnifier + clear button, Esc clears with `clear-on-esc`), InfoHint (ⓘ with a hover bubble: the webview does not reliably show native `title` tooltips)
+  components/    KeyMap (each key's key zone and transposition, Edit), AmpEnvelope (an AMP-page envelope drawn and dragged, Edit), LiveKeyboard (piano on the computer keyboard, Edit), LoopWaveform (a slot's loop on its waveform), LoopSearchOptions (Match the timbre + Shortest loop, Edit), MidiPicker, DragFile (a file dragged out of the window into another app), DropZone, SlotGrid, VelocityBar, SampleEditor, ExportFolder, SaveElmultiDialog (Edit's Save: new .elmulti or overwrite), AboutDialog, Treemap, StorageTree, CardPicker, NoCard, SdCardIcon, NoteInput, KeyRangePiano, VelocityChart, TimingChart, SearchField (magnifier + clear button, Esc clears with `clear-on-esc`), InfoHint (ⓘ with a hover bubble: the webview does not reliably show native `title` tooltips; `align="end"` near the right edge)
 ```
 
 ## Required tests (cargo)
@@ -597,7 +670,7 @@ src/
 - render_watch: the newest finished render long enough found in the export folder (older than the job, too short,
   still being written and non-WAV files left out, another rate still found, a missing folder an error)
 - velocity thresholds 0.0 / 0.0944882 / 0.1574803
-- `.elmulti` read/write round trip on the example above (byte-identical output)
+- `.elmulti` read/write round trip on the example above (byte-identical output); saved in place through a temp file or as a new file next to it (taken name, empty name, path refused)
 - end-to-end slice on a synthetic WAV, refusal of a non-48 kHz file
 - backup: card saved in `card.json`, taken from an older `backup.json` source, dropped when gone; mirror then skip unchanged, scan progress phases, extras kept unless `delete_extras`, cancel between files, refuse nested folders, only a card (root or its `User` folder) as source, a whole backup of a project that lost files on the card left untouched, whole card mirrored (`User/`, `Elektron/`, `.system/`, OS root folders skipped)
 - storage: categories by extension / `Projects/`, size tree with descending children, totals and largest files, junk skipped,
@@ -617,11 +690,18 @@ src/
   presets as a multi-sample with card-relative paths, Grainer / Wavefinder / Waveswarmer / Stretcher / MIDI / empty / off-card presets refused; preset_setup: Multi Player sections (values, active
   rules, FX named, controllers, arp steps, raw groups in file order), Subtracks pads with their samples, Wavefinder oscillators, Grainer sections; live: note held then
   released to silence, nearest zone and all-off, voice cap and mix within full scale, six-note chord limited without
-  flattening the wave, device rate and channels, a drum kit plays only on its pads' notes, a swapped instrument plays the next
-  notes while the old ones ring; kit: roles from name then folders (glued words, prefixes, open hats), loops / multi-sample
+  flattening the wave, device rate and channels, voices publish their playhead (zone, layer, frame at the note's speed, released), a drum kit plays only on its pads' notes, a swapped instrument plays the next
+  notes while the old ones ring, a held note takes a loop moved under it (a replaced sample does not), an envelope shapes the notes (attack, sustain changed under a held note, release); kit: roles from name then folders (glued words, prefixes, open hats), loops / multi-sample
   slots / long files / wavetables left out of the pool, pool per folder, a kit decoded with an empty pad and a missing file,
   `.eldrum` saved with its copied samples (header, pitches, `''` pad), existing name and empty kit refused; keyboard: first KDE layout (variant, `Use=false`) and GNOME source read; midi_in: note on / off on every
   channel, velocity 0 = off, CC 120 / 123, other messages ignored, a device recognised when its ALSA numbers change; decode: WAV header and samples, peaks over both channels, 60 Hz / 800 Hz / 10 kHz sines land in the low / mid / high band
+- tuning: detuned notes measured to the cent (C1 to C5, sharp and flat), trims respected, noise / silence / too short refused; level of the sounding part without silences (6 dB softer reads 6 dB lower)
+- loop_finder: a swell in the middle does not shorten the held part, the shortest loop kept (the longest the held part allows when it asks for more); with timbre, a pad going dark → bright → dark gets a loop whose ends sound alike (without, they differ) and one that keeps brightening a long crossfade, fit_loop scoring the timbre too; a loop carried over to a softer layer lands back on its zero crossings (good, crossfade kept, too short
+  refused); a held tone gets a good loop inside its held part with no click when played through `SlotPlayer`, loop and
+  crossfade inside the trims, noise a poor loop with a crossfade, a drum hit / a fading piano-like note / silence / a
+  too short sample none; sampler: the loop point rendered around the wrap (start 2 s before the end or the loop start, wrap, silence after), a held note on one slot lasts as long as its loop allows (and through an envelope: delay, attack, sustain, its release); slot_audio: peaks of a
+  stretch (one column per frame zoomed in, clamped), snap onto the nearest rising zero crossing (unchanged out of
+  reach), the multi-sample on screen built into an instrument (missing file, one decode per file, progress per file, size cap counting only new files and refusing from the headers before decoding)
 - record: MIDI note on / off / all off on the chosen channel, noise floor, onset delay and peak per note measured on a
   synthetic recording, a noisy input raising the threshold, a silent note found silent, settings checked
 - convert: pitch, length, level and layout kept (16-bit, 24-bit, float; 44.1 and 96 kHz), truncated copy caught, only unused

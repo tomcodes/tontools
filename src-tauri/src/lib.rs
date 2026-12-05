@@ -12,6 +12,8 @@ pub mod kit;
 pub mod library;
 pub mod live;
 pub mod loop_finder;
+pub mod slot_audio;
+pub mod tuning;
 pub mod loop_hint;
 pub mod midi;
 pub mod midi_in;
@@ -46,6 +48,7 @@ pub fn run() {
         .manage(commands::AuditionState::default())
         .manage(commands::LiveState::default())
         .manage(kit::KitCache::default())
+        .manage(slot_audio::EditCache::default())
         .manage(midi_in::MidiState::default())
         .invoke_handler(tauri::generate_handler![
             commands::default_params,
@@ -63,7 +66,18 @@ pub fn run() {
             commands::playback_position,
             commands::load_elmulti,
             commands::save_elmulti,
+            commands::save_elmulti_as,
             commands::sample_info,
+            commands::find_loop,
+            commands::fit_loop,
+            commands::play_held,
+            commands::play_loop_point,
+            commands::measure_tuning,
+            commands::measure_level,
+            commands::slot_peaks,
+            commands::snap_loop_point,
+            commands::arm_elmulti,
+            commands::live_playheads,
             commands::list_presets,
             commands::save_preset,
             commands::delete_preset,

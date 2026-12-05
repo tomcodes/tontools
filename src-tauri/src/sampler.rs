@@ -60,6 +60,11 @@ impl SlotCache {
         self.slots.get(path)
     }
 
+    /// Forgets a slot (its memory is freed once nothing plays it any more).
+    pub fn remove(&mut self, path: &Path) {
+        self.slots.remove(path);
+    }
+
     pub fn len(&self) -> usize {
         self.slots.len()
     }
@@ -180,6 +185,13 @@ impl SlotPlayer {
         let ratio = 2f64.powf((note as f64 - key_center) / 12.0);
         let step = ratio * loaded.sample_rate as f64 / out_rate.max(1) as f64;
         let trim_start = slot_def.trim_start.unwrap_or(0).min(loaded.frames);
+        let (end, loop_) = Self::bounds(slot_def, loaded);
+        Self { step, pos: trim_start as f64, end, loop_ }
+    }
+
+    /// Where `slot_def` ends the sample and how it loops it.
+    fn bounds(slot_def: &SampleSlot, loaded: &LoadedSlot) -> (u64, Option<(f64, f64, f64, bool)>) {
+        let trim_start = slot_def.trim_start.unwrap_or(0).min(loaded.frames);
         let end = slot_def.trim_end.map(|t| t.min(loaded.frames)).unwrap_or(loaded.frames).max(trim_start);
         let loop_ = match (slot_def.loop_mode, slot_def.loop_start, slot_def.loop_end) {
             (Some(LoopMode::Forward), Some(ls), Some(le)) if le > ls && le <= end => {
@@ -187,7 +199,25 @@ impl SlotPlayer {
             }
             _ => None,
         };
-        Self { step, pos: trim_start as f64, end, loop_ }
+        (end, loop_)
+    }
+
+    /// Takes the end and loop of `slot_def` (the same sample, edited while the note plays) without moving
+    /// the playhead; a playhead already past the new loop end is brought back into the loop.
+    pub fn retarget(&mut self, slot_def: &SampleSlot, loaded: &LoadedSlot) {
+        let (end, loop_) = Self::bounds(slot_def, loaded);
+        self.end = end;
+        self.loop_ = loop_;
+        if let Some((ls, le, _, _)) = loop_ {
+            if self.pos >= le {
+                self.pos = ls + (self.pos - ls) % (le - ls);
+            }
+        }
+    }
+
+    /// Where the playhead is, in frames of the sample (inside the loop once it wrapped).
+    pub fn position(&self) -> f64 {
+        self.pos
     }
 
     /// Output frames the sample lasts at most when played through once from its start.
@@ -227,6 +257,111 @@ impl SlotPlayer {
         }
         Some(frame)
     }
+}
+
+/// An amplitude envelope, as on the Tonverk's AMP page, in seconds (sustain = level 0..1). Only for
+/// listening in Tontools (Edit): a multi-sample holds no envelope, the device's track or preset does.
+/// Linear segments: the device's own curves are not documented.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Envelope {
+    pub delay: f64,
+    pub attack: f64,
+    pub hold: f64,
+    pub decay: f64,
+    pub sustain: f64,
+    pub release: f64,
+}
+
+impl Envelope {
+    /// The level `t` seconds after the note-on while the key is held.
+    pub fn held_level(&self, t: f64) -> f32 {
+        let s = self.sustain.clamp(0.0, 1.0);
+        let mut t = t - self.delay.max(0.0);
+        if t < 0.0 {
+            return 0.0;
+        }
+        if t < self.attack {
+            return (t / self.attack) as f32;
+        }
+        t -= self.attack.max(0.0);
+        if t < self.hold {
+            return 1.0;
+        }
+        t -= self.hold.max(0.0);
+        if t < self.decay {
+            return (1.0 - (1.0 - s) * t / self.decay) as f32;
+        }
+        s as f32
+    }
+}
+
+/// One sample slot played at its own pitch, key held `held_secs` then released, stereo at [`OUT_RATE`]:
+/// how its loop sounds on a held note (Edit's "Hear the loop"). Without an envelope: full level, then a
+/// linear release of `release_secs`; with one, its shape and its release.
+pub fn render_held(slot_def: &SampleSlot, loaded: &LoadedSlot, held_secs: f64, release_secs: f64, env: Option<Envelope>) -> Vec<f32> {
+    let mut play = SlotPlayer::new(slot_def, loaded, 60, 60.0);
+    let held = (held_secs.max(0.0) * OUT_RATE as f64) as u64;
+    let release_secs = env.map(|e| e.release).unwrap_or(release_secs);
+    let release = (release_secs.max(0.001) * OUT_RATE as f64) as u64;
+    let level_at = |i: u64| env.map(|e| e.held_level(i as f64 / OUT_RATE as f64)).unwrap_or(1.0);
+    let at_release = level_at(held);
+    let mut out = Vec::with_capacity(((held + release) * 2) as usize);
+    for i in 0..held + release {
+        let gain = if i < held { level_at(i) } else { at_release * (1.0 - (i - held) as f32 / release as f32) };
+        let Some((l, r)) = play.next(loaded, i < held) else { break };
+        out.push(l * gain);
+        out.push(r * gain);
+    }
+    out
+}
+
+/// The loop point of `slot_def` alone, to be heard over and over (Edit's "Loop point"): from `pre_secs`
+/// before the loop end (the loop start at the earliest), through the wrap and its crossfade as
+/// [`SlotPlayer`] plays it, to `post_secs` after the loop start, at the sample's own pitch, stereo at
+/// [`OUT_RATE`]; 10 ms fades at both ends, then `gap_secs` of silence, so that a looped playback of the
+/// buffer is never mistaken for the loop point. `None` without a loop.
+pub struct LoopPoint {
+    pub samples: Vec<f32>,
+    /// Source frame the buffer starts on.
+    pub start_frame: u64,
+    /// Seconds of sound before the wrap, after it, then of silence.
+    pub pre_secs: f64,
+    pub post_secs: f64,
+    pub gap_secs: f64,
+}
+
+pub fn render_loop_point(slot_def: &SampleSlot, loaded: &LoadedSlot, pre_secs: f64, post_secs: f64, gap_secs: f64) -> Option<LoopPoint> {
+    let mut play = SlotPlayer::new(slot_def, loaded, 60, 60.0);
+    let (ls, le, _, _) = play.loop_?;
+    let rate = loaded.sample_rate.max(1) as f64;
+    let start = (le - pre_secs.max(0.0) * rate).max(ls).floor();
+    play.pos = start;
+    let pre = ((le - start) / play.step).round() as usize;
+    let post = (post_secs.max(0.0) * rate / play.step).round() as usize;
+    let gap = (gap_secs.max(0.0) * OUT_RATE as f64) as usize;
+    let mut samples = Vec::with_capacity((pre + post + gap) * 2);
+    for _ in 0..pre + post {
+        let Some((l, r)) = play.next(loaded, true) else { break };
+        samples.push(l);
+        samples.push(r);
+    }
+    let n = samples.len() / 2;
+    let fade = ((OUT_RATE as f64 * 0.01) as usize).min(n / 2);
+    for i in 0..fade {
+        let g = i as f32 / fade as f32;
+        for c in 0..2 {
+            samples[i * 2 + c] *= g;
+            samples[(n - 1 - i) * 2 + c] *= g;
+        }
+    }
+    samples.resize((n + gap) * 2, 0.0);
+    Some(LoopPoint {
+        samples,
+        start_frame: start as u64,
+        pre_secs: pre as f64 / OUT_RATE as f64,
+        post_secs: (n - pre.min(n)) as f64 / OUT_RATE as f64,
+        gap_secs: gap as f64 / OUT_RATE as f64,
+    })
 }
 
 /// Level of a note from its velocity: velocity shapes the level a little, on top of the layer it picks.
@@ -523,6 +658,31 @@ mod tests {
     }
 
     #[test]
+    fn a_held_note_on_one_slot_lasts_as_long_as_its_loop_allows() {
+        let loaded = LoadedSlot { channels: 1, sample_rate: OUT_RATE, samples: vec![0.5; 24_000], frames: 24_000 };
+        let mut slot = SampleSlot::new("s.wav");
+        let out = render_held(&slot, &loaded, 2.0, 0.25, None);
+        assert_eq!(out.len(), 24_000 * 2, "without a loop: the 0.5 s sample, stereo");
+        slot.loop_mode = Some(LoopMode::Forward);
+        slot.loop_start = Some(4_800);
+        slot.loop_end = Some(19_200);
+        let out = render_held(&slot, &loaded, 2.0, 0.25, None);
+        assert_eq!(out.len(), (2 * 48_000 + 12_000) * 2, "held 2 s, then a 0.25 s release");
+        assert!((out[2 * 90_000] - 0.5).abs() < 1e-3, "full level while held");
+        assert!(out[out.len() - 2].abs() < 0.01, "faded out at the end");
+
+        // With an envelope: silent through its delay, at its sustain level once decayed, its own release.
+        slot.keep_looping_on_release = Some(true);
+        let env = Envelope { delay: 0.1, attack: 0.1, hold: 0.0, decay: 0.2, sustain: 0.5, release: 1.0 };
+        let out = render_held(&slot, &loaded, 2.0, 0.25, Some(env));
+        assert_eq!(out.len(), 3 * 48_000 * 2, "held 2 s, then the envelope's 1 s release");
+        assert_eq!(out[2 * 2_400], 0.0, "inside the delay");
+        assert!((out[2 * 7_200] - 0.25).abs() < 1e-3, "half way up the attack: {}", out[2 * 7_200]);
+        assert!((out[2 * 48_000] - 0.25).abs() < 1e-3, "sustain 0.5 of a 0.5 sample: {}", out[2 * 48_000]);
+        assert!((out[2 * (96_000 + 24_000)] - 0.125).abs() < 1e-3, "half way down the release");
+    }
+
+    #[test]
     fn chords_are_limited_instead_of_clipping() {
         let d = tmp("limit");
         let m = multi();
@@ -535,5 +695,29 @@ mod tests {
         assert!(r.info.limited);
         assert!(r.samples.iter().all(|s| s.abs() <= PEAK_TARGET + 1e-4));
     }
-}
 
+    #[test]
+    fn the_loop_point_is_rendered_around_the_wrap() {
+        // 1 s of a ramp: frame i = i / 48000, so where the buffer reads is plain to see.
+        let frames = 48_000u64;
+        let loaded = LoadedSlot { channels: 1, sample_rate: 48_000, samples: (0..frames).map(|i| i as f32 / frames as f32).collect(), frames };
+        let mut slot = SampleSlot::new("ramp.wav");
+        assert!(render_loop_point(&slot, &loaded, 0.2, 0.2, 0.3).is_none(), "no loop, no loop point");
+        slot.loop_mode = Some(LoopMode::Forward);
+        slot.loop_start = Some(24_000);
+        slot.loop_end = Some(36_000);
+        let p = render_loop_point(&slot, &loaded, 0.1, 0.1, 0.3).unwrap();
+        assert_eq!(p.start_frame, 31_200, "0.1 s before the loop end");
+        assert!((p.pre_secs - 0.1).abs() < 1e-3 && (p.post_secs - 0.1).abs() < 1e-3 && (p.gap_secs - 0.3).abs() < 1e-3, "{} {} {}", p.pre_secs, p.post_secs, p.gap_secs);
+        assert_eq!(p.samples.len(), (4_800 + 4_800 + 14_400) * 2);
+        // Just before the wrap: near the loop end; just after: near the loop start.
+        let at = |i: usize| p.samples[i * 2];
+        assert!((at(4_790) - 35_990.0 / 48_000.0).abs() < 1e-3, "{}", at(4_790));
+        assert!((at(4_810) - 24_010.0 / 48_000.0).abs() < 1e-3, "{}", at(4_810));
+        assert_eq!(at(0), 0.0, "faded in");
+        assert!(p.samples[9_600 * 2..].iter().all(|x| *x == 0.0), "then silence");
+        // A loop shorter than the time asked before its end: from its start.
+        let short = render_loop_point(&slot, &loaded, 5.0, 0.1, 0.0).unwrap();
+        assert_eq!(short.start_frame, 24_000);
+    }
+}

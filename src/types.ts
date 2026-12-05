@@ -385,6 +385,37 @@ export interface ProjectInfo {
 }
 
 /** A project database being read (bytes of its SST files). */
+/** The pitch a sample slot really plays at (tuning.rs). */
+export interface Tuning {
+  /** MIDI note with decimals: the key center that would match it. */
+  pitch: number;
+  /** + = sharp: the sample is higher than its key center. */
+  cents: number;
+  /** Share of the analysed windows that agree (0..1). */
+  clarity: number;
+}
+
+/** How loud a sample slot plays (tuning.rs). */
+export interface Level {
+  /** RMS of its sounding part (within 20 dB of its loudest 50 ms), dBFS. */
+  rms_db: number;
+  peak_db: number;
+}
+
+/** Where Edit's loop point playback starts, and how long its parts last (seconds). */
+export interface LoopPointPlay {
+  start_frame: number;
+  pre_secs: number;
+  post_secs: number;
+  gap_secs: number;
+}
+
+/** Edit decoding the samples of the multi-sample opened (files not decoded yet). */
+export interface EditArmProgress {
+  done: number;
+  total: number;
+}
+
 export interface ProjectProgress {
   phase: string;
   done: number;
@@ -859,3 +890,60 @@ export interface RecordTestResult {
 }
 
 export type RecordTestDone = ({ kind: "finished" } & RecordTestResult) | { kind: "failed"; message: string };
+
+// Find Loop (src-tauri/src/loop_finder.rs)
+export type LoopQuality = "good" | "fair" | "poor";
+
+export interface LoopSuggestion {
+  loop_start: number;
+  loop_end: number;
+  loop_crossfade: number;
+  /** How much the two sides of the loop point differ: 0 = identical. */
+  mismatch: number;
+  quality: LoopQuality;
+}
+
+// Edit's waveform and live keyboard (src-tauri/src/slot_audio.rs)
+/** Frames `from..to` of a slot in columns of min / max over every channel; one column per frame when zoomed in. */
+export interface SlotPeaks {
+  frames: number;
+  sample_rate: number;
+  channels: number;
+  from: number;
+  to: number;
+  min: number[];
+  max: number[];
+}
+
+export interface ArmedEdit {
+  pitches: number[];
+  /** Sample files that could not be read: the notes going to them are silent. */
+  missing: string[];
+}
+
+/** Where a voice of the live instrument is in its sample (src-tauri/src/live.rs). */
+export interface Playhead {
+  /** Higher for a later note. */
+  id: number;
+  note: number;
+  velocity: number;
+  zone: number;
+  layer: number;
+  slot: number;
+  /** Frame of the sample being played (inside the loop once it wrapped). */
+  frame: number;
+  held: boolean;
+  /** 1 while held, falling to 0 over the release. */
+  level: number;
+}
+
+/** An amplitude envelope as on the Tonverk's AMP page, in seconds (sustain 0..1): listening only, a
+ *  multi-sample holds none (src-tauri/src/sampler.rs). */
+export interface Envelope {
+  delay: number;
+  attack: number;
+  hold: number;
+  decay: number;
+  sustain: number;
+  release: number;
+}

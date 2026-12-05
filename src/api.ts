@@ -1,7 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
+  ArmedEdit,
+  Envelope,
+  Playhead,
+  SlotPeaks,
   FoundRender,
+  LoopSuggestion,
+  SampleSlot,
   Job,
   SliceSummary,
   Relink,
@@ -30,6 +36,7 @@ import type {
   Waveform,
   AuditionWave,
   Usage,
+  EditArmProgress,
   ProjectProgress,
   Plan,
   PlanParams,
@@ -117,6 +124,8 @@ export const api = {
     listen<ConvertProgress>("convert-progress", (e) => cb(e.payload)),
   onConvertDone: (cb: (d: ConvertDone) => void): Promise<UnlistenFn> =>
     listen<ConvertDone>("convert-done", (e) => cb(e.payload)),
+  onEditArmProgress: (cb: (p: EditArmProgress) => void): Promise<UnlistenFn> =>
+    listen<EditArmProgress>("edit-arm-progress", (e) => cb(e.payload)),
   onProjectProgress: (cb: (p: ProjectProgress) => void): Promise<UnlistenFn> =>
     listen<ProjectProgress>("project-progress", (e) => cb(e.payload)),
   startCardCheck: (card: string) => invoke<void>("start_card_check", { card }),
@@ -145,6 +154,8 @@ export const api = {
   /** Note on (velocity 1..127) or off (velocity 0) on the armed preset. */
   liveNote: (note: number, velocity: number) => invoke<void>("live_note", { note, velocity }),
   liveAllOff: () => invoke<void>("live_all_off"),
+  /** Where the voices of the live instrument are in their samples. */
+  livePlayheads: () => invoke<Playhead[]>("live_playheads"),
   listMidiInputs: () => invoke<string[]>("list_midi_inputs"),
   /** Opens the MIDI input called `name` (null closes it); returns its full name. */
   openMidiInput: (name: string | null) => invoke<string | null>("open_midi_input", { name }),
@@ -175,12 +186,37 @@ export const api = {
   exportPreview: (path: string) => invoke<void>("export_preview", { path }),
 };
 
-import type { ElMulti, LoadedElMulti } from "./types";
+import type { ElMulti, LoadedElMulti, LoopPointPlay, Level, Tuning } from "./types";
 
 export const editApi = {
   loadElmulti: (path: string) => invoke<LoadedElMulti>("load_elmulti", { path }),
   saveElmulti: (path: string, multi: ElMulti) => invoke<void>("save_elmulti", { path, multi }),
+  /** A new .elmulti called `name` next to the one at `path` (samples shared); returns its path. */
+  saveElmultiAs: (path: string, name: string, multi: ElMulti) => invoke<string>("save_elmulti_as", { path, name, multi }),
   sampleInfo: (path: string) => invoke<WavInfo>("sample_info", { path }),
+  /** A sustain loop inside the trims, null when the sound has no held part (loop_finder.rs). */
+  findLoop: (path: string, trimStart: number | null, trimEnd: number | null, timbre: boolean, minLoopSecs: number) =>
+    invoke<LoopSuggestion | null>("find_loop", { path, trimStart, trimEnd, timbre, minLoopSecs }),
+  /** Plays the sample as `slot` (its loop, saved or not) on a note held `heldSecs`. */
+  playHeld: (path: string, slot: SampleSlot, heldSecs: number, envelope: Envelope | null) =>
+    invoke<void>("play_held", { path, slot, heldSecs, envelope }),
+  /** Plays the loop point of `slot` over and over (2 s before its end, the wrap, 2 s after its start, a
+   *  short silence) until stopped; null when the slot does not loop. */
+  /** The pitch the slot really plays at against `keyCenter`; null when it has no clear pitch. */
+  measureTuning: (path: string, trimStart: number | null, trimEnd: number | null, keyCenter: number) =>
+    invoke<Tuning | null>("measure_tuning", { path, trimStart, trimEnd, keyCenter }),
+  /** How loud the slot plays between its trims; null for silence. */
+  measureLevel: (path: string, trimStart: number | null, trimEnd: number | null) =>
+    invoke<Level | null>("measure_level", { path, trimStart, trimEnd }),
+  playLoopPoint: (path: string, slot: SampleSlot) => invoke<LoopPointPlay | null>("play_loop_point", { path, slot }),
+  /** The loop of another layer carried over to this sample: zero crossings, trims, scored. */
+  fitLoop: (path: string, trimStart: number | null, trimEnd: number | null, start: number, end: number, crossfade: number, timbre: boolean) =>
+    invoke<LoopSuggestion | null>("fit_loop", { path, trimStart, trimEnd, start, end, crossfade, timbre }),
+  slotPeaks: (path: string, from: number, to: number, points: number) => invoke<SlotPeaks>("slot_peaks", { path, from, to, points }),
+  /** `frame` moved onto the nearest rising zero crossing within `radius` frames. */
+  snapLoopPoint: (path: string, frame: number, radius: number) => invoke<number>("snap_loop_point", { path, frame, radius }),
+  /** Arms the multi-sample as it is on screen for the keyboard; call again after each change. */
+  armElmulti: (dir: string, multi: ElMulti, envelope: Envelope | null) => invoke<ArmedEdit>("arm_elmulti", { dir, multi, envelope }),
 };
 
 import type { ThinDone, ThinLevel, ThinOptions, ThinPlan, ThinProgress, ThinSource } from "./types";

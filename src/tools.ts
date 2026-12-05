@@ -115,8 +115,8 @@ export const TOOLS: Tool[] = [
   {
     id: "edit",
     title: "Edit",
-    short: "Name, velocity layers, trims",
-    description: "Open an .elmulti: rename it, move velocity layer thresholds, adjust trim per sample slot.",
+    short: "Loops, velocity layers, name",
+    description: "Open an .elmulti: find or draw the loop of each sample slot on its waveform, play the result from the keyboard, move velocity layer thresholds, rename it.",
     group: "Multi-samples",
     status: "available",
     icon: SlidersHorizontal,
