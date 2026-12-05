@@ -13,6 +13,10 @@ export type Step = "settings" | "render" | "slice" | "summary";
 /** Where multi-samples go on the card. */
 export const CARD_FOLDER = "User/Multi-sampled Instruments";
 const CURRENT_KEY = "tontools.currentJob";
+/** The folder the DAW exports to, watched for the render. */
+const EXPORT_DIR_KEY = "tontools.exportDir";
+/** How often the export folder is looked at while waiting for a render. */
+const WATCH_MS = 2000;
 
 /** New Multi-sample: settings → render in the DAW → slice, over the jobs Tontools keeps (in progress, then history). */
 export const useMultisampleStore = defineStore("multisample", () => {
@@ -33,6 +37,53 @@ export const useMultisampleStore = defineStore("multisample", () => {
   const error = ref<string | null>(null);
   /** A folder picked by hand, instead of the card. */
   const customParent = ref<string | null>(null);
+
+  // The DAW's export folder: while the open job waits for its render, it is looked at every WATCH_MS and
+  // the render found there is opened in Slice (render_watch.rs says which file counts as the render).
+  const exportDir = ref<string | null>(localStorage.getItem(EXPORT_DIR_KEY));
+  watch(exportDir, (v) => (v ? localStorage.setItem(EXPORT_DIR_KEY, v) : localStorage.removeItem(EXPORT_DIR_KEY)));
+  const watchError = ref<string | null>(null);
+  /** The file last opened from the export folder (path and time), never opened again unchanged. */
+  const pickedUp = ref<string | null>(null);
+  let lastPicked = "";
+  const watching = computed(
+    () => !!exportDir.value && !!job.value && (step.value === "render" || step.value === "slice") && !slice.wav && !slice.running && !slice.summary,
+  );
+  let timer: ReturnType<typeof setInterval> | null = null;
+  watch(
+    watching,
+    (on) => {
+      if (on && !timer) {
+        timer = setInterval(lookForRender, WATCH_MS);
+        lookForRender();
+      } else if (!on && timer) {
+        clearInterval(timer);
+        timer = null;
+      }
+    },
+    { immediate: true },
+  );
+
+  async function lookForRender() {
+    const j = job.value;
+    const dir = exportDir.value;
+    if (!watching.value || !j || !dir) return;
+    const last = j.plan.slots[j.plan.slots.length - 1];
+    const minSecs = last ? last.start + last.note_len : 0;
+    try {
+      const found = await api.findRender(dir, j.sliced?.at ?? j.created, minSecs);
+      watchError.value = null;
+      if (!found || !watching.value || job.value?.id !== j.id) return;
+      const key = `${found.path}|${found.modified}`;
+      if (key === lastPicked) return;
+      lastPicked = key;
+      pickedUp.value = found.path;
+      step.value = "slice";
+      await slice.loadWav(found.path);
+    } catch (e) {
+      watchError.value = String(e);
+    }
+  }
 
   /** Where the slices go: the card's multi-sample folder, unless a folder was picked or the card is missing or locked. */
   const parentDir = computed(() => {
@@ -71,6 +122,8 @@ export const useMultisampleStore = defineStore("multisample", () => {
     slice.error = null;
     slice.summary = null;
     error.value = null;
+    pickedUp.value = null;
+    lastPicked = "";
     step.value = j.sliced ? "summary" : "render";
   }
 
@@ -159,5 +212,5 @@ export const useMultisampleStore = defineStore("multisample", () => {
     },
   );
 
-  return { jobs, inProgress, history, reuse, editSettings, editing, job, step, name, busy, error, customParent, parentDir, onCard, init, refresh, open, startNew, create, remove, startSlice };
+  return { jobs, inProgress, history, reuse, editSettings, editing, job, step, name, busy, error, customParent, parentDir, onCard, exportDir, watching, watchError, pickedUp, init, refresh, open, startNew, create, remove, startSlice };
 });

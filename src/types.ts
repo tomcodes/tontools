@@ -74,6 +74,15 @@ export interface GeneratedFiles {
   plan: Plan;
 }
 
+/** A render found in the DAW's export folder (render_watch.rs). */
+export interface FoundRender {
+  path: string;
+  /** Seconds since the Unix epoch. */
+  modified: number;
+  duration_secs: number;
+  sample_rate: number;
+}
+
 export interface WavInfo {
   path: string;
   sample_rate: number;

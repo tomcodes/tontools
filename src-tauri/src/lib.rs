@@ -20,6 +20,7 @@ pub mod plan;
 pub mod preset_setup;
 pub mod presets;
 pub mod relink;
+pub mod render_watch;
 pub mod project;
 pub mod record;
 pub mod sampler;
@@ -55,6 +56,7 @@ pub fn run() {
             commands::mark_job_sliced,
             commands::inspect_wav,
             commands::start_slice,
+            commands::find_render,
             commands::play_sample,
             commands::stop_playback,
             commands::set_master_volume,

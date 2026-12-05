@@ -68,7 +68,12 @@ none), drawn in the Lucide style.
    `slice.ts` (slicing), `jobs.rs`) — one screen in three steps: **Settings** (name + the plan parameters below),
    **Render in your DAW** (checklist with this plan's BPM and length; the MIDI file is dragged out of Tontools into the DAW by
    `components/DragFile.vue`, `tauri-plugin-drag` (`drag:default`), drag image drawn on a canvas from the theme
-   tokens, "Show the file instead" via the opener's `revealItemInDir`), **Slice** (drop the WAV; output into
+   tokens, "Show the file instead" via the opener's `revealItemInDir`; the DAW's **export folder**, picked once
+   (`components/ExportFolder.vue`, localStorage `tontools.exportDir`), is looked at every 2 s while the open job waits
+   for its render (Render or Slice step, no WAV loaded): `find_render(dir, since, min_secs)` (`render_watch.rs`) returns
+   the newest WAV of the folder (not its sub-folders) written after the job was made or last sliced, unchanged for 3 s,
+   readable and lasting at least the last note-off (any rate: Slice says why it refuses one); it is opened in Slice at
+   once, never twice unchanged), **Slice** (drop the WAV, or the one picked up from the export folder; output into
    `<card>/User/Multi-sampled Instruments/<Name>/` unless the card is missing / read-only or a folder was picked;
    `start_slice` refuses an existing output folder). The user never handles the MIDI or the plan: "Save and render in your DAW" (under the name; Enter in the field does the same) calls
    `create_job(params, name)`, which writes `<Name>.mid` (sanitized), `plan.json` and `job.json` `{ name, created, sliced }`
@@ -553,6 +558,7 @@ src-tauri/src/
   project.rs     Tonverk project decoding (samples, multi-samples)
   health.rs      card health check + unused audio + junk deletion
   convert.rs     48 kHz conversion of unused WAV files (rubato)
+  render_watch.rs the render of a job in the DAW's export folder
   relink.rs      Relink Missing Files: missing samples of every project with same-name files
   library.rs     Samples: every audio file of the card, headers, used flags, audition
   decode.rs      WAV / AIFF / FLAC decoding for auditioning (symphonia)
@@ -572,7 +578,7 @@ src/
   stores/        card.ts (the app's SD card), midi.ts (MIDI input), recordTest.ts, cleanup.ts, convert.ts, relink.ts, samples.ts, kits.ts, multisample.ts, generate.ts, slice.ts, edit.ts, backup.ts, storage.ts, project.ts, health.ts, preview.ts, thin.ts (Pinia)
   tools.ts       tool registry (Home cards + tabs)
   views/         HomeView, MultisampleView, EditView, BackupView, StorageView, ProjectView, HealthView, SamplesView, KitView, RecordTestView, CleanUpView, ConvertView, RelinkView, PreviewView, ThinView
-  components/    MidiPicker, DragFile (a file dragged out of the window into another app), DropZone, SlotGrid, VelocityBar, SampleEditor, AboutDialog, Treemap, StorageTree, CardPicker, NoCard, SdCardIcon, NoteInput, KeyRangePiano, VelocityChart, TimingChart, SearchField (magnifier + clear button, Esc clears with `clear-on-esc`), InfoHint (ⓘ with a hover bubble: the webview does not reliably show native `title` tooltips)
+  components/    MidiPicker, DragFile (a file dragged out of the window into another app), DropZone, SlotGrid, VelocityBar, SampleEditor, ExportFolder, AboutDialog, Treemap, StorageTree, CardPicker, NoCard, SdCardIcon, NoteInput, KeyRangePiano, VelocityChart, TimingChart, SearchField (magnifier + clear button, Esc clears with `clear-on-esc`), InfoHint (ⓘ with a hover bubble: the webview does not reliably show native `title` tooltips)
 ```
 
 ## Required tests (cargo)
@@ -581,6 +587,8 @@ src/
 - drive: positive packs the layers near the top, negative near the bottom, out of range refused; an older `curve` read back (`tight_high` = drive 50, same velocities as the old square root)
 - jobs: a job written with its MIDI (named after the multi-sample) and plan, listed, refused without a name, deleted only by id,
   kept as history once sliced (outcome recorded, `.elmulti` presence checked)
+- render_watch: the newest finished render long enough found in the export folder (older than the job, too short,
+  still being written and non-WAV files left out, another rate still found, a missing folder an error)
 - velocity thresholds 0.0 / 0.0944882 / 0.1574803
 - `.elmulti` read/write round trip on the example above (byte-identical output)
 - end-to-end slice on a synthetic WAV, refusal of a non-48 kHz file

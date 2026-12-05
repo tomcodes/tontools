@@ -11,6 +11,7 @@ import { openTool } from "../nav";
 import { CARD_FOLDER, useMultisampleStore, type Step } from "../stores/multisample";
 import DragFile from "../components/DragFile.vue";
 import DropZone from "../components/DropZone.vue";
+import ExportFolder from "../components/ExportFolder.vue";
 import SlotGrid from "../components/SlotGrid.vue";
 import NoteInput from "../components/NoteInput.vue";
 import KeyRangePiano from "../components/KeyRangePiano.vue";
@@ -278,11 +279,13 @@ async function pickFolder() {
                   Select the whole clip, from its start to its end (at least <b>{{ formatDuration(store.job.plan.total_secs) }}</b>).
                   A short, very quiet note at the top of the keyboard marks the end so the last release is not cut: it stays out of the samples.
                 </li>
-                <li>Export the selection as audio at <b>48 kHz</b>, 24-bit.</li>
+                <li>Export the selection as audio at <b>48 kHz</b>, 24-bit, into the export folder below.</li>
               </ol>
+              <ExportFolder />
               <div class="text-fg-dim text-[13px]">The render can take a while: Tontools can be closed meanwhile, this multi-sample stays under In progress.</div>
               <div class="flex mt-1">
-                <button class="primary" @click="store.step = 'slice'"><Scissors class="icon" />I have the render</button>
+                <button v-if="store.exportDir" @click="store.step = 'slice'"><Scissors class="icon" />Drop the render instead</button>
+                <button v-else class="primary" @click="store.step = 'slice'"><Scissors class="icon" />I have the render</button>
               </div>
             </div>
           </div>
@@ -292,6 +295,8 @@ async function pickFolder() {
             <div class="panel flex flex-col gap-2.5">
               <h3>Rendered WAV</h3>
               <DropZone label="DAW render (48 kHz)" :extensions="['wav']" hint="The track exported from the start of the clip" @file="slice.loadWav" />
+              <ExportFolder v-if="!slice.wav" />
+              <div class="text-accent text-[13px]" v-if="slice.wav && slice.wav.path === store.pickedUp">Picked up from the export folder.</div>
               <div v-if="slice.wav" class="text-fg-dim">
                 {{ slice.wav.sample_rate }} Hz · {{ slice.wav.channels }} ch · {{ slice.wav.bits_per_sample }}-bit · {{ formatDuration(slice.wav.duration_secs) }}
                 <div class="tabular-nums break-all">{{ slice.wav.path }}</div>

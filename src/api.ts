@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
+  FoundRender,
   Job,
   SliceSummary,
   Relink,
@@ -63,6 +64,8 @@ export const api = {
   loadLastParams: () => invoke<PlanParams | null>("load_last_params"),
 
   inspectWav: (path: string) => invoke<WavInfo>("inspect_wav", { path }),
+  /** The job's render in the DAW's export folder, null while there is none (render_watch.rs). */
+  findRender: (dir: string, since: number, minSecs: number) => invoke<FoundRender | null>("find_render", { dir, since, minSecs }),
   startSlice: (plan: Plan, wavPath: string, parentDir: string, name: string) =>
     invoke<void>("start_slice", { plan, wavPath, parentDir, name }),
   onSliceProgress: (cb: (r: SlotResult) => void): Promise<UnlistenFn> =>
