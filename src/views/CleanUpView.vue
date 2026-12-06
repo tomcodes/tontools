@@ -46,7 +46,7 @@ async function remove() {
             <button class="primary" :disabled="card.readOnly || !store.files.length || store.deleting || store.scanning" @click="remove">
               <Trash2 class="icon" />{{ store.deleting ? "Deleting…" : `Delete ${store.files.length} file(s)…` }}
             </button>
-            <button :disabled="store.scanning || store.deleting" @click="store.scan()"><RefreshCw class="icon" />Refresh</button>
+            <button :disabled="store.scanning || store.deleting" @click="store.scan(true)"><RefreshCw class="icon" />Refresh</button>
           </div>
           <div class="msg" :class="store.result.failed ? 'msg-err' : 'msg-ok'" v-if="store.result">{{ store.result.text }}</div>
         </div>

@@ -340,7 +340,7 @@ onUnmounted(() => {
           <div class="text-fg-dim" v-else-if="store.searching">No sample matches.</div>
           <div class="text-fg-dim" v-else-if="store.listedFor">{{ store.onCard ? "No audio file on the card." : "No audio file in this folder." }}</div>
           <div class="flex gap-2.5 items-center">
-            <button :disabled="store.listing" @click="store.list()"><RefreshCw class="icon" />Refresh</button>
+            <button :disabled="store.listing" @click="store.list(true)"><RefreshCw class="icon" />Refresh</button>
             <span class="text-fg-dim tabular-nums" v-if="store.searching">{{ store.rows.length }}<template v-if="store.rows.length >= 500">+</template> result(s)</span>
             <span class="text-fg-dim tabular-nums" v-else-if="store.listedFor">
               {{ store.files.length - store.presetCount }} samples<template v-if="store.presetCount"> · {{ store.presetCount }} presets</template>

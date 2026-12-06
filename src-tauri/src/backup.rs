@@ -215,7 +215,18 @@ pub fn scan(card: &Path, dest: &Path) -> Result<BackupScan, String> {
 /// only), then the comparison (one `stat` per file on each side, the slow part), then the walk of
 /// the backup for files gone from the card.
 pub fn scan_with_progress(card: &Path, dest: &Path, mut on_progress: impl FnMut(&ScanProgress)) -> Result<BackupScan, String> {
-    let source = &card_root(card)?;
+    let source = card_root(card)?;
+    let index = crate::file_index::build(&source, |n| on_progress(&ScanProgress { phase: FINDING.into(), done: n, total: 0 }))?;
+    scan_in(&index, dest, on_progress)
+}
+
+const FINDING: &str = "Finding files on the card";
+
+/// [`scan_with_progress`] from a fresh index of the card (the app walks it through its shared
+/// index, so the other tools see the card as the backup found it). Every file is still read
+/// (`stat`) here, on both sides: a backup never trusts a listing made earlier.
+pub fn scan_in(index: &crate::file_index::FileIndex, dest: &Path, mut on_progress: impl FnMut(&ScanProgress)) -> Result<BackupScan, String> {
+    let source = &card_root(&index.root)?;
     let mut last = std::time::Instant::now();
     let mut report = |phase: &str, done: u64, total: u64, force: bool| {
         if force || last.elapsed() >= SCAN_PROGRESS_EVERY {
@@ -223,15 +234,13 @@ pub fn scan_with_progress(card: &Path, dest: &Path, mut on_progress: impl FnMut(
             on_progress(&ScanProgress { phase: phase.into(), done, total });
         }
     };
-    const FINDING: &str = "Finding files on the card";
     const COMPARING: &str = "Comparing with the backup";
     const GONE: &str = "Looking for files gone from the card";
-    report(FINDING, 0, 0, true);
-    let mut found: Vec<PathBuf> = Vec::new();
-    for entry in walk_files(source) {
-        found.push(entry.into_path());
-        report(FINDING, found.len() as u64, 0, false);
-    }
+    let found: Vec<PathBuf> = index
+        .files()
+        .filter(|e| !SKIPPED_AT_ROOT.contains(&e.rel.split('/').next().unwrap_or("")))
+        .map(|e| source.join(e.rel_path()))
+        .collect();
     let total = found.len() as u64;
     let mut out = BackupScan::default();
     for path in &found {

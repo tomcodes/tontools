@@ -968,15 +968,11 @@ pub fn inspect_with_progress(dir: &Path, on_progress: &mut dyn FnMut(u64, u64)) 
             .or(packed_source)
             .filter(|p| !p.is_empty())
             .map(|p| p.strip_prefix("/mnt/sdcard/").map(str::to_owned).unwrap_or(p));
-        let source_exists = match (&card_root, &loaded_from) {
-            (Some(root), Some(rel)) => Some(root.join(rel).is_file()),
-            _ => None,
-        };
         mappings.push(ProjectMapping {
             id: mid,
             name: tree.string(&format!("{mp}/name")).or(packed_name).unwrap_or_default(),
             loaded_from,
-            source_exists,
+            source_exists: None,
             key_zones,
             slot_count,
             sample_ids: sample_ids.into_iter().collect(),
@@ -991,38 +987,17 @@ pub fn inspect_with_progress(dir: &Path, on_progress: &mut dyn FnMut(u64, u64)) 
     }
 
     let mut samples = Vec::new();
-    let mut missing_samples = 0;
-    let (mut user_sample_bytes, mut user_sample_count, mut factory_sample_bytes, mut factory_sample_count) = (0, 0, 0, 0);
-    let check = |path: &str| {
-        let meta = card_root.as_ref().and_then(|root| std::fs::metadata(root.join(path)).ok()).filter(|m| m.is_file());
-        (card_root.as_ref().map(|_| meta.is_some()), meta.map(|m| m.len()).unwrap_or(0))
-    };
     for (id, s) in tree.children("/project/data/samples") {
         let path = tree
             .string(&format!("/project/data/samples/{s}/data/data"))
             .or_else(|| tree.get(&format!("/project/data/samples/{s}")).and_then(packed_path));
         let Some(path) = path else { continue };
-        let (exists, size) = check(&path);
-        if exists == Some(false) {
-            missing_samples += 1;
-        }
-        if path.starts_with("User/") {
-            user_sample_count += 1;
-            user_sample_bytes += size;
-        } else {
-            factory_sample_count += 1;
-            factory_sample_bytes += size;
-        }
-        samples.push(ProjectSample { id, path, exists, slot_uses: uses.get(&id).copied().unwrap_or(0), pool_slot: pool_slot(id, false), uses: Vec::new() });
+        samples.push(ProjectSample { id, path, exists: None, slot_uses: uses.get(&id).copied().unwrap_or(0), pool_slot: pool_slot(id, false), uses: Vec::new() });
     }
     let mut wavetables = Vec::new();
     for (id, w) in tree.children("/project/data/wavetables") {
         let Some(path) = tree.get(&format!("/project/data/wavetables/{w}")).and_then(packed_path) else { continue };
-        let (exists, _) = check(&path);
-        if exists == Some(false) {
-            missing_samples += 1;
-        }
-        wavetables.push(ProjectSample { id, path, exists, slot_uses: 0, pool_slot: pool_slot(id, true), uses: Vec::new() });
+        wavetables.push(ProjectSample { id, path, exists: None, slot_uses: 0, pool_slot: pool_slot(id, true), uses: Vec::new() });
     }
     let mut unknown_sounds = attach_track_uses(&track_sounds(&tree), &mut samples, &mut wavetables, &mut mappings);
     if version_tag != "ProjectV19" {
@@ -1031,14 +1006,14 @@ pub fn inspect_with_progress(dir: &Path, on_progress: &mut dyn FnMut(u64, u64)) 
     let (created, last_saved, project_bytes) = folder_facts(dir);
     let count = |list: &str| tree.children(&format!("/project/data/{list}")).len() as u32;
 
-    Ok(ProjectInfo {
+    let mut info = ProjectInfo {
         created,
         last_saved,
         project_bytes,
-        user_sample_bytes,
-        user_sample_count,
-        factory_sample_bytes,
-        factory_sample_count,
+        user_sample_bytes: 0,
+        user_sample_count: 0,
+        factory_sample_bytes: 0,
+        factory_sample_count: 0,
         patterns: count("patterns"),
         sequences: count("sequences"),
         songs: count("songs"),
@@ -1049,13 +1024,64 @@ pub fn inspect_with_progress(dir: &Path, on_progress: &mut dyn FnMut(u64, u64)) 
         samples,
         wavetables,
         mappings,
-        missing_samples,
+        missing_samples: 0,
         format_supported,
         firmware,
         mappings_decoded,
         unknown_sounds,
         warnings,
-    })
+    };
+    check_files(&mut info);
+    Ok(info)
+}
+
+/// Fills in what depends on the rest of the card, not on the project: whether each sample,
+/// wavetable and multi-sample source is on the card, and the samples' sizes. Run by [`inspect`],
+/// and again on a project kept by [`ProjectCache`], whose files may have moved since.
+pub fn check_files(info: &mut ProjectInfo) {
+    let root = info.card_root.clone();
+    check_files_with(info, &|path: &str| {
+        let meta = root.as_ref().and_then(|root| std::fs::metadata(root.join(path)).ok()).filter(|m| m.is_file());
+        meta.map(|m| m.len())
+    });
+}
+
+/// [`check_files`] with `size_of`, the size of a card-relative file, `None` when it is not there:
+/// the card itself, or its shared index (no read of the card at all).
+pub fn check_files_with(info: &mut ProjectInfo, size_of: &dyn Fn(&str) -> Option<u64>) {
+    let root = info.card_root.clone();
+    let check = |path: &str| {
+        let size = root.as_ref().and_then(|_| size_of(path));
+        (root.as_ref().map(|_| size.is_some()), size.unwrap_or(0))
+    };
+    info.missing_samples = 0;
+    (info.user_sample_bytes, info.user_sample_count, info.factory_sample_bytes, info.factory_sample_count) = (0, 0, 0, 0);
+    for s in &mut info.samples {
+        let (exists, size) = check(&s.path);
+        s.exists = exists;
+        if exists == Some(false) {
+            info.missing_samples += 1;
+        }
+        if s.path.starts_with("User/") {
+            info.user_sample_count += 1;
+            info.user_sample_bytes += size;
+        } else {
+            info.factory_sample_count += 1;
+            info.factory_sample_bytes += size;
+        }
+    }
+    for w in &mut info.wavetables {
+        w.exists = check(&w.path).0;
+        if w.exists == Some(false) {
+            info.missing_samples += 1;
+        }
+    }
+    for m in &mut info.mappings {
+        m.source_exists = match (&root, &m.loaded_from) {
+            (Some(_), Some(rel)) => Some(size_of(rel).is_some()),
+            _ => None,
+        };
+    }
 }
 
 #[cfg(test)]

@@ -2,7 +2,8 @@ import { defineStore } from "pinia";
 import { computed, ref, shallowRef, watch } from "vue";
 import { api } from "../api";
 import type { FileCategory, StorageNode, StorageProgress, StorageReport } from "../types";
-import { useCardStore } from "./card";
+import { isUnder, useCardStore } from "./card";
+import { screen } from "../nav";
 
 export const CATEGORY_LABEL: Record<FileCategory, string> = {
   sample: "Samples",
@@ -32,6 +33,8 @@ export const useStorageStore = defineStore("storage", () => {
   /** Folder of the scan in flight: a result for another folder (changed meanwhile) is discarded and the new one scanned. */
   let scanRoot: string | null = null;
   const error = ref<string | null>(null);
+  /** The scan in flight was started by a change of the folder on disk: the report shown stays, zoom kept. */
+  const refreshing = ref(false);
   /** Folders zoomed into, from the root down (the root itself excluded). */
   const path = shallowRef<StorageNode[]>([]);
   const hovered = shallowRef<StorageNode | null>(null);
@@ -55,14 +58,28 @@ export const useStorageStore = defineStore("storage", () => {
       scanning.value = false;
       progress.value = null;
       if (scanRoot !== root.value) {
+        refreshing.value = false;
         void scan();
         return;
       }
       if (d.kind === "finished") {
+        // After a change on disk, the zoom follows the same folders in the new tree, as far as they still exist.
+        const kept: StorageNode[] = [];
+        if (refreshing.value) {
+          let node: StorageNode = d.tree;
+          for (const old of path.value) {
+            const next = node.children.find((c) => c.is_dir && c.rel === old.rel);
+            if (!next) break;
+            kept.push(next);
+            node = next;
+          }
+        }
+        refreshing.value = false;
         report.value = d;
-        path.value = [];
+        path.value = kept;
         hovered.value = null;
       } else {
+        refreshing.value = false;
         report.value = null;
         error.value = d.message;
       }
@@ -97,17 +114,35 @@ export const useStorageStore = defineStore("storage", () => {
     await scan();
   }
 
-  async function scan() {
+  /** The folder changed on disk (another program, a write of Tontools, the card put back): the report is
+   * made again from the index while on screen, report and zoom kept until it arrives; else on the next opening. */
+  watch(
+    () => card.indexChanged,
+    (ch) => {
+      if (!ch || !root.value || !isUnder(root.value, ch.root) || scanning.value) return;
+      if (screen.value === "sd_report") void scan(false, true);
+      else {
+        report.value = null;
+        path.value = [];
+      }
+    },
+  );
+
+  /** `fresh`: walk the folder again (the Scan button) instead of reading the index kept since the last walk.
+   * `quiet`: the report shown stays while the new one is made (no progress shown). */
+  async function scan(fresh = false, quiet = false) {
     if (!root.value || scanning.value) return;
+    refreshing.value = quiet;
     await ensureListeners();
     scanRoot = root.value;
     scanning.value = true;
     progress.value = null;
     error.value = null;
     try {
-      await api.startStorageScan(root.value);
+      await api.startStorageScan(root.value, fresh);
     } catch (e) {
       scanning.value = false;
+      refreshing.value = false;
       report.value = null;
       error.value = String(e);
     }
@@ -125,5 +160,5 @@ export const useStorageStore = defineStore("storage", () => {
     hovered.value = null;
   }
 
-  return { root, followsCard, report, scanning, progress, percent, error, path, hovered, current, detect, setRoot, scan, zoomInto, zoomTo };
+  return { root, followsCard, report, scanning, refreshing, progress, percent, error, path, hovered, current, detect, setRoot, scan, zoomInto, zoomTo };
 });

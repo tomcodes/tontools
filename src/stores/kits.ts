@@ -3,7 +3,7 @@ import { computed, ref, shallowRef, watch } from "vue";
 import { api } from "../api";
 import type { KitRole, PadState, PoolFile, SavedKit } from "../types";
 import { useCardStore } from "./card";
-import { useHealthStore } from "./health";
+import { screen } from "../nav";
 import { DRUM_KEYS, LIVE_VELOCITY } from "./samples";
 
 /** Pitches of the 8 pads of a drum set (kit.rs `PAD_PITCHES`): the white keys C4…C5. */
@@ -117,12 +117,24 @@ export const useKitsStore = defineStore("kits", () => {
 
   const kit = computed(() => kits.value[active.value] ?? null);
 
-  async function loadPool() {
+  /** The card changed on disk: the pool is made again (the kits on screen keep their pads), now while the tool
+   * is on screen, else on its next opening. */
+  watch(
+    () => card.indexChanged,
+    (ch) => {
+      if (!ch || ch.root !== card.root || !poolKey.value) return;
+      poolKey.value = null;
+      if (screen.value === "kit_generator") void loadPool(true);
+    },
+  );
+
+  /** `quiet`: the pool shown stays until the new one arrives (no loading state). */
+  async function loadPool(quiet = false) {
     const root = card.root;
     if (!root) return;
     const key = `${root}|${user.value}|${factory.value}`;
     if (poolKey.value === key && pool.value.length) return;
-    loadingPool.value = true;
+    if (!quiet) loadingPool.value = true;
     poolError.value = null;
     try {
       pool.value = await api.kitPool(root, user.value, factory.value);
@@ -131,7 +143,7 @@ export const useKitsStore = defineStore("kits", () => {
       pool.value = [];
       poolError.value = String(e);
     } finally {
-      loadingPool.value = false;
+      if (!quiet) loadingPool.value = false;
     }
   }
 
@@ -346,7 +358,6 @@ export const useKitsStore = defineStore("kits", () => {
     saved.value = null;
     try {
       saved.value = await api.saveKit(root, name, k.pads.map((p) => p.rel));
-      useHealthStore().markStale();
     } catch (e) {
       saveError.value = String(e);
     } finally {

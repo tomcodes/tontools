@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
+  IndexProgress,
   ArmedEdit,
   Envelope,
   Playhead,
@@ -105,7 +106,13 @@ export const api = {
   onBackupDone: (cb: (d: BackupDone) => void): Promise<UnlistenFn> =>
     listen<BackupDone>("backup-done", (e) => cb(e.payload)),
 
-  startStorageScan: (root: string) => invoke<void>("start_storage_scan", { root }),
+  indexCard: (card: string) => invoke<void>("index_card", { card }),
+  /** A folder's index changed by itself (another program, a write of Tontools, a card taken out or put back). */
+  onIndexChanged: (cb: (root: string) => void): Promise<UnlistenFn> => listen<string>("index-changed", (e) => cb(e.payload)),
+  onIndexProgress: (cb: (p: IndexProgress) => void): Promise<UnlistenFn> =>
+    listen<IndexProgress>("index-progress", (e) => cb(e.payload)),
+
+  startStorageScan: (root: string, fresh = false) => invoke<void>("start_storage_scan", { root, fresh }),
   onStorageProgress: (cb: (p: StorageProgress) => void): Promise<UnlistenFn> =>
     listen<StorageProgress>("storage-progress", (e) => cb(e.payload)),
   onStorageDone: (cb: (d: StorageDone) => void): Promise<UnlistenFn> =>
@@ -128,7 +135,8 @@ export const api = {
     listen<EditArmProgress>("edit-arm-progress", (e) => cb(e.payload)),
   onProjectProgress: (cb: (p: ProjectProgress) => void): Promise<UnlistenFn> =>
     listen<ProjectProgress>("project-progress", (e) => cb(e.payload)),
-  startCardCheck: (card: string) => invoke<void>("start_card_check", { card }),
+  /** The last check of the card (the app checks it by itself), null when none was made for it yet. */
+  lastCardCheck: (card: string) => invoke<HealthDone | null>("last_card_check", { card }),
   onHealthProgress: (cb: (p: HealthProgress) => void): Promise<UnlistenFn> =>
     listen<HealthProgress>("health-progress", (e) => cb(e.payload)),
   onHealthDone: (cb: (d: HealthDone) => void): Promise<UnlistenFn> =>
@@ -136,7 +144,7 @@ export const api = {
   onSamplesProgress: (cb: (p: ListProgress) => void): Promise<UnlistenFn> =>
     listen<ListProgress>("samples-progress", (e) => cb(e.payload)),
   /** `root`: the card root, or any folder. */
-  listSamples: (root: string) => invoke<SampleFile[]>("list_samples", { root }),
+  listSamples: (root: string, fresh = false) => invoke<SampleFile[]>("list_samples", { root, fresh }),
   sampleMetas: (root: string, rels: string[]) => invoke<SampleMeta[]>("sample_metas", { root, rels }),
   usedSamples: (card: string) => invoke<Usage>("used_samples", { card }),
   /** `looped`: forced by the user, or null to follow the file's loop hint. */
@@ -166,10 +174,10 @@ export const api = {
     listen<AuditionWave>("audition-wave", (e) => cb(e.payload)),
   stopAudition: () => invoke<void>("stop_audition"),
   setAuditionLoop: (looped: boolean) => invoke<void>("set_audition_loop", { looped }),
-  relinkPlan: (card: string) => invoke<RelinkPlan>("relink_plan", { card }),
+  relinkPlan: (card: string, fresh = false) => invoke<RelinkPlan>("relink_plan", { card, fresh }),
   /** Returns the write-ahead log written into the project. */
   relinkProject: (dir: string, changes: Relink[]) => invoke<string>("relink_project", { dir, changes }),
-  scanJunk: (card: string) => invoke<JunkFile[]>("scan_junk", { card }),
+  scanJunk: (card: string, fresh = false) => invoke<JunkFile[]>("scan_junk", { card, fresh }),
   deleteJunk: (card: string, paths: string[]) => invoke<[number, string[]]>("delete_junk", { card, paths }),
 
   listElmultis: (dir: string) => invoke<ElmultiEntry[]>("list_elmultis", { dir }),

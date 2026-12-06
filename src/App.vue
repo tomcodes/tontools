@@ -19,16 +19,24 @@ import KitView from "./views/KitView.vue";
 import RecordTestView from "./views/RecordTestView.vue";
 import AboutDialog from "./components/AboutDialog.vue";
 import CardPicker from "./components/CardPicker.vue";
+import IndexWalkBar from "./components/IndexWalkBar.vue";
 import MidiPicker from "./components/MidiPicker.vue";
 import VolumeControl from "./components/VolumeControl.vue";
 import { useCardStore } from "./stores/card";
+import { useHealthStore } from "./stores/health";
 import { TOOLS } from "./tools";
 import { applyTheme, nextTheme, theme } from "./theme";
 
 const current = computed(() => TOOLS.find((t) => t.id === screen.value) ?? null);
 const about = ref(false);
 const card = useCardStore();
-onMounted(card.init);
+// The card check runs by itself (after the card is read, again when it changes): its results are
+// followed from launch, for Home and Health Check.
+const health = useHealthStore();
+onMounted(() => {
+  void card.init();
+  void health.detect();
+});
 
 const THEME_ICON = { system: Monitor, dark: Moon, light: Sun } as const;
 const THEME_LABEL = { system: "Theme: system", dark: "Theme: dark", light: "Theme: light" } as const;
@@ -58,6 +66,7 @@ const THEME_LABEL = { system: "Theme: system", dark: "Theme: dark", light: "Them
       </button>
       <button class="bg-transparent border-none px-2 py-1 text-fg-dim hover:bg-transparent hover:text-fg" @click="about = true"><Info class="icon" />About</button>
     </nav>
+    <IndexWalkBar />
     <AboutDialog v-if="about" @close="about = false" />
     <div class="msg msg-warn mx-6 mt-4 mb-0 flex items-center gap-2" v-if="current?.status === 'experimental'">
       <TriangleAlert class="icon shrink-0" />

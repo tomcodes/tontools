@@ -1,5 +1,6 @@
 //! Samples: every audio file on the card (`User/` and the factory library in `Elektron/`), or under
-//! any folder chosen instead, for browsing and auditioning. Listing only walks the folders; headers are read per folder shown
+//! any folder chosen instead, for browsing and auditioning. Listing reads the folder's shared index
+//! ([`crate::file_index`]); headers are read per folder shown
 //! ([`metas`]) and the "used" flags come from one pass over projects, `.elmulti` files and presets
 //! ([`used`]), so opening the tool stays fast on a card of tens of thousands of files.
 
@@ -7,10 +8,10 @@ use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use walkdir::WalkDir;
 
 use crate::decode::{self, AudioMeta};
 use crate::loop_hint::{self, LoopHint};
+use crate::file_index::{self, FileIndex};
 use crate::{backup, elmulti, project, tvpst};
 
 /// Folders listed on a card, in this order: the user's files, then the factory library.
@@ -28,17 +29,14 @@ pub struct SampleFile {
     pub size: u64,
 }
 
-/// Where a listing stands: "Finding files" (`done` = audio files found so far, `total` 0 as it is
-/// unknown yet), then "Reading sizes" (`done` of `total`).
+/// Where a listing stands: "Finding files" (`done` = entries found so far, `total` 0 as it is
+/// unknown), sent while the folder is walked ([`crate::file_index`]).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ListProgress {
     pub phase: String,
     pub done: u64,
     pub total: u64,
 }
-
-/// Time between two progress reports of a listing.
-const PROGRESS_EVERY: std::time::Duration = std::time::Duration::from_millis(100);
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SampleMeta {
@@ -122,55 +120,27 @@ fn browsed(root: &Path) -> Result<PathBuf, String> {
     }
 }
 
-/// Files under the folders listed (on a card, [`ROOTS`]; elsewhere the whole folder), junk skipped
-/// (folders and files such as `.DS_Store`, `._x`).
-fn walk(root: &Path) -> impl Iterator<Item = walkdir::DirEntry> + '_ {
-    let tops: Vec<PathBuf> = if backup::looks_like_sd_card(root) { ROOTS.iter().map(|r| root.join(r)).collect() } else { vec![root.to_path_buf()] };
-    tops.into_iter().flat_map(|top| {
-        WalkDir::new(top)
-            .follow_links(false)
-            .into_iter()
-            .filter_entry(|e| !backup::is_junk(&e.file_name().to_string_lossy()))
-            .filter_map(Result::ok)
-            .filter(|e| e.file_type().is_file())
-    })
-}
-
 /// Every audio file of the card, or of any other folder, sorted by path (case-insensitive, as the
-/// card is exFAT).
+/// card is exFAT). Walks the folder: the app reads its shared index instead ([`list_in`]).
 pub fn list(root: &Path) -> Result<Vec<SampleFile>, String> {
-    list_with_progress(root, |_| {})
+    Ok(list_in(&file_index::build(&browsed(root)?, |_| {})?))
 }
 
-/// [`list`] in two passes, reporting about every [`PROGRESS_EVERY`]: the walk (folder reads only,
-/// file types come with them), then one `stat` per file for its size, the slow part on a card.
-pub fn list_with_progress(root: &Path, mut on_progress: impl FnMut(&ListProgress)) -> Result<Vec<SampleFile>, String> {
-    let root = browsed(root)?;
-    let mut last = std::time::Instant::now();
-    let mut report = |phase: &str, done: u64, total: u64, force: bool| {
-        if force || last.elapsed() >= PROGRESS_EVERY {
-            last = std::time::Instant::now();
-            on_progress(&ListProgress { phase: phase.into(), done, total });
-        }
-    };
-    report("Finding files", 0, 0, true);
-    let mut paths: Vec<PathBuf> = Vec::new();
-    for e in walk(&root) {
-        let ext = ext_of(e.path());
-        if AUDIO_EXT.contains(&ext.as_str()) || ext == PRESET_EXT {
-            paths.push(e.into_path());
-            report("Finding files", paths.len() as u64, 0, false);
-        }
-    }
-    let total = paths.len() as u64;
-    let mut out: Vec<SampleFile> = Vec::with_capacity(paths.len());
-    for (i, p) in paths.iter().enumerate() {
-        report("Reading sizes", i as u64, total, i == 0);
-        out.push(SampleFile { rel: rel_string(p, &root), size: std::fs::metadata(p).map(|m| m.len()).unwrap_or(0) });
-    }
-    report("Reading sizes", total, total, true);
+/// The audio files and presets of an index: on a card, those under [`ROOTS`]; elsewhere the whole
+/// folder. Junk left out.
+pub fn list_in(index: &FileIndex) -> Vec<SampleFile> {
+    let card = backup::looks_like_sd_card(&index.root);
+    let mut out: Vec<SampleFile> = index
+        .files()
+        .filter(|e| !card || ROOTS.iter().any(|r| e.is_under(r)))
+        .filter(|e| {
+            let ext = e.ext();
+            AUDIO_EXT.contains(&ext.as_str()) || ext == PRESET_EXT
+        })
+        .map(|e| SampleFile { rel: e.rel.clone(), size: e.size })
+        .collect();
     out.sort_by_cached_key(|f| f.rel.to_lowercase());
-    Ok(out)
+    out
 }
 
 /// `rel` resolved under the folder browsed; refuses anything that would leave it.
@@ -237,10 +207,16 @@ pub fn metas(root: &Path, rels: &[String]) -> Result<Vec<SampleMeta>, String> {
 /// used by the factory library count as used.
 pub fn usage(card: &Path) -> Result<Usage, String> {
     let root = backup::card_root(card)?;
+    usage_in(&file_index::build(&root, |_| {})?, &crate::read_cache::ReadCache::default())
+}
+
+/// [`usage`] over the card's index (its root must be the card root), reading through `cache`.
+pub fn usage_in(index: &FileIndex, cache: &crate::read_cache::ReadCache) -> Result<Usage, String> {
+    let root = backup::card_root(&index.root)?;
     let mut set: HashSet<String> = HashSet::new();
     let mut looped: HashSet<String> = HashSet::new();
     for dir in project::list_projects(&root)? {
-        if let Ok(info) = project::inspect(&dir) {
+        if let Ok(info) = cache.project(&dir, Some(index), &mut |_, _| {}) {
             set.extend(info.samples.iter().map(|s| s.path.to_lowercase()));
             set.extend(info.wavetables.iter().map(|w| w.path.to_lowercase()));
             for slot in info.mappings.iter().flat_map(|m| &m.key_zones).flat_map(|z| &z.velocity_layers).flat_map(|l| &l.sample_slots) {
@@ -252,12 +228,13 @@ pub fn usage(card: &Path) -> Result<Usage, String> {
             }
         }
     }
-    for e in walk(&root) {
-        let folder = e.path().parent().unwrap_or(&root);
-        let folder_rel = folder.strip_prefix(&root).unwrap_or(folder);
-        match ext_of(e.path()).as_str() {
+    for e in index.files().filter(|e| ROOTS.iter().any(|r| e.is_under(r))) {
+        let rel = e.rel_path();
+        let path = root.join(&rel);
+        let folder_rel = rel.parent().unwrap_or(Path::new(""));
+        match e.ext().as_str() {
             "elmulti" => {
-                if let Ok(multi) = elmulti::read(e.path()) {
+                if let Ok(multi) = cache.elmulti(&path, e) {
                     for slot in multi.key_zones.iter().flat_map(|z| &z.velocity_layers).flat_map(|l| &l.sample_slots) {
                         let key = rel_string(&folder_rel.join(&slot.sample), Path::new("")).to_lowercase();
                         if slot.loop_mode == Some(elmulti::LoopMode::Forward) {
@@ -268,7 +245,7 @@ pub fn usage(card: &Path) -> Result<Usage, String> {
                 }
             }
             "tvpst" => {
-                if let Ok(refs) = tvpst::references(e.path(), folder_rel) {
+                if let Ok(refs) = cache.preset_references(&path, folder_rel, e) {
                     set.extend(refs.into_iter().map(|r| r.to_lowercase()));
                 }
             }
@@ -349,10 +326,6 @@ mod tests {
         let other: Vec<String> = list(&root.join("User")).unwrap().into_iter().map(|f| f.rel).collect();
         assert_eq!(other, ["Multi-sampled Instruments/K/K_C4.wav", "Single Samples/loose.wav"], "any folder, whole, relative to it");
         assert!(list(&root.join("missing")).is_err());
-        let mut phases = Vec::new();
-        list_with_progress(&root, |p| phases.push((p.phase.clone(), p.done, p.total))).unwrap();
-        assert_eq!(phases.first().unwrap(), &("Finding files".to_string(), 0, 0));
-        assert_eq!(phases.last().unwrap(), &("Reading sizes".to_string(), 4, 4));
     }
 
     #[test]

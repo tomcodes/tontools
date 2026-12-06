@@ -37,8 +37,8 @@ Preview → Thin Out, `step` = position in that workflow), **Drum kits** (Kit Ge
 Restore). A tool that changes the card has `writes: true`: Home badges it "Writes to the card" and dims it with
 "Card is write-protected" while `card.readOnly`. The Health Check is a diagnosis only: its findings link to the tool
 that fixes them (junk / `.asd` → Clean Up, not 48 kHz → Convert to 48 kHz) through `src/nav.ts` (`screen`,
-`openTool`, `goHome`, shared with `App.vue`), and a tool that changed the card calls `health.markStale()` so the
-report asks to be run again.
+`openTool`, `goHome`, shared with `App.vue`). The check runs by itself (see 7.), and Home badges the Health Check
+entry with its outcome ("N errors", "N warnings", "All good", "Checking…" before the first one).
 On the right of the top bar, `components/CardPicker.vue` shows the current SD card (see "The SD card" below), then
 `components/MidiPicker.vue`, the MIDI input (`midi_in.rs`, crate `midir`, `stores/midi.ts`: one device at a time, its
 full name kept in localStorage and matched without ALSA's client:port numbers, reopened by itself when plugged back
@@ -80,7 +80,7 @@ none), drawn in the Lucide style.
    into `<app data dir>/multi-samples/<id>/` (through `<id>.tontools-part`); `list_jobs` (newest first) feeds the
    "In progress" and "History" lists on the left, `delete_job(id)`; the open job id is kept in localStorage and reopened
    on its Render step. Once sliced, `mark_job_sliced(id, summary)` records `Sliced { at, elmulti_path, ok, silence,
-   clipped, errors }` and the job moves to the history (Health Check marked stale when it went to the card). Opening a
+   clipped, errors }` and the job moves to the history. Opening a
    history entry shows its summary (outcome, settings, `elmulti_exists`): "Reuse these settings" (Settings with its
    params, name empty), "Render again" (its Render step, same MIDI), "Open in Edit" when the `.elmulti` is still there.
    A job in progress goes back to Settings from the step bar (`editSettings`: its params and name, `editing` set);
@@ -271,10 +271,10 @@ none), drawn in the Lucide style.
    `<app config dir>/backup.json` (`{ dest }`).
 
 5. **Storage Report** — WinDirStat-style treemap of a folder (by default the card root, any folder
-   accepted). `start_storage_scan(root)` (`storage.rs`, thread) walks the folder with `walkdir`, skipping the same OS
-   junk as the backup, in two passes: a count of the entries, then the sizes. It emits `storage-progress`
-   `{ phase, done, total }` ("Counting entries" with `total` 0, "Measuring files", then "Preparing the display" with
-   `total` 0 while sorting and transferring) every 200 entries, then
+   accepted). `start_storage_scan(root, fresh)` (`storage.rs`, thread) builds the tree from the folder's shared index
+   (see "The shared file index" below; the Scan button walks again), skipping the same OS junk as the backup. It emits
+   `storage-progress` `{ phase, done, total }` ("Finding files" with `total` 0 while it walks, then "Preparing the
+   display" with `total` 0 while sorting and transferring), then
    `storage-done` with `StorageReport { root, tree, total_bytes, file_count, dir_count, by_category, largest }`.
    `tree` is a `StorageNode { name, rel, size, is_dir, category, children }` with children sorted by descending
    size. Categories (`FileCategory`): `sample` (wav/aif/aiff/flac), `multi_sample` (.elmulti), `project` (anything
@@ -361,8 +361,15 @@ none), drawn in the Lucide style.
    Inspector and in the Health Check's details ("project X (firmware 1.5.0 or later)"). Any other tag sets
    `format_supported` false.
 
-7. **Card Health Check** — one read-only pass over a card (`health.rs`; `start_card_check` runs it in
-   a thread and emits `health-progress` { phase, done, total } then `health-done`): reads every
+7. **Card Health Check** — one read-only pass over a card (`health.rs`), run by the app itself, never by a button:
+   `run_card_check` (managed `HealthState { card, last, running, again }`) runs once `index_card` has read the card,
+   and again whenever its index changes by itself (`card_index_changed`, from `IndexState::on_change`: another
+   program, a write of Tontools, the card put back); a change during a check runs it once more at the end; only
+   what changed is read again (shared index and read cache). It runs in a thread and emits `health-progress`
+   { phase, done, total } then `health-done`; `last_card_check(card)` gives the last outcome to a store created
+   later. `stores/health.ts` follows them from launch (`detect` in `App.vue`), keeps the report shown while a new
+   check runs (folds kept), and `components/IndexWalkBar.vue` shows the check after the walk ("Checking the card ·
+   <phase>"). The check reads every
    project (`project::inspect`), every `.elmulti` (`elmulti::read`), every preset (`.tvpst` under `User/` and the factory ones under
    `Elektron/`, `tvpst::references`: TOML, files referenced by absolute `/mnt/sdcard/…` path, every such string taken as
    a reference; checked on the 175 factory presets: Single Player, Multi Player and Subtracks machines) and every WAV header (`wav::peek_format`, a
@@ -402,9 +409,8 @@ none), drawn in the Lucide style.
    The tool browses the app's card by default and follows it, until "Choose folder…" picks any folder on disk (the
    card button goes back; `followsCard`, `root` in the store): a card root lists `ROOTS`, any other folder is listed
    whole, paths relative to it, top-level files included; the used / unused row and the card's loops only apply on the
-   card. `list_samples(root)` only walks the folders, in two passes reported as `samples-progress` { phase, done, total } about
-   every 100 ms ("Finding files" with `total` 0, then "Reading sizes", one `stat` per file, the slow part on a card;
-   `library::list_with_progress`), shown as a progress bar with a last "Building the tree" phase while the front builds the folder tree, in `shallowRef`s;
+   card. `list_samples(root, fresh)` reads the folder's shared index (`library::list_in`; Refresh walks again), the walk
+   reported as `samples-progress` { phase: "Finding files", done, total: 0 } about every 100 ms, shown as a progress bar with a last "Building the tree" phase while the front builds the folder tree, in `shallowRef`s;
    `sample_metas(root, rels)` reads headers for the files shown, 200 at a time, once each; `used_samples(card)` runs
    in the background (project sample tables, every `.elmulti` slot and preset in both folders, lower-case paths) for
    the used / unused badge. `audition_sample(root, rel, points)` plays at once and decodes meanwhile: it reads the header
@@ -477,7 +483,7 @@ none), drawn in the Lucide style.
    (`groups`, in file order: `toml` is built with `preserve_order`).
 
 6c. **Kit Generator** (`KitView`, `stores/kits.ts`, `kit.rs`) — draws drum kits at random from the card's one-shots,
-   plays them, saves one as a drum set. `kit_pool(card, user, factory)` lists the pool (`library::list`, `User/` and / or
+   plays them, saves one as a drum set. `kit_pool(card, user, factory)` lists the pool (`library::list_in` on the card's shared index, `User/` and / or
    `Elektron/`): audio files up to 3 MB (`MAX_ONE_SHOT_BYTES`), minus loops (`loop_hint::from_name`), presets, anything
    under a `Multi-sampled…` or wavetable folder and rendered slots (`Name_C#4_v127`); each with a `Role` (`kick`,
    `snare`, `clap`, `rim`, `closed_hat`, `open_hat`, `tom`, `cymbal`, `perc`) from its name, then its folders nearest
@@ -499,7 +505,7 @@ none), drawn in the Lucide style.
    empty pad (as the device writes it).
 
 7c. **Relink Missing Files** (`RelinkView`, `stores/relink.ts`, `relink.rs`; status `experimental` until checked on the
-   device) — `relink_plan(card)` lists every project with missing samples / wavetables (`MissingFile
+   device) — `relink_plan(card, fresh)` lists every project with missing samples / wavetables (`MissingFile
    { wavetable, id, pool_slot, path, played_on, candidates }`, candidates = same-name audio files under `User/` and
    `Elektron/`, `health::same_name_candidates`) or that cannot be read, with `blocked` set for the active project, an
    unsupported format or an unreadable log. Each row starts on its likeliest candidate; "Leave it missing" or "Choose a
@@ -510,11 +516,12 @@ none), drawn in the Lucide style.
    file ("Set file by file" shows once they differ). The Relink button opens a warning modal (undocumented
    format, back up first, card out of the Tonverk, open and save each project on the device after) whose checkbox
    ("I have a backup… I take full responsibility") must be ticked; then `relink_project(dir, changes)` per project
-   (`project::relink`), results per project, plan reloaded, `health.markStale()`. The plan is read again each time the
+   (`project::relink`), results per project, plan reloaded (the card check runs again by itself). The plan is read again each time the
    tool opens (the card may have changed meanwhile).
 
-7a. **Clean Up** (`CleanUpView`, `stores/cleanup.ts`) — `scan_junk(card)` (`health::find_junk`: a walk of `User/`
-   only, the same junk / `.asd` files the check reports) lists them on opening; `delete_junk(card, paths)` removes
+7a. **Clean Up** (`CleanUpView`, `stores/cleanup.ts`) — `scan_junk(card, fresh)` (`health::find_junk_in`: the card's
+   shared index under `User/` only, the same junk / `.asd` files the check reports) lists them on opening (Refresh walks
+   again); `delete_junk(card, paths)` removes
    only files that still qualify as junk / `.asd` and sit under `User/`, after a native confirmation.
 
 7b. **Convert to 48 kHz** (`ConvertView`, `stores/convert.ts`, `convert.rs`; planned on opening) — rewrites in place the WAV files that are not at 48 kHz
@@ -534,6 +541,72 @@ none), drawn in the Lucide style.
    positions rescaled to 48 kHz (`smpl` period and loops, `cue ` points, `adtl`/`ltxt` lengths, `bext`
    TimeReference), the rest (`acid`, `inst`, `LIST`/`INFO`, `iXML`…) copied as is. Checked against ffmpeg's soxr:
    −78 dB or better below 18 kHz, differences only above 20 kHz (anti-aliasing cutoff).
+
+## The shared file index
+
+`file_index.rs`: one walk of a folder (`file_index::build`: every file and folder with its size, mtime and a `junk`
+flag, set on OS junk and on everything inside a junk folder), kept in the managed `IndexState` (4 folders at most) and
+read by every tool that lists files instead of walking on its own: Samples (`library::list_in`, `usage_in`), Storage
+Report (`storage::report`), Kit Generator (`kit::pool_in`), Clean Up (`health::find_junk_in`), Relink's same-name files
+(`FileIndex::by_name`). The card is walked as soon as it is known (`index_card(card)`, called by `stores/card.ts`
+whenever `root` changes: restored at launch, picked, the only one plugged in), in the background, so the tools find
+its index ready. One walk at a time: a tool opening while another walks the same folder waits for it. Every
+walk is reported to the whole app as `index-progress` (`IndexProgress { root, done, total, finished }`, `total` = the
+count of the folder's last walk, kept after its index is dropped and across launches in
+`<app config dir>/index_counts.json` (`{ counts: { <root>: n } }`, `IndexState::use_counts_file` at setup), 0 the
+first time a folder is walked), followed by `stores/card.ts`
+(`walk`) and drawn by `components/IndexWalkBar.vue`, a strip under the top bar shown after 200 ms ("Reading the card:
+n / ~total files and folders", a percent capped at 99, pulsing the first time); the tools' own events (Samples,
+Storage, Backup) carry the same estimate; `IndexState::on_walk` (set in `lib.rs`) sends it, whoever started the walk.
+The index follows the folder without walking it again:
+- a write of Tontools: every write command calls `touched(path)` (slice, Edit's saves, Thin Out, Convert, Clean Up,
+  Kit save, project duplicate / rename / relink, preview export, backup destination), which reads that path again at
+  once (`patch`: the path and everything under it replaced by what is on disk now, parent folders that appeared added,
+  parents kept before children); an index whose folder sits inside the path written is dropped;
+- other programs (file manager, a DAW exporting to the card): a `notify` watcher per folder indexed (recursive, started
+  before the walk), its events gathered until the folder is quiet 300 ms (2 s at most during a long copy), reads
+  (`Access`) ignored, then `patch`ed; when the system lost track (`need_rescan`, an error) the folder is walked again
+  whole in the background;
+- a card taken out and put back: a thread looks at every folder indexed every 2 s (a card counts as there only while it
+  still looks like one, so an empty mount point does not); gone, its index and watcher are dropped; back, it is walked
+  again whole (the Tonverk may have changed it), reported like any walk.
+An index that changed by itself (a patch, a write of Tontools, a card taken out or put back; not a walk a tool asked
+for) is reported as `index-changed` (payload: the folder; `IndexState::on_change`), followed by `stores/card.ts`
+(`indexChanged`, with a counter): Samples lists the folder again in place while on screen (`list(false, quiet)`: no
+progress, folds and highlight kept, headers of files whose size changed read again), else on its next opening
+(`listedFor` cleared); Clean Up scans again while on screen; Storage Report makes its report again while on screen
+(`scan(false, quiet)`: report shown and zoom kept, `refreshing`), else on its next opening; Kit Generator's pool is
+made again (kits on screen untouched); Relink reads its plan again while on screen and not writing (choices made
+kept); Convert plans again while on screen and not converting; Projects lists again, reads the working copy again and
+reads the open project again without clearing it; Preview lists its folder's multi-samples again (`isUnder` in
+`stores/card.ts`: the folder changed is the one shown or holds it).
+A tool's Refresh (or Storage's Scan) still walks again (`fresh`), and Backup always does (it never trusts an earlier
+listing and still `stat`s each file on both sides, `backup::scan_in`). Measured on a 17 GB copy of a card (17 k
+entries, SSD): one walk 73 ms, each tool reading it 1-60 ms.
+
+**Read cache** (`read_cache.rs`, managed `ReadCache`): what is read from the card's files, kept between tools so a
+project is read once: projects (`project::inspect`, nearly all of its time is the RocksDB read), the device's working
+copy (`active_project`), `.elmulti` files, presets (`tvpst::references`) and WAV headers (`wav::peek_format`). An
+entry is read again when its stamp changes: a project or the working copy by its folder's files (name, size, mtime,
+listed on every use), a single file by the size and mtime of its index entry. What depends on the rest of the card
+is checked on every use, in the card's index when it is kept (`ReadCache::project(dir, index, …)`,
+`project::check_files_with` with `FileIndex::file(rel)`, a lower-case path lookup, case ignored as on exFAT; the disk
+only without an index), so a check after a change reads nothing of the card for that: `project::check_files` (run by
+`inspect` too) fills each sample's / wavetable's `exists`,
+the multi-samples' `source_exists`, `missing_samples` and the user / factory sample counts and bytes. Read through
+it: Health Check (`health::check_in(index, cache, progress)`; it lists `User/` from the index, files inside a junk
+folder left out), Samples' used flags (`library::usage_in`), Convert's plan (`convert::plan_in`; the run itself still
+plans again from a fresh walk and fresh reads), Relink's plan (`relink::plan_in`), the Project Inspector
+(`inspect_project`, `active_project`). Writes never trust it: `project::relink` / `rename` check the working copy
+themselves. The Health Check also looks up the `.elmulti` slots and preset references in the index (the disk only
+for a path holding `..`). Everything kept is saved for the next launch in `<app cache dir>/projects.json`
+(`ReadCache::use_file` at setup, `save` after each card check and project opened, only when something was read;
+through a `.tontools-part` name; `{ version, projects, active, elmultis, presets, wavs }`, ignored when written by
+another version of Tontools; each entry still checked against its stamp), and after each card check what the card no
+longer holds is forgotten (`prune`: entries under the card whose path the index lacks, `.system/` kept). Preview's
+`list_elmultis` reads the index and the cache when the folder sits in a kept index (its own walk otherwise).
+Measured on the same copy: Health Check 540 ms with nothing kept, 49 ms once kept; Samples' used flags and Convert's
+plan 44 ms, Relink 13 ms; at the next launch, a first check 20 ms instead of 330-370 ms (file 4.8 MB, read in 10 ms).
 
 ## Conventions
 
@@ -615,6 +688,8 @@ each note in the WAV, `velocities` for the thresholds. Keep it next to its rende
 ```
 src-tauri/src/
   lib.rs         command registration + managed state (audio Player)
+  file_index.rs  the shared walk of the card (or any folder) every listing tool reads
+  read_cache.rs  projects, working copy, .elmulti, presets and WAV headers read once, read again when their files change
   commands.rs    Tauri commands (typed payloads)
   plan.rs        PlanParams / Plan / Slot, build_plan
   presets.rs     built-in + user plan presets, last params
@@ -658,7 +733,7 @@ src/
   stores/        card.ts (the app's SD card), midi.ts (MIDI input), recordTest.ts, cleanup.ts, convert.ts, relink.ts, samples.ts, kits.ts, multisample.ts, generate.ts, slice.ts, edit.ts, backup.ts, storage.ts, project.ts, health.ts, preview.ts, thin.ts (Pinia)
   tools.ts       tool registry (Home cards + tabs)
   views/         HomeView, MultisampleView, EditView, BackupView, StorageView, ProjectView, HealthView, SamplesView, KitView, RecordTestView, CleanUpView, ConvertView, RelinkView, PreviewView, ThinView
-  components/    KeyMap (each key's key zone and transposition, Edit), AmpEnvelope (an AMP-page envelope drawn and dragged, Edit), LiveKeyboard (piano on the computer keyboard, Edit), LoopWaveform (a slot's loop on its waveform), LoopSearchOptions (Match the timbre + Shortest loop, Edit), MidiPicker, DragFile (a file dragged out of the window into another app), DropZone, SlotGrid, VelocityBar, SampleEditor, ExportFolder, SaveElmultiDialog (Edit's Save: new .elmulti or overwrite), AboutDialog, Treemap, StorageTree, CardPicker, NoCard, SdCardIcon, NoteInput, KeyRangePiano, VelocityChart, TimingChart, SearchField (magnifier + clear button, Esc clears with `clear-on-esc`), InfoHint (ⓘ with a hover bubble: the webview does not reliably show native `title` tooltips; `align="end"` near the right edge)
+  components/    IndexWalkBar (the shared index's walk, under the top bar), KeyMap (each key's key zone and transposition, Edit), AmpEnvelope (an AMP-page envelope drawn and dragged, Edit), LiveKeyboard (piano on the computer keyboard, Edit), LoopWaveform (a slot's loop on its waveform), LoopSearchOptions (Match the timbre + Shortest loop, Edit), MidiPicker, DragFile (a file dragged out of the window into another app), DropZone, SlotGrid, VelocityBar, SampleEditor, ExportFolder, SaveElmultiDialog (Edit's Save: new .elmulti or overwrite), AboutDialog, Treemap, StorageTree, CardPicker, NoCard, SdCardIcon, NoteInput, KeyRangePiano, VelocityChart, TimingChart, SearchField (magnifier + clear button, Esc clears with `clear-on-esc`), InfoHint (ⓘ with a hover bubble: the webview does not reliably show native `title` tooltips; `align="end"` near the right edge)
 ```
 
 ## Required tests (cargo)
@@ -674,7 +749,16 @@ src/
 - end-to-end slice on a synthetic WAV, refusal of a non-48 kHz file
 - backup: card saved in `card.json`, taken from an older `backup.json` source, dropped when gone; mirror then skip unchanged, scan progress phases, extras kept unless `delete_extras`, cancel between files, refuse nested folders, only a card (root or its `User` folder) as source, a whole backup of a project that lost files on the card left untouched, whole card mirrored (`User/`, `Elektron/`, `.system/`, OS root folders skipped)
 - storage: categories by extension / `Projects/`, size tree with descending children, totals and largest files, junk skipped,
-  progress reported in two phases
+  built from the shared index
+- file_index: every entry with its size, junk flagged (inside a junk folder too), parents before children, same-name
+  files case-insensitively without junk, a file looked up by path (case and separator ignored, a folder is not a file); an index kept until a fresh walk or a write under its folder (a write elsewhere keeps it), the last count saved for the
+  next launch
+- file_index (follow): changed paths read again in place (gone, new folder with its parents, junk, nested paths once,
+  the same entries as a new walk), changes made by another program applied by the watcher and reported, a card taken out loses its
+  index and is walked again once back
+- read_cache: a file read again only when its stamp changes; a project's database not read again while its folder is
+  unchanged but a sample put back found, a new file in its folder read again; a project kept for the next launch (not
+  read again, the index giving the same answers as the card), read again once pruned
 - project: synthetic SST written by the test helper `project::tests::write_sst`; samples and mappings decoded, deleted key dropped, missing file flagged, warning on an unreadable log, last changes read from the log and only the live tables read (obsolete SST ignored, MANIFEST naming a missing file not trusted, incomplete database reported), relink through a write-ahead log (`ProjectV15` sample, `ProjectV19` sample and
   wavetable; next file and sequence numbers, two repairs in a row, tables untouched; refused for a missing file, a path
   off the card, an unknown id, a `ProjectV15` wavetable, the active project, an incomplete database, nothing written), refusal of non-project folders, duplicate next to the original (work folder outside `Projects/`, old `.tontools-part` leftovers removed), pool slots, rename refused for the active project read from a synthetic `.system/active_project`, a `ProjectV19` project (packed samples, wavetables, multi-samples decoded whole with an empty drum pad, firmware from the tag), a real packed multi-sample decoded and a broken one falling back to its tail, unknown format reported; tracks that play each sound (Multi Player, Subtracks, Single Player with no machine set, Wavefinder oscillators, Grainer,
@@ -685,7 +769,7 @@ src/
   renamed, existing / nested destination refused, missing sample refused)
 - loop_hint: name then folders, loop words beat one-shot words beat instruments, tempos, no false hit on notes /
   velocities or words inside words; acid (after an odd-sized data chunk), smpl and AIFF INST read
-- samples: User + factory listed without junk, any other folder listed whole relative to it, listing progress in two phases, headers read and paths off the card refused, used by .elmulti and factory
+- samples: User + factory listed without junk, any other folder listed whole relative to it, headers read and paths off the card refused, used by .elmulti and factory
   preset, envelope of a loaded sample, presets listed and read as their multi-sample; tvpst: Multi Player / Subtracks / Single Player
   presets as a multi-sample with card-relative paths, Grainer / Wavefinder / Waveswarmer / Stretcher / MIDI / empty / off-card presets refused; preset_setup: Multi Player sections (values, active
   rules, FX named, controllers, arp steps, raw groups in file order), Subtracks pads with their samples, Wavefinder oscillators, Grainer sections; live: note held then

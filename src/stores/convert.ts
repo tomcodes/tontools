@@ -3,7 +3,7 @@ import { computed, ref, watch } from "vue";
 import { api } from "../api";
 import type { ConvertPlan, ConvertProgress, ConvertSummary } from "../types";
 import { useCardStore } from "./card";
-import { useHealthStore } from "./health";
+import { screen } from "../nav";
 
 /** Convert to 48 kHz: plan (what and how much room), run (copies, check, swap), outcome. */
 export const useConvertStore = defineStore("convert", () => {
@@ -39,7 +39,6 @@ export const useConvertStore = defineStore("convert", () => {
         error.value = d.message;
         return;
       }
-      if (d.converted) useHealthStore().markStale();
       result.value = d;
       await prepare(true); // what is left, after the run
     });
@@ -58,6 +57,14 @@ export const useConvertStore = defineStore("convert", () => {
     error.value = null;
     if (!converting.value) void prepare();
   });
+
+  /** The card changed on disk: the plan is made again while the tool is on screen and nothing runs. */
+  watch(
+    () => cardStore.indexChanged,
+    (ch) => {
+      if (ch && ch.root === card.value && screen.value === "convert_48k" && !converting.value) void prepare(true);
+    },
+  );
 
   /** Lists what a conversion would do and checks the free space, without writing anything. */
   async function prepare(keepResult = false) {

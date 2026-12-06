@@ -3,6 +3,7 @@ import { computed, reactive, ref, shallowRef, triggerRef, watch } from "vue";
 import { api } from "../api";
 import type { ArmedPreset, AuditionWave, ListProgress, LoopHint, PresetSetup, SampleFile, SampleMeta, Waveform } from "../types";
 import { useCardStore } from "./card";
+import { screen } from "../nav";
 
 /** A folder of the tree: its sub-folders and files mixed in name order, and the number of files below it. */
 export interface FolderNode {
@@ -240,19 +241,42 @@ export const useSamplesStore = defineStore("samples", () => {
     if (root.value) void list();
   });
 
-  async function list() {
+  /** The folder browsed changed on disk (another program, a write of Tontools, the card put back): listed
+   * again in place when the tool is on screen (folds, highlight and headers kept), else on its next opening. */
+  watch(
+    () => cardStore.indexChanged,
+    (ch) => {
+      if (!ch || ch.root !== root.value || listedFor.value !== root.value || listing.value) return;
+      if (screen.value === "samples") void list(false, true);
+      else listedFor.value = null;
+    },
+  );
+
+  /** `fresh`: walk the folder again (Refresh) instead of reading the index kept since the last walk.
+   * `quiet`: no progress shown (the index changed under a list on screen). */
+  async function list(fresh = false, quiet = false) {
     const dir = root.value;
     if (!dir) return;
-    listing.value = true;
-    listProgress.value = null;
+    if (!quiet) {
+      listing.value = true;
+      listProgress.value = null;
+    }
     error.value = null;
     try {
-      const found = await api.listSamples(dir);
+      const found = await api.listSamples(dir, fresh);
       if (root.value !== dir) return;
-      // Sorting tens of thousands of entries takes a moment: the phase is painted before it starts.
-      listProgress.value = { phase: "Building the tree", done: 0, total: 0 };
-      await new Promise((r) => requestAnimationFrame(() => setTimeout(r)));
-      if (root.value !== dir) return;
+      if (!quiet) {
+        // Sorting tens of thousands of entries takes a moment: the phase is painted before it starts.
+        listProgress.value = { phase: "Building the tree", done: 0, total: 0 };
+        await new Promise((r) => requestAnimationFrame(() => setTimeout(r)));
+        if (root.value !== dir) return;
+      }
+      // Headers of files gone or changed are read again when shown.
+      const before = byRel.value;
+      for (const f of found) {
+        const old = before.get(f.rel);
+        if (old && old.size !== f.size) metas.value.delete(f.rel);
+      }
       const t = buildTree(found);
       files.value = found;
       byRel.value = new Map(found.map((f) => [f.rel, f]));
@@ -273,8 +297,10 @@ export const useSamplesStore = defineStore("samples", () => {
     } catch (e) {
       error.value = String(e);
     } finally {
-      listing.value = false;
-      listProgress.value = null;
+      if (!quiet) {
+        listing.value = false;
+        listProgress.value = null;
+      }
     }
   }
 

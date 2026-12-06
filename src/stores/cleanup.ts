@@ -3,7 +3,7 @@ import { computed, ref, watch } from "vue";
 import { api } from "../api";
 import type { JunkFile } from "../types";
 import { useCardStore } from "./card";
-import { useHealthStore } from "./health";
+import { screen } from "../nav";
 
 /** Clean Up: the junk and .asd files of the app's card, and their deletion. */
 export const useCleanupStore = defineStore("cleanup", () => {
@@ -22,12 +22,21 @@ export const useCleanupStore = defineStore("cleanup", () => {
   const junkCount = computed(() => files.value.filter((f) => f.kind === "junk_file").length);
   const asdCount = computed(() => files.value.filter((f) => f.kind === "asd_file").length);
 
-  /** On opening the view: the list is cheap to make, so it is always made again. */
+  /** On opening the view: the list comes from the card's index, walked again by Refresh. */
   async function detect() {
     await cardStore.init();
     result.value = null;
     await scan();
   }
+
+  /** The card changed on disk (another program, a write of Tontools, the card put back): listed again when the
+   * tool is on screen; it is listed again on opening anyway. */
+  watch(
+    () => cardStore.indexChanged,
+    (ch) => {
+      if (ch && ch.root === card.value && screen.value === "clean_up" && !deleting.value) void scan();
+    },
+  );
 
   watch(card, () => {
     files.value = [];
@@ -37,13 +46,13 @@ export const useCleanupStore = defineStore("cleanup", () => {
     void scan();
   });
 
-  async function scan() {
+  async function scan(fresh = false) {
     const root = card.value;
     if (!root || scanning.value) return;
     scanning.value = true;
     error.value = null;
     try {
-      const found = await api.scanJunk(root);
+      const found = await api.scanJunk(root, fresh);
       if (card.value === root) {
         files.value = found;
         scannedFor.value = root;
@@ -63,7 +72,6 @@ export const useCleanupStore = defineStore("cleanup", () => {
     error.value = null;
     try {
       const [removed, failures] = await api.deleteJunk(card.value, files.value.map((f) => f.rel));
-      if (removed) useHealthStore().markStale();
       await scan();
       result.value = {
         text: `${removed} file(s) deleted${failures.length ? `, ${failures.length} could not be: ${failures[0]}` : ""}.`,

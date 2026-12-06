@@ -1,7 +1,7 @@
 import { defineStore } from "pinia";
 import { computed, ref, watch } from "vue";
 import { api } from "../api";
-import type { HealthProgress, HealthReport, Issue, IssueKind, Severity, UnusedFile } from "../types";
+import type { HealthDone, HealthProgress, HealthReport, Issue, IssueKind, Severity, UnusedFile } from "../types";
 import { useCardStore } from "./card";
 
 export const KIND_LABEL: Record<IssueKind, string> = {
@@ -127,9 +127,9 @@ export const useHealthStore = defineStore("health", () => {
   const cardStore = useCardStore();
   /** Root of the card being checked: the app's card (top bar). */
   const card = computed(() => cardStore.root);
+  /** The last check of the card. The app checks it by itself once it is read, and again every time it changes. */
   const report = ref<HealthReport | null>(null);
-  /** Clean Up or Convert to 48 kHz changed the card since this report: it asks to check again. */
-  const stale = ref(false);
+  /** A check runs (the report shown stays until the next one arrives). */
   const checking = ref(false);
   const error = ref<string | null>(null);
   const progress = ref<HealthProgress | null>(null);
@@ -266,57 +266,44 @@ export const useHealthStore = defineStore("health", () => {
     if (listening) return;
     listening = true;
     await api.onHealthProgress((p) => {
+      checking.value = true;
       progress.value = p;
     });
-    await api.onHealthDone((d) => {
-      checking.value = false;
-      progress.value = null;
-      if (d.kind === "finished") {
-        report.value = d;
-        stale.value = false;
-        toggled.value = new Set();
-      } else {
-        report.value = null;
-        error.value = d.message;
-      }
-    });
+    await api.onHealthDone((d) => apply(d));
   }
 
-  async function detect() {
-    await ensureListeners();
-    await cardStore.init();
-  }
-
-  /** A report is about one card: switching card drops it. */
-  watch(card, () => {
-    report.value = null;
-    stale.value = false;
-    error.value = null;
-  });
-
-  async function check() {
-    if (!card.value || checking.value) return;
-    await ensureListeners();
-    void cardStore.refreshReadOnly();
-    checking.value = true;
-    error.value = null;
+  function apply(d: HealthDone) {
+    checking.value = false;
     progress.value = null;
-    try {
-      await api.startCardCheck(card.value);
-    } catch (e) {
-      checking.value = false;
+    if (d.kind === "finished") {
+      // Folds are kept: the same card checked again after a change.
+      if (report.value?.card_root !== d.card_root) toggled.value = new Set();
+      report.value = d;
+      error.value = null;
+    } else {
       report.value = null;
-      error.value = String(e);
+      error.value = d.message;
     }
   }
 
-  /** Called by the tools that change the card. */
-  function markStale() {
-    if (report.value) stale.value = true;
+  /** Called once at launch (App.vue): listens to the checks the app runs by itself, and takes the last one. */
+  async function detect() {
+    await ensureListeners();
+    await cardStore.init();
+    if (!report.value && card.value) {
+      const last = await api.lastCardCheck(card.value).catch(() => null);
+      if (last && !report.value) apply(last);
+    }
   }
 
+  /** A report is about one card: switching card drops it (the new card is checked by itself). */
+  watch(card, () => {
+    report.value = null;
+    error.value = null;
+  });
+
   return {
-    card, report, stale, checking, error, progress, percent, query, searching, issues, summary, projects, oldFormatProjects, cardGroups,
-    unusedShown, unusedFolders, unusedBytes, detect, check, markStale, isOpen, toggle, allOpen, toggleAll,
+    card, report, checking, error, progress, percent, query, searching, issues, summary, projects, oldFormatProjects, cardGroups,
+    unusedShown, unusedFolders, unusedBytes, detect, isOpen, toggle, allOpen, toggleAll,
   };
 });

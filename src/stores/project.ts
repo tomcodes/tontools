@@ -55,6 +55,27 @@ export const useProjectStore = defineStore("project", () => {
     void refreshList();
   });
 
+  /** The card changed on disk: the list is read again, and the open project too (its samples may be back),
+   * without clearing what is shown; the device's working copy is read again as well. */
+  watch(
+    () => cardStore.indexChanged,
+    (ch) => {
+      if (!ch || ch.root !== card.value) return;
+      activeFor = null;
+      void refreshList();
+      if (selected.value && !loading.value) void reread(selected.value);
+    },
+  );
+
+  async function reread(dir: string) {
+    try {
+      const next = await api.inspectProject(dir);
+      if (selected.value === dir) info.value = next;
+    } catch (e) {
+      if (selected.value === dir) error.value = String(e);
+    }
+  }
+
   async function refreshList() {
     if (!card.value) {
       projects.value = [];

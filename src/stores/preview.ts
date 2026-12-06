@@ -2,7 +2,7 @@ import { defineStore } from "pinia";
 import { computed, ref, watch } from "vue";
 import { api } from "../api";
 import type { ElmultiEntry, PreviewResult, PreviewSequence, RenderProgress, TemplateInfo } from "../types";
-import { cardPath, useCardStore } from "./card";
+import { cardPath, isUnder, useCardStore } from "./card";
 
 export const usePreviewStore = defineStore("preview", () => {
   const card = useCardStore();
@@ -79,6 +79,14 @@ export const usePreviewStore = defineStore("preview", () => {
   watch(cardFolder, (f) => {
     if (followsCard.value && f && f !== folder.value) void setFolder(f);
   });
+
+  /** The folder changed on disk: its multi-samples are listed again (the one picked stays picked). */
+  watch(
+    () => card.indexChanged,
+    (ch) => {
+      if (ch && folder.value && isUnder(folder.value, ch.root)) void setFolder(folder.value);
+    },
+  );
 
   async function setFolder(dir: string) {
     followsCard.value = dir === cardFolder.value;

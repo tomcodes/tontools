@@ -4,7 +4,6 @@ import { api } from "../api";
 import type { Job } from "../types";
 import { useCardStore } from "./card";
 import { useGenerateStore } from "./generate";
-import { useHealthStore } from "./health";
 import { useSliceStore } from "./slice";
 
 /** `summary`: a sliced multi-sample from the history. */
@@ -201,7 +200,6 @@ export const useMultisampleStore = defineStore("multisample", () => {
     () => slice.summary,
     async (summary) => {
       if (!summary || !job.value) return;
-      if (onCard.value) useHealthStore().markStale();
       try {
         job.value = await api.markJobSliced(job.value.id, summary);
       } catch (e) {

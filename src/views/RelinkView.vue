@@ -199,7 +199,7 @@ onUnmounted(() => window.removeEventListener("keydown", onKey));
             <button class="primary" :disabled="card.readOnly || !store.pendingCount || store.applying || store.loading" @click="askToApply">
               <Link class="icon" />{{ store.applying ? "Relinking…" : `Relink ${store.pendingCount} file(s)…` }}
             </button>
-            <button :disabled="store.loading || store.applying" @click="store.load()"><RefreshCw class="icon" />Refresh</button>
+            <button :disabled="store.loading || store.applying" @click="store.load(true)"><RefreshCw class="icon" />Refresh</button>
           </div>
           <div v-for="r in store.results" :key="r.project" class="msg" :class="r.ok ? 'msg-ok' : 'msg-err'">
             <b>{{ r.project }}</b>: {{ r.text }}

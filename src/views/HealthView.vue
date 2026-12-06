@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowRight, HeartPulse } from "lucide-vue-next";
+import { ArrowRight, LoaderCircle } from "lucide-vue-next";
 import { onMounted } from "vue";
 import { KIND_HINT, KIND_LABEL, KIND_NOTE, useHealthStore, type FindingGroup } from "../stores/health";
 import { useCardStore } from "../stores/card";
@@ -89,14 +89,11 @@ const bytesOf = (g: FindingGroup) => g.issues.reduce((n, i) => n + i.size, 0);
         <div class="panel flex flex-col gap-2.5" v-else>
           <h3>Check</h3>
           <div class="truncate" :title="store.card">{{ card.label }} <span class="text-fg-dim tabular-nums">{{ store.card }}</span></div>
-          <div class="flex gap-2.5 items-center mt-2.5">
-            <button class="primary" :disabled="!store.card || store.checking" @click="store.check()">
-              <HeartPulse class="icon" />
-              {{ store.checking ? "Checking…" : store.report ? "Check again" : "Check card" }}
-            </button>
+          <div class="text-fg-dim inline-flex items-center gap-1.5" v-if="store.checking && store.report">
+            <LoaderCircle class="icon animate-spin" />Updating…
           </div>
           <div class="text-fg-dim">
-            Reads every project, every .elmulti and every audio file header under User, and every preset (factory ones included). Read only: nothing on the card is changed. Each finding that can be fixed links to the tool that fixes it.
+            Checked by itself once the card is read, and again every time it changes. Reads every project, every .elmulti and every audio file header under User, and every preset (factory ones included). Read only: nothing on the card is changed. Each finding that can be fixed links to the tool that fixes it.
           </div>
         </div>
 
@@ -113,11 +110,7 @@ const bytesOf = (g: FindingGroup) => g.issues.reduce((n, i) => n + i.size, 0);
 
       <div class="flex flex-col gap-2.5 min-w-0 flex-1">
         <div class="msg msg-err" v-if="store.error">{{ store.error }}</div>
-        <div class="msg msg-warn flex items-center gap-2.5" v-if="store.stale && !store.checking">
-          <span class="flex-1">The card changed since this check (Clean Up or Convert to 48 kHz). Check again to update the findings.</span>
-          <button @click="store.check()"><HeartPulse class="icon" />Check again</button>
-        </div>
-        <div class="panel flex flex-col gap-2.5" v-if="store.checking">
+        <div class="panel flex flex-col gap-2.5" v-if="store.checking && !store.report">
           <div class="progress"><div class="bar" :style="{ width: store.percent + '%' }"></div></div>
           <div class="text-fg-dim tabular-nums">
             <template v-if="store.progress">
@@ -272,7 +265,9 @@ const bytesOf = (g: FindingGroup) => g.issues.reduce((n, i) => n + i.size, 0);
             </div>
           </div>
         </template>
-        <div class="text-fg-dim" v-else-if="!store.checking && !store.error">Pick the card and run the check.</div>
+        <div class="text-fg-dim inline-flex items-center gap-1.5" v-else-if="store.card && !store.checking && !store.error">
+          <LoaderCircle class="icon animate-spin" />Reading the card: the check starts once it is read.
+        </div>
       </div>
     </div>
   </div>

@@ -182,7 +182,7 @@ pub fn append_chunks(path: &Path, chunks: &[Chunk]) -> Result<(), String> {
 /// Format read from the RIFF header alone, without hound. Hound (3.x) fails on files whose
 /// chunks have an odd size without the pad byte being accounted for (seen on `inst` chunks of
 /// commercial libraries), so the health check uses this lighter, more tolerant walk.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WavFormat {
     pub sample_rate: u32,
     pub channels: u16,

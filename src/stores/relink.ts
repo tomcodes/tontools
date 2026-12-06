@@ -3,7 +3,7 @@ import { computed, ref, shallowRef, watch } from "vue";
 import { api } from "../api";
 import type { MissingFile, ProjectRepair, Relink, RelinkPlan } from "../types";
 import { useCardStore } from "./card";
-import { useHealthStore } from "./health";
+import { screen } from "../nav";
 
 /** One project's outcome after a repair. */
 export interface RelinkResult {
@@ -62,17 +62,32 @@ export const useRelinkStore = defineStore("relink", () => {
     void load();
   });
 
-  async function load() {
+  /** The card changed on disk (a sample moved back, a project saved): the plan is read again while the tool
+   * is on screen (choices made kept), not while it writes. */
+  watch(
+    () => cardStore.indexChanged,
+    (ch) => {
+      if (ch && ch.root === card.value && screen.value === "relink" && !applying.value) void load();
+    },
+  );
+
+  /** `fresh`: walk the card again for the same-name files (Refresh); the projects are always read again. */
+  async function load(fresh = false) {
     const root = card.value;
     if (!root || loading.value) return;
     loading.value = true;
     error.value = null;
     try {
-      const p = await api.relinkPlan(root);
+      const p = await api.relinkPlan(root, fresh);
       if (card.value !== root) return;
       // Each missing file starts on its likeliest same-name file (none: left as it is).
+      // A choice already made stays (a reload after a change on disk).
       const next = new Map<string, string | null>();
-      for (const proj of p.projects) for (const m of proj.missing) next.set(keyOf(proj, m), m.candidates[0] ?? null);
+      for (const proj of p.projects)
+        for (const m of proj.missing) {
+          const key = keyOf(proj, m);
+          next.set(key, choices.value.has(key) ? choices.value.get(key)! : (m.candidates[0] ?? null));
+        }
       choices.value = next;
       plan.value = p;
     } catch (e) {
@@ -98,7 +113,6 @@ export const useRelinkStore = defineStore("relink", () => {
         out.push({ project: project.name, ok: false, text: String(e) });
       }
     }
-    if (out.some((r) => r.ok)) useHealthStore().markStale();
     applying.value = false;
     await load();
     results.value = out;

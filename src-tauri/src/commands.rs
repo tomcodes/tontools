@@ -9,6 +9,37 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
     tauri::async_runtime::spawn_blocking(work).await.map_err(|e| format!("worker thread failed: {e}"))
 }
 
+use crate::file_index::{FileIndex, IndexProgress, IndexState};
+use crate::read_cache::ReadCache;
+
+/// Emitted while a folder is walked for the shared index, whichever tool asked (payload: `IndexProgress`).
+pub const EVT_INDEX_PROGRESS: &str = "index-progress";
+/// Emitted when a folder's index changed by itself (watcher, a write of Tontools, a card taken out or
+/// put back), for the tools on screen to list it again (payload: the folder).
+pub const EVT_INDEX_CHANGED: &str = "index-changed";
+
+/// Tontools wrote at `path`: the shared index of the folder holding it is walked again next time.
+fn touched(app: &AppHandle, path: &Path) {
+    app.state::<IndexState>().touched(path);
+}
+
+/// The index kept for a folder holding `path` (the card, for a project), if any: nothing is walked.
+fn card_index_kept(app: &AppHandle, path: &Path) -> Option<std::sync::Arc<FileIndex>> {
+    app.state::<IndexState>().kept_holding(path)
+}
+
+/// The shared index of `root` (see [`crate::file_index`]), walked when there is none or `fresh`.
+/// A walk is reported to the whole app (`index-progress`, whoever asked) and to `on_progress`
+/// (entries found, estimated total) for the tool's own events.
+fn index_of(app: &AppHandle, root: &Path, fresh: bool, mut on_progress: impl FnMut(u64, u64)) -> Result<std::sync::Arc<FileIndex>, String> {
+    // The whole app hears of the walk through `IndexState::on_walk` (set up in `lib.rs`).
+    app.state::<IndexState>().get(root, fresh, |p: &IndexProgress| {
+        if !p.finished {
+            on_progress(p.done, p.total);
+        }
+    })
+}
+
 use crate::plan::{build_plan, Plan, PlanParams};
 
 #[tauri::command]
@@ -61,6 +92,7 @@ pub fn start_slice(app: AppHandle, plan: Plan, wav_path: PathBuf, parent_dir: Pa
             let result = slice::run(&plan, &wav_path, &parent_dir, &name, |r: &SlotResult| {
                 let _ = app.emit(EVT_SLICE_PROGRESS, r);
             });
+            touched(&app, &parent_dir);
             let payload = match result {
                 Ok(s) => SliceDone::Finished(s),
                 Err(message) => SliceDone::Failed { message },
@@ -110,20 +142,24 @@ pub fn load_elmulti(path: PathBuf) -> Result<LoadedElMulti, String> {
 }
 
 #[tauri::command]
-pub async fn save_elmulti(path: PathBuf, multi: ElMulti) -> Result<(), String> {
+pub async fn save_elmulti(app: AppHandle, path: PathBuf, multi: ElMulti) -> Result<(), String> {
     blocking(move || {
         crate::backup::require_writable(&path)?;
-        elmulti::write_safely(&multi, &path)
+        let r = elmulti::write_safely(&multi, &path);
+        touched(&app, &path);
+        r
     })
     .await?
 }
 
 /// Saves the multi-sample as a new `.elmulti` called `name` next to the one at `path` (samples shared).
 #[tauri::command]
-pub async fn save_elmulti_as(path: PathBuf, name: String, multi: ElMulti) -> Result<PathBuf, String> {
+pub async fn save_elmulti_as(app: AppHandle, path: PathBuf, name: String, multi: ElMulti) -> Result<PathBuf, String> {
     blocking(move || {
         crate::backup::require_writable(&path)?;
-        elmulti::save_as(&multi, &path, &name)
+        let r = elmulti::save_as(&multi, &path, &name);
+        touched(&app, &path);
+        r
     })
     .await?
 }
@@ -238,12 +274,20 @@ pub async fn keyboard_layout() -> Result<Option<String>, String> {
     blocking(crate::keyboard::system_layout).await
 }
 
+/// The backup scan, from a fresh walk of the card that becomes its shared index.
+fn backup_scan(app: &AppHandle, source: &Path, dest: &Path) -> Result<BackupScan, String> {
+    let root = backup::card_root(source)?;
+    let emit = |p: &ScanProgress| {
+        let _ = app.emit(EVT_BACKUP_SCAN_PROGRESS, p);
+    };
+    let index = index_of(app, &root, true, |done, total| emit(&ScanProgress { phase: "Finding files on the card".into(), done, total }))?;
+    backup::scan_in(&index, dest, emit)
+}
+
 #[tauri::command]
 pub async fn scan_backup(app: AppHandle, source: PathBuf, dest: PathBuf) -> Result<BackupScan, String> {
     blocking(move || {
-        backup::scan_with_progress(&source, &dest, |p: &ScanProgress| {
-            let _ = app.emit(EVT_BACKUP_SCAN_PROGRESS, p);
-        })
+        backup_scan(&app, &source, &dest)
     })
     .await?
 }
@@ -269,14 +313,12 @@ pub fn start_backup(
     std::thread::Builder::new()
         .name("backup".into())
         .spawn(move || {
-            let result = backup::scan_with_progress(&source, &dest, |p: &ScanProgress| {
-                let _ = app.emit(EVT_BACKUP_SCAN_PROGRESS, p);
-            })
-            .and_then(|scan| {
+            let result = backup_scan(&app, &source, &dest).and_then(|scan| {
                 backup::run(&source, &dest, &scan, delete_extras, &worker.cancel, |p: &BackupProgress| {
                     let _ = app.emit(EVT_BACKUP_PROGRESS, p);
                 })
             });
+            touched(&app, &dest);
             worker.running.store(false, Ordering::SeqCst);
             let payload = match result {
                 Ok(s) => BackupDone::Finished(s),
@@ -332,15 +374,19 @@ pub enum StorageDone {
 /// Size tree of a folder for the Storage Report treemap, in a thread: emits `storage-progress`
 /// (counting, then measuring) and `storage-done`.
 #[tauri::command]
-pub fn start_storage_scan(app: AppHandle, root: PathBuf) -> Result<(), String> {
+pub fn start_storage_scan(app: AppHandle, root: PathBuf, fresh: Option<bool>) -> Result<(), String> {
     if !root.is_dir() {
         return Err(format!("{} is not a folder", root.display()));
     }
     std::thread::Builder::new()
         .name("storage".into())
         .spawn(move || {
-            let result = storage::scan_with_progress(&root, |p: &StorageProgress| {
-                let _ = app.emit(EVT_STORAGE_PROGRESS, p);
+            let result = index_of(&app, &root, fresh.unwrap_or(false), |done, total| {
+                let _ = app.emit(EVT_STORAGE_PROGRESS, StorageProgress { phase: "Finding files".into(), done, total });
+            })
+            .map(|index| {
+                let _ = app.emit(EVT_STORAGE_PROGRESS, StorageProgress { phase: "Preparing the display".into(), done: 0, total: 0 });
+                storage::report(&index)
             });
             let done = match result {
                 Ok(report) => StorageDone::Finished(report),
@@ -364,19 +410,35 @@ pub async fn list_projects(card: PathBuf) -> Result<Vec<PathBuf>, String> {
 #[tauri::command]
 pub async fn inspect_project(app: AppHandle, dir: PathBuf) -> Result<ProjectInfo, String> {
     let phase = format!("Reading {}", dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
-    blocking(move || project::inspect_with_progress(&dir, &mut project_progress(&app, phase))).await?
+    blocking(move || {
+        let index = card_index_kept(&app, &dir);
+        let cache = app.state::<ReadCache>();
+        let info = cache.project(&dir, index.as_deref(), &mut project_progress(&app, phase));
+        cache.save();
+        info
+    }).await?
 }
 
 /// Copies a project folder next to itself under a new name. Returns the new folder.
 #[tauri::command]
-pub async fn duplicate_project(dir: PathBuf, new_name: String) -> Result<PathBuf, String> {
-    blocking(move || project::duplicate(&dir, &new_name)).await?
+pub async fn duplicate_project(app: AppHandle, dir: PathBuf, new_name: String) -> Result<PathBuf, String> {
+    blocking(move || {
+        let r = project::duplicate(&dir, &new_name);
+        touched(&app, &dir);
+        r
+    })
+    .await?
 }
 
 /// Renames a project folder; refused for the project loaded on the device. Returns the new folder.
 #[tauri::command]
-pub async fn rename_project(dir: PathBuf, new_name: String) -> Result<PathBuf, String> {
-    blocking(move || project::rename(&dir, &new_name)).await?
+pub async fn rename_project(app: AppHandle, dir: PathBuf, new_name: String) -> Result<PathBuf, String> {
+    blocking(move || {
+        let r = project::rename(&dir, &new_name);
+        touched(&app, &dir);
+        r
+    })
+    .await?
 }
 
 /// Name of the project loaded on the device, from the card's `.system/active_project` database.
@@ -384,7 +446,7 @@ pub async fn rename_project(dir: PathBuf, new_name: String) -> Result<PathBuf, S
 pub async fn active_project(app: AppHandle, card: PathBuf) -> Result<Option<String>, String> {
     blocking(move || {
         let root = backup::card_root(&card).ok()?;
-        project::active_project_name_with_progress(&root, &mut project_progress(&app, "Reading the project loaded on the Tonverk".into()))
+        app.state::<ReadCache>().active_project(&root, &mut project_progress(&app, "Reading the project loaded on the Tonverk".into()))
     })
     .await
 }
@@ -433,49 +495,161 @@ pub enum HealthDone {
     Failed { message: String },
 }
 
-/// One read-only pass over a card, in a thread: cross-checks projects, .elmulti files, presets and
-/// audio files, reporting `health-progress` then `health-done`.
-#[tauri::command]
-pub fn start_card_check(app: AppHandle, card: PathBuf) -> Result<(), String> {
-    backup::card_root(&card)?;
-    std::thread::Builder::new()
-        .name("health".into())
-        .spawn(move || {
-            let result = health::check_with_progress(&card, |p: &HealthProgress| {
+/// The card check of the session: run by itself once the card is walked, and again every time the
+/// card changes (`index-changed`), so Health Check and Home always show the card as it is.
+#[derive(Default)]
+pub struct HealthState {
+    /// The card checked: the app's card, set by `index_card`.
+    card: std::sync::Mutex<Option<PathBuf>>,
+    /// The last outcome, for a Health Check opened after it was sent.
+    last: std::sync::Mutex<Option<HealthDone>>,
+    running: std::sync::atomic::AtomicBool,
+    /// The card changed while a check ran: run once more when it ends.
+    again: std::sync::atomic::AtomicBool,
+}
+
+/// Checks the app's card in a thread (`health-progress` then `health-done`), unless a check runs,
+/// which then runs once more when it ends. Reads go through the shared index and read cache: only
+/// what changed is read again.
+pub fn run_card_check(app: &AppHandle) {
+    let state = app.state::<HealthState>();
+    if state.card.lock().unwrap().is_none() {
+        return;
+    }
+    if state.running.swap(true, Ordering::SeqCst) {
+        state.again.store(true, Ordering::SeqCst);
+        return;
+    }
+    let app = app.clone();
+    let spawned = std::thread::Builder::new().name("health".into()).spawn(move || {
+        let state = app.state::<HealthState>();
+        loop {
+            state.again.store(false, Ordering::SeqCst);
+            let Some(root) = state.card.lock().unwrap().clone() else { break };
+            let emit = |p: &HealthProgress| {
                 let _ = app.emit(EVT_HEALTH_PROGRESS, p);
+            };
+            let cache = app.state::<ReadCache>();
+            let result = index_of(&app, &root, false, |done, total| emit(&HealthProgress { phase: "Finding files".into(), done, total })).and_then(|index| {
+                let report = health::check_in(&index, &cache, emit);
+                // What the card no longer holds is forgotten; the projects read are kept for the next launch.
+                let present: std::collections::HashSet<String> = index.entries.iter().map(|e| e.rel.to_lowercase()).collect();
+                cache.prune(&|p: &Path| {
+                    p.strip_prefix(&root).is_ok_and(|rel| {
+                        let rel = rel.to_string_lossy().replace('\\', "/").to_lowercase();
+                        rel.starts_with(".system/") || present.contains(&rel)
+                    })
+                });
+                cache.save();
+                report
             });
+            // The card was changed for another meanwhile: this outcome is about the old one.
+            if state.card.lock().unwrap().as_deref() != Some(root.as_path()) {
+                continue;
+            }
             let done = match result {
                 Ok(report) => HealthDone::Finished(report),
                 Err(message) => HealthDone::Failed { message },
             };
+            *state.last.lock().unwrap() = Some(done.clone());
             let _ = app.emit(EVT_HEALTH_DONE, done);
-        })
-        .map(|_| ())
-        .map_err(|e| format!("cannot spawn health thread: {e}"))
+            if !state.again.load(Ordering::SeqCst) {
+                break;
+            }
+        }
+        state.running.store(false, Ordering::SeqCst);
+        // A change that came after the last look at `again`.
+        if state.again.swap(false, Ordering::SeqCst) {
+            run_card_check(&app);
+        }
+    });
+    if spawned.is_err() {
+        state.running.store(false, Ordering::SeqCst);
+    }
+}
+
+/// The card's folder changed by itself: its check runs again.
+pub fn card_index_changed(app: &AppHandle, root: &Path) {
+    let is_card = app.state::<HealthState>().card.lock().unwrap().as_deref() == Some(root);
+    if is_card {
+        run_card_check(app);
+    }
+}
+
+/// The last card check, for a Health Check or a Home opened after it was sent.
+#[tauri::command]
+pub fn last_card_check(app: AppHandle, card: PathBuf) -> Option<HealthDone> {
+    let state = app.state::<HealthState>();
+    let root = backup::card_root(&card).ok()?;
+    let last = state.last.lock().unwrap().clone()?;
+    match &last {
+        HealthDone::Finished(r) if r.card_root != root => None,
+        _ => Some(last),
+    }
 }
 
 /// The card's projects with their missing samples and wavetables, and same-name files (Relink Missing Files).
 #[tauri::command]
-pub async fn relink_plan(card: PathBuf) -> Result<crate::relink::RelinkPlan, String> {
-    blocking(move || crate::relink::plan(&card)).await?
+pub async fn relink_plan(app: AppHandle, card: PathBuf, fresh: Option<bool>) -> Result<crate::relink::RelinkPlan, String> {
+    blocking(move || {
+        let root = backup::card_root(&card)?;
+        crate::relink::plan_in(&*index_of(&app, &root, fresh.unwrap_or(false), |_, _| {})?, &app.state::<ReadCache>())
+    })
+    .await?
 }
 
 /// Points samples / wavetables of one project at other files of the card. Returns the log written.
 #[tauri::command]
-pub async fn relink_project(dir: PathBuf, changes: Vec<crate::project::Relink>) -> Result<PathBuf, String> {
-    blocking(move || crate::project::relink(&dir, &changes)).await?
+pub async fn relink_project(app: AppHandle, dir: PathBuf, changes: Vec<crate::project::Relink>) -> Result<PathBuf, String> {
+    blocking(move || {
+        let r = crate::project::relink(&dir, &changes);
+        touched(&app, &dir);
+        r
+    })
+    .await?
+}
+
+/// Walks the card for the shared index as soon as it is picked or restored, so the tools find it
+/// ready (nothing happens when its index is already there), then checks it ([`run_card_check`]).
+#[tauri::command]
+pub async fn index_card(app: AppHandle, card: PathBuf) -> Result<(), String> {
+    blocking(move || {
+        let root = backup::card_root(&card)?;
+        {
+            let state = app.state::<HealthState>();
+            let mut current = state.card.lock().unwrap();
+            if current.as_deref() != Some(root.as_path()) {
+                *current = Some(root.clone());
+                *state.last.lock().unwrap() = None;
+            }
+        }
+        index_of(&app, &root, false, |_, _| {})?;
+        // Then the card is checked, in the background.
+        run_card_check(&app);
+        Ok(())
+    })
+    .await?
 }
 
 /// The junk and .asd files under the card's User folder, for Clean Up.
 #[tauri::command]
-pub async fn scan_junk(card: PathBuf) -> Result<Vec<health::JunkFile>, String> {
-    blocking(move || health::find_junk(&card)).await?
+pub async fn scan_junk(app: AppHandle, card: PathBuf, fresh: Option<bool>) -> Result<Vec<health::JunkFile>, String> {
+    blocking(move || {
+        let root = backup::card_root(&card)?;
+        Ok(health::find_junk_in(&*index_of(&app, &root, fresh.unwrap_or(false), |_, _| {})?))
+    })
+    .await?
 }
 
 /// Removes junk / .asd files (relative to the card root) under the User folder. Returns (removed, failures).
 #[tauri::command]
-pub async fn delete_junk(card: PathBuf, paths: Vec<String>) -> Result<(u32, Vec<String>), String> {
-    blocking(move || health::delete_junk(&card, &paths)).await?
+pub async fn delete_junk(app: AppHandle, card: PathBuf, paths: Vec<String>) -> Result<(u32, Vec<String>), String> {
+    blocking(move || {
+        let r = health::delete_junk(&card, &paths);
+        touched(&app, &card);
+        r
+    })
+    .await?
 }
 
 use crate::convert::{self, ConvertControl, ConvertPlan, ConvertProgress, ConvertSummary};
@@ -494,8 +668,12 @@ pub enum ConvertDone {
 
 /// What a 48 kHz conversion of the card's unused WAV files would do, and whether there is room.
 #[tauri::command]
-pub async fn plan_convert_48k(card: PathBuf) -> Result<ConvertPlan, String> {
-    blocking(move || convert::plan(&card)).await?
+pub async fn plan_convert_48k(app: AppHandle, card: PathBuf) -> Result<ConvertPlan, String> {
+    blocking(move || {
+        let root = backup::card_root(&card)?;
+        convert::plan_in(&*index_of(&app, &root, false, |_, _| {})?, &app.state::<ReadCache>())
+    })
+    .await?
 }
 
 /// Converts the unused WAV files to 48 kHz, in a thread: copies, checks, then swaps them in.
@@ -513,6 +691,7 @@ pub fn start_convert_48k(app: AppHandle, control: State<'_, ConvertControl>, car
             let result = convert::run(&card, &worker.cancel, |p: &ConvertProgress| {
                 let _ = app.emit(EVT_CONVERT_PROGRESS, p);
             });
+            touched(&app, &card);
             worker.running.store(false, Ordering::SeqCst);
             let done = match result {
                 Ok(s) => ConvertDone::Finished(s),
@@ -539,11 +718,12 @@ use crate::library::{self, SampleFile, SampleMeta, Waveform};
 /// Every audio file of the card (User and the factory library) or of any other folder, for the
 /// Samples tool.
 #[tauri::command]
-pub async fn list_samples(app: AppHandle, root: PathBuf) -> Result<Vec<SampleFile>, String> {
+pub async fn list_samples(app: AppHandle, root: PathBuf, fresh: Option<bool>) -> Result<Vec<SampleFile>, String> {
     blocking(move || {
-        library::list_with_progress(&root, |p| {
-            let _ = app.emit(EVT_SAMPLES_PROGRESS, p);
-        })
+        let index = index_of(&app, &root, fresh.unwrap_or(false), |done, total| {
+            let _ = app.emit(EVT_SAMPLES_PROGRESS, library::ListProgress { phase: "Finding files".into(), done, total });
+        })?;
+        Ok(library::list_in(&index))
     })
     .await?
 }
@@ -559,8 +739,12 @@ pub async fn sample_metas(root: PathBuf, rels: Vec<String>) -> Result<Vec<Sample
 
 /// Which samples a project, a .elmulti or a preset uses, and which ones they loop.
 #[tauri::command]
-pub async fn used_samples(card: PathBuf) -> Result<library::Usage, String> {
-    blocking(move || library::usage(&card)).await?
+pub async fn used_samples(app: AppHandle, card: PathBuf) -> Result<library::Usage, String> {
+    blocking(move || {
+        let root = backup::card_root(&card)?;
+        library::usage_in(&*index_of(&app, &root, false, |_, _| {})?, &app.state::<ReadCache>())
+    })
+    .await?
 }
 
 /// The sample auditioned last in the Samples tool, kept so a click in its waveform can move the
@@ -717,8 +901,27 @@ pub struct ElmultiEntry {
 
 /// Every `.elmulti` under a folder (typically the card's `User/Multi-sampled Instruments`).
 #[tauri::command]
-pub async fn list_elmultis(dir: PathBuf) -> Result<Vec<ElmultiEntry>, String> {
-    blocking(move || list_elmultis_in(&dir)).await
+pub async fn list_elmultis(app: AppHandle, dir: PathBuf) -> Result<Vec<ElmultiEntry>, String> {
+    blocking(move || {
+        // On the card (or a folder indexed): its index and the files already read, no walk.
+        let Some(index) = card_index_kept(&app, &dir) else { return list_elmultis_in(&dir) };
+        let Ok(rel_dir) = dir.strip_prefix(&index.root) else { return list_elmultis_in(&dir) };
+        let rel_dir = rel_dir.to_string_lossy().replace('\\', "/");
+        let cache = app.state::<ReadCache>();
+        let mut out: Vec<ElmultiEntry> = index
+            .files()
+            .filter(|e| (rel_dir.is_empty() || e.is_under(&rel_dir)) && e.ext() == "elmulti")
+            .map(|e| {
+                let path = index.root.join(e.rel_path());
+                let name = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let key_zones = cache.elmulti(&path, e).map(|m| m.key_zones.len() as u32).unwrap_or(0);
+                ElmultiEntry { name, path, key_zones }
+            })
+            .collect();
+        out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        out
+    })
+    .await
 }
 
 fn list_elmultis_in(dir: &Path) -> Vec<ElmultiEntry> {
@@ -853,10 +1056,12 @@ pub fn seek_preview(state: State<'_, PreviewState>, player: State<'_, Player>, l
 
 /// Writes the last render as a 24-bit WAV.
 #[tauri::command]
-pub fn export_preview(state: State<'_, PreviewState>, path: PathBuf) -> Result<(), String> {
+pub fn export_preview(app: AppHandle, state: State<'_, PreviewState>, path: PathBuf) -> Result<(), String> {
     let inner = state.inner.lock().unwrap();
     let r = inner.last.as_ref().ok_or("nothing rendered yet")?;
-    wav::write_24bit(&path, r.info.sample_rate, r.info.channels, &r.samples)
+    let written = wav::write_24bit(&path, r.info.sample_rate, r.info.channels, &r.samples);
+    touched(&app, &path);
+    written
 }
 
 use crate::thin::{self, ThinLevel, ThinOptions, ThinPlan, ThinProgress, ThinSource, ThinSummary};
@@ -902,6 +1107,7 @@ pub fn start_thin(app: AppHandle, path: PathBuf, options: ThinOptions, parent: P
             let result = thin::run(&path, options, &parent, &name, |p: &ThinProgress| {
                 let _ = app.emit(EVT_THIN_PROGRESS, p);
             });
+            touched(&app, &parent);
             let done = match result {
                 Ok(summary) => ThinDone::Finished(summary),
                 Err(message) => ThinDone::Failed { message },
@@ -992,10 +1198,10 @@ use crate::kit::{self, KitCache, PadState, PoolFile, SavedKit};
 
 /// The one-shots of the card the Kit Generator draws from, with their role.
 #[tauri::command]
-pub async fn kit_pool(card: PathBuf, user: bool, factory: bool) -> Result<Vec<PoolFile>, String> {
+pub async fn kit_pool(app: AppHandle, card: PathBuf, user: bool, factory: bool) -> Result<Vec<PoolFile>, String> {
     blocking(move || {
         let card = crate::backup::card_root(&card)?;
-        kit::pool(&card, user, factory)
+        Ok(kit::pool_in(&*index_of(&app, &card, false, |_, _| {})?, user, factory))
     })
     .await?
 }
@@ -1018,8 +1224,13 @@ pub async fn preload_kits(app: AppHandle, card: PathBuf, rels: Vec<String>) -> R
 
 /// Writes the kit to `User/Drum Sets/<name>/` on the card.
 #[tauri::command]
-pub async fn save_kit(card: PathBuf, name: String, pads: Vec<Option<String>>) -> Result<SavedKit, String> {
-    blocking(move || kit::save(&card, &name, &pads)).await?
+pub async fn save_kit(app: AppHandle, card: PathBuf, name: String, pads: Vec<Option<String>>) -> Result<SavedKit, String> {
+    blocking(move || {
+        let r = kit::save(&card, &name, &pads);
+        touched(&app, &card);
+        r
+    })
+    .await?
 }
 
 /// Removes the live instrument and closes its audio output (leaving a preset, leaving the tool).

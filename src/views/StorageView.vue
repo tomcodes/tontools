@@ -46,13 +46,13 @@ watch(() => store.report, () => expanded.clear());
           </div>
           <div class="text-fg-dim tabular-nums truncate" v-if="store.root" :title="store.root">{{ store.root }}</div>
           <div class="flex gap-2.5 items-center mt-2.5">
-            <button class="primary" :disabled="!store.root || store.scanning" @click="store.scan()">
+            <button class="primary" :disabled="!store.root || store.scanning" @click="store.scan(true)">
               <ChartPie class="icon" />
               {{ store.scanning ? "Scanning…" : "Rescan" }}
             </button>
           </div>
           <div class="msg msg-err" v-if="store.error">{{ store.error }}</div>
-          <template v-if="store.scanning">
+          <template v-if="store.scanning && !store.refreshing">
             <div class="progress">
               <div class="bar" :class="{ 'animate-pulse': store.percent === null }" :style="{ width: (store.percent ?? 100) + '%' }"></div>
             </div>

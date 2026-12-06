@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use walkdir::WalkDir;
+use crate::file_index::FileIndex;
 
 /// Number of entries in [`StorageReport::largest`].
 pub const LARGEST_COUNT: usize = 50;
@@ -92,13 +92,9 @@ pub struct StorageReport {
     pub largest: Vec<LargestFile>,
 }
 
-fn is_junk(name: &str) -> bool {
-    crate::backup::is_junk(name)
-}
-
-/// Progress of a scan: `phase` is "Counting entries" (`total` 0, unknown yet), then
-/// "Measuring files" (`done` / `total` entries), then "Preparing the display" (`total` 0) while the
-/// tree is sorted and handed to the UI.
+/// Progress of a scan: `phase` is "Finding files" (`done` = entries found, `total` 0) while the
+/// folder is walked, then "Preparing the display" (`total` 0) while the tree is built, sorted and
+/// handed to the UI.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StorageProgress {
     pub phase: String,
@@ -106,37 +102,17 @@ pub struct StorageProgress {
     pub total: u64,
 }
 
-/// How many entries between two progress reports.
-const PROGRESS_EVERY: u64 = 200;
-
-fn walk(root: &Path) -> walkdir::FilterEntry<walkdir::IntoIter, impl FnMut(&walkdir::DirEntry) -> bool> {
-    WalkDir::new(root)
-        .follow_links(false)
-        .min_depth(1)
-        .into_iter()
-        .filter_entry(|e| !e.file_name().to_str().map(is_junk).unwrap_or(false))
-}
-
-/// Builds the size tree of `root`. OS junk files are skipped like in the backup.
+/// Builds the size tree of `root`, walking it. The app reads the folder's shared index instead ([`report`]).
 pub fn scan(root: &Path) -> Result<StorageReport, String> {
-    scan_with_progress(root, |_| {})
-}
-
-/// [`scan`] reporting its progress: a first pass counts the entries (cheap, directory listings
-/// only), the second one reads every file size and builds the tree.
-pub fn scan_with_progress(root: &Path, mut on_progress: impl FnMut(&StorageProgress)) -> Result<StorageReport, String> {
     if !root.is_dir() {
         return Err(format!("{} is not a folder", root.display()));
     }
-    let mut total = 0u64;
-    for _ in walk(root).filter_map(Result::ok) {
-        total += 1;
-        if total % PROGRESS_EVERY == 0 {
-            on_progress(&StorageProgress { phase: "Counting entries".into(), done: total, total: 0 });
-        }
-    }
-    let measuring = |done: u64| StorageProgress { phase: "Measuring files".into(), done, total };
-    on_progress(&measuring(0));
+    Ok(report(&crate::file_index::build(root, |_| {})?))
+}
+
+/// The size tree of an index. OS junk is left out, like in the backup.
+pub fn report(index: &FileIndex) -> StorageReport {
+    let root = &index.root;
     let mut tree = StorageNode {
         name: root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
         rel: PathBuf::new(),
@@ -148,19 +124,14 @@ pub fn scan_with_progress(root: &Path, mut on_progress: impl FnMut(&StorageProgr
     let mut totals: HashMap<FileCategory, CategoryTotal> = HashMap::new();
     let mut files: Vec<LargestFile> = Vec::new();
     let mut dir_count = 0u64;
-    let mut done = 0u64;
 
-    for entry in walk(root).filter_map(Result::ok) {
-        done += 1;
-        if done % PROGRESS_EVERY == 0 {
-            on_progress(&measuring(done));
-        }
-        let rel = entry.path().strip_prefix(root).unwrap().to_path_buf();
-        if entry.file_type().is_dir() {
+    for entry in index.entries.iter().filter(|e| !e.junk) {
+        let rel = entry.rel_path();
+        if entry.is_dir {
             dir_count += 1;
             insert(&mut tree, &rel, None);
-        } else if entry.file_type().is_file() {
-            let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+        } else {
+            let size = entry.size;
             let category = FileCategory::of(&rel);
             let t = totals.entry(category).or_insert(CategoryTotal { category, bytes: 0, files: 0 });
             t.bytes += size;
@@ -169,13 +140,11 @@ pub fn scan_with_progress(root: &Path, mut on_progress: impl FnMut(&StorageProgr
             insert(&mut tree, &rel, Some((size, category)));
         }
     }
-    on_progress(&measuring(done));
-    on_progress(&StorageProgress { phase: "Preparing the display".into(), done: 0, total: 0 });
     sort_desc(&mut tree);
     files.sort_by(|a, b| b.size.cmp(&a.size).then_with(|| a.rel.cmp(&b.rel)));
     files.truncate(LARGEST_COUNT);
 
-    Ok(StorageReport {
+    StorageReport {
         root: root.to_path_buf(),
         total_bytes: tree.size,
         file_count: totals.values().map(|t| t.files).sum(),
@@ -186,7 +155,7 @@ pub fn scan_with_progress(root: &Path, mut on_progress: impl FnMut(&StorageProgr
             .collect(),
         largest: files,
         tree,
-    })
+    }
 }
 
 /// Adds `rel` under `node`, creating intermediate directories, and adds a file's size to every
@@ -312,21 +281,6 @@ mod tests {
         assert_eq!(r.largest[0].rel, PathBuf::from("Single Samples/big.wav"));
         assert_eq!(r.largest[1].size, 700);
         assert_eq!(r.largest.len(), 5);
-    }
-
-    #[test]
-    fn reports_progress_in_two_phases() {
-        let root = tmp("progress").join("User");
-        write(&root.join("a/x.wav"), 10);
-        write(&root.join("b/y.wav"), 10);
-        let mut seen = Vec::new();
-        let r = scan_with_progress(&root, |p| seen.push(p.clone())).unwrap();
-        assert_eq!(r.file_count, 2);
-        let measuring: Vec<&StorageProgress> = seen.iter().filter(|p| p.phase == "Measuring files").collect();
-        assert_eq!(seen.last().unwrap().phase, "Preparing the display");
-        assert_eq!(measuring.first().map(|p| p.done), Some(0));
-        let last = measuring.last().unwrap();
-        assert_eq!((last.done, last.total), (4, 4), "a, x.wav, b, y.wav");
     }
 
     #[test]

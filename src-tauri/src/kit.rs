@@ -178,13 +178,17 @@ fn drawable(rel: &str, size: u64) -> bool {
 
 /// Every one-shot of the card (`User/` and / or the factory library under `Elektron/`), with its role.
 pub fn pool(card: &Path, user: bool, factory: bool) -> Result<Vec<PoolFile>, String> {
-    let files = library::list(card)?;
-    Ok(files
+    Ok(pool_in(&crate::file_index::build(card, |_| {})?, user, factory))
+}
+
+/// [`pool`] from the card's index.
+pub fn pool_in(index: &crate::file_index::FileIndex, user: bool, factory: bool) -> Vec<PoolFile> {
+    library::list_in(index)
         .into_iter()
         .filter(|f| (user && f.rel.starts_with("User/")) || (factory && f.rel.starts_with("Elektron/")))
         .filter(|f| drawable(&f.rel, f.size))
         .map(|f| PoolFile { role: classify(&f.rel), rel: f.rel, size: f.size })
-        .collect())
+        .collect()
 }
 
 /// Decoded pads, shared by every kit on screen: switching kits or swapping a pad back is instant.

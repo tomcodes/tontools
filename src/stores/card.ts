@@ -1,12 +1,20 @@
 import { defineStore } from "pinia";
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { api } from "../api";
-import type { SdCard } from "../types";
+import type { IndexProgress, SdCard } from "../types";
 
 /** A path under the card, written with the root's own separator (`E:\` on Windows, `/Volumes/…` on macOS). */
 export function cardPath(root: string, ...parts: string[]): string {
   const sep = root.includes("\\") ? "\\" : "/";
   return [root.replace(/[\\/]+$/, ""), ...parts].join(sep);
+}
+
+/** Whether `path` is `root` or sits inside it (either separator). */
+export function isUnder(path: string, root: string): boolean {
+  const norm = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "");
+  const p = norm(path);
+  const r = norm(root);
+  return p === r || p.startsWith(r + "/");
 }
 
 /**
@@ -20,6 +28,21 @@ export const useCardStore = defineStore("card", () => {
   /** The card is mounted read-only (lock switch, or a disk mounted read-only): tools that write warn up front. */
   const readOnly = ref(false);
   let started: Promise<void> | null = null;
+  /** The folder being walked for the shared file index (by any tool), null when none. */
+  const walk = ref<IndexProgress | null>(null);
+  void api.onIndexProgress((p) => {
+    walk.value = p.finished ? null : p;
+  });
+  /** The last folder whose index changed by itself, with a counter so the same folder twice is seen. */
+  const indexChanged = ref<{ root: string; n: number } | null>(null);
+  void api.onIndexChanged((r) => {
+    indexChanged.value = { root: r, n: (indexChanged.value?.n ?? 0) + 1 };
+  });
+  // The card is walked as soon as it is known (restored at launch, picked, the only one plugged in),
+  // in the background: the tools find its index ready.
+  watch(root, (r) => {
+    if (r) api.indexCard(r).catch(() => {});
+  });
 
   const label = computed(() => {
     if (!root.value) return null;
@@ -71,5 +94,5 @@ export const useCardStore = defineStore("card", () => {
     api.saveCard(null).catch(() => {});
   }
 
-  return { cards, root, error, readOnly, label, init, detect, refreshReadOnly, set, clear };
+  return { cards, root, error, readOnly, label, walk, indexChanged, init, detect, refreshReadOnly, set, clear };
 });

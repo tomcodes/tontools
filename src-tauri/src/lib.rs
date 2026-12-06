@@ -4,6 +4,7 @@ pub mod commands;
 pub mod convert;
 pub mod decode;
 pub mod elmulti;
+pub mod file_index;
 pub mod generate;
 pub mod health;
 pub mod jobs;
@@ -24,6 +25,7 @@ pub mod presets;
 pub mod relink;
 pub mod render_watch;
 pub mod project;
+pub mod read_cache;
 pub mod record;
 pub mod sampler;
 pub mod slice;
@@ -48,8 +50,32 @@ pub fn run() {
         .manage(commands::AuditionState::default())
         .manage(commands::LiveState::default())
         .manage(kit::KitCache::default())
+        .manage(file_index::IndexState::default())
+        .manage(read_cache::ReadCache::default())
+        .manage(commands::HealthState::default())
         .manage(slot_audio::EditCache::default())
         .manage(midi_in::MidiState::default())
+        .setup(|app| {
+            use tauri::Manager;
+            if let Ok(dir) = app.path().app_config_dir() {
+                app.state::<file_index::IndexState>().use_counts_file(dir.join("index_counts.json"));
+            }
+            if let Ok(dir) = app.path().app_cache_dir() {
+                app.state::<read_cache::ReadCache>().use_file(dir.join("projects.json"));
+            }
+            let handle = app.handle().clone();
+            app.state::<file_index::IndexState>().on_walk(move |p| {
+                use tauri::Emitter;
+                let _ = handle.emit(commands::EVT_INDEX_PROGRESS, p);
+            });
+            let handle = app.handle().clone();
+            app.state::<file_index::IndexState>().on_change(move |root| {
+                use tauri::Emitter;
+                let _ = handle.emit(commands::EVT_INDEX_CHANGED, root);
+                commands::card_index_changed(&handle, root);
+            });
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             commands::default_params,
             commands::compute_plan,
@@ -100,7 +126,7 @@ pub fn run() {
             commands::duplicate_project,
             commands::rename_project,
             commands::active_project,
-            commands::start_card_check,
+            commands::last_card_check,
             commands::list_samples,
             commands::sample_metas,
             commands::used_samples,
@@ -120,6 +146,7 @@ pub fn run() {
             commands::open_midi_input,
             commands::current_midi_input,
             commands::set_audition_loop,
+            commands::index_card,
             commands::scan_junk,
             commands::relink_plan,
             commands::relink_project,

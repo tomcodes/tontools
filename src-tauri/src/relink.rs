@@ -2,11 +2,9 @@
 //! each with the files of the same name found elsewhere on the card, and the repair itself
 //! ([`project::relink`], a write-ahead log written into the project's database).
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use walkdir::WalkDir;
 
 use crate::{backup, health, project};
 
@@ -44,37 +42,23 @@ pub struct RelinkPlan {
     pub read_only: bool,
 }
 
-/// Lower-case file name → card-relative paths of the audio files under `User/` and `Elektron/`.
-fn audio_by_name(root: &Path) -> HashMap<String, Vec<String>> {
-    let mut out: HashMap<String, Vec<String>> = HashMap::new();
-    for top in ["User", "Elektron"] {
-        for e in WalkDir::new(root.join(top)).follow_links(false).into_iter().filter_map(Result::ok) {
-            let name = e.file_name().to_string_lossy();
-            if !e.file_type().is_file() || backup::is_junk(&name) {
-                continue;
-            }
-            let ext = e.path().extension().map(|x| x.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-            if !health::AUDIO_EXT.contains(&ext.as_str()) {
-                continue;
-            }
-            let Ok(rel) = e.path().strip_prefix(root) else { continue };
-            let rel = rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
-            out.entry(name.to_lowercase()).or_default().push(rel);
-        }
-    }
-    out
-}
-
 /// Every project of the card with its missing samples and wavetables. Read only.
 pub fn plan(card: &Path) -> Result<RelinkPlan, String> {
     let root = backup::card_root(card)?;
-    let index = audio_by_name(&root);
-    let active = project::active_project_name(&root);
+    plan_in(&crate::file_index::build(&root, |_| {})?, &crate::read_cache::ReadCache::default())
+}
+
+/// [`plan`] with the card's index for the same-name files (audio under `User/` and `Elektron/`).
+/// Projects are read through `cache`.
+pub fn plan_in(files: &crate::file_index::FileIndex, cache: &crate::read_cache::ReadCache) -> Result<RelinkPlan, String> {
+    let root = backup::card_root(&files.root)?;
+    let index = files.by_name(&["User", "Elektron"], health::AUDIO_EXT);
+    let active = cache.active_project(&root, &mut |_, _| {});
     let mut projects = Vec::new();
     for dir in project::list_projects(&root)? {
         let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let is_active = active.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(&name));
-        let info = match project::inspect(&dir) {
+        let info = match cache.project(&dir, Some(files), &mut |_, _| {}) {
             Ok(info) => info,
             Err(e) => {
                 projects.push(ProjectRepair { dir, name, firmware: None, blocked: Some(e), missing: Vec::new() });

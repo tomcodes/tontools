@@ -1,11 +1,23 @@
 <script setup lang="ts">
+import { computed } from "vue";
 import { PencilLine } from "lucide-vue-next";
 import { TOOLS, TOOL_GROUPS, type Tool, type ToolId } from "../tools";
 import { useCardStore } from "../stores/card";
+import { useHealthStore } from "../stores/health";
 import SdCardIcon from "../components/SdCardIcon.vue";
 
 const emit = defineEmits<{ open: [id: ToolId] }>();
 const card = useCardStore();
+const health = useHealthStore();
+
+/** On the Health Check entry: the outcome of the check the app runs by itself. */
+const healthBadge = computed<{ text: string; cls: string } | null>(() => {
+  const r = health.report;
+  if (!r) return health.checking ? { text: "Checking…", cls: "text-fg-dim border-line" } : null;
+  if (r.errors) return { text: `${r.errors} error${r.errors > 1 ? "s" : ""}`, cls: "text-bad border-bad" };
+  if (r.warnings) return { text: `${r.warnings} warning${r.warnings > 1 ? "s" : ""}`, cls: "text-warn border-warn" };
+  return { text: "All good", cls: "text-accent border-accent" };
+});
 
 // Planned tools stay in the registry (it is the roadmap) but are hidden from the dashboard for now.
 // Flip to true to show them again as greyed-out "Coming soon" entries.
@@ -75,6 +87,7 @@ const BUBBLE =
                 <span class="font-semibold truncate">{{ tool.title }}</span>
                 <span v-if="tool.status === 'planned'" class="text-[10px] text-warn border border-warn rounded-full px-1.5 shrink-0">Coming soon</span>
                 <span v-if="tool.status === 'experimental'" class="text-[10px] text-bad border border-bad rounded-full px-1.5 shrink-0">Experimental</span>
+                <span v-if="tool.id === 'card_health' && healthBadge" class="text-[10px] border rounded-full px-1.5 shrink-0" :class="healthBadge.cls">{{ healthBadge.text }}</span>
               </span>
               <span class="text-[12px] leading-snug truncate" :class="blocked(tool) ? 'text-warn' : 'text-fg-dim'">
                 {{ blocked(tool) ? "Card is write-protected" : (tool.short ?? tool.description) }}

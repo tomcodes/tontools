@@ -11,9 +11,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use walkdir::WalkDir;
 
-use crate::{backup, elmulti, project, tvpst, wav};
+use crate::file_index::{FileIndex, IndexEntry};
+use crate::read_cache::ReadCache;
+use crate::{backup, project};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -197,9 +198,16 @@ pub fn check(card: &Path) -> Result<HealthReport, String> {
     check_with_progress(card, |_| {})
 }
 
-pub fn check_with_progress(card: &Path, mut on_progress: impl FnMut(&HealthProgress)) -> Result<HealthReport, String> {
+/// [`check_in`] on a fresh walk of the card, reading everything.
+pub fn check_with_progress(card: &Path, on_progress: impl FnMut(&HealthProgress)) -> Result<HealthReport, String> {
     let root = backup::card_root(card)?;
-    let user_dir = &root.join("User");
+    check_in(&crate::file_index::build(&root, |_| {})?, &ReadCache::default(), on_progress)
+}
+
+/// The check of the card whose shared index is `index` (its root must be the card root), reading
+/// projects, `.elmulti` files, presets and WAV headers through `cache`.
+pub fn check_in(index: &FileIndex, cache: &ReadCache, mut on_progress: impl FnMut(&HealthProgress)) -> Result<HealthReport, String> {
+    let root = backup::card_root(&index.root)?;
     let mut issues: Vec<Issue> = Vec::new();
     let mut referenced: HashSet<String> = HashSet::new();
 
@@ -228,7 +236,7 @@ pub fn check_with_progress(card: &Path, mut on_progress: impl FnMut(&HealthProgr
         let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let folder = name.clone();
         let rel_dir = rel_string(dir.strip_prefix(&root).unwrap_or(dir));
-        match project::inspect(dir) {
+        match cache.project(dir, Some(index), &mut |_, _| {}) {
             Ok(info) => {
                 // Named with the firmware that saved it: "project X (firmware 1.5.0 or later)".
                 let name = match &info.firmware {
@@ -350,7 +358,7 @@ pub fn check_with_progress(card: &Path, mut on_progress: impl FnMut(&HealthProgr
                     Some(rest) => {
                         let reason = rest.trim_start_matches(": ").split(". ").next().unwrap_or(rest).trim_end_matches('.').to_string();
                         // Read only when needed: the device's working copy can take seconds.
-                        let active = active.get_or_insert_with(|| project::active_project_name(&root));
+                        let active = active.get_or_insert_with(|| cache.active_project(&root, &mut |_, _| {}));
                         let what = if active.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(&folder)) {
                             "it is the project loaded on the Tonverk, whose working copy still holds it: load no other project, and save this one under a new name"
                         } else {
@@ -367,29 +375,26 @@ pub fn check_with_progress(card: &Path, mut on_progress: impl FnMut(&HealthProgr
 
     // 2. Walk User/: audio files, .elmulti and .tvpst files, junk, .asd.
     let mut audio: BTreeMap<String, (String, u64)> = BTreeMap::new(); // key → (rel, size)
-    let mut elmultis: Vec<PathBuf> = Vec::new();
-    let mut presets: Vec<PathBuf> = Vec::new();
+    let mut elmultis: Vec<(PathBuf, &IndexEntry)> = Vec::new();
+    let mut presets: Vec<(PathBuf, &IndexEntry)> = Vec::new();
     // Lower-case file name → card-relative paths of the audio, .elmulti and .eldrum files, to find a
     // missing file that was moved.
     let mut by_name: HashMap<String, Vec<String>> = HashMap::new();
     on_progress(&HealthProgress { phase: "Listing files".into(), done: 0, total: 0 });
-    let files: Vec<walkdir::DirEntry> = WalkDir::new(user_dir)
-        .follow_links(false)
-        .min_depth(1)
-        .into_iter()
-        .filter_map(Result::ok)
-        .filter(|e| e.file_type().is_file())
-        .collect();
+    // Files inside a junk folder (`.Trashes`…) are left out, those named as junk are reported.
+    let files: Vec<&IndexEntry> = index.entries.iter().filter(|e| !e.is_dir && e.is_under("User") && (!e.junk || backup::is_junk(e.name()))).collect();
     let total = files.len() as u64;
     for (n, entry) in files.iter().enumerate() {
         if n as u64 % PROGRESS_EVERY == 0 {
             on_progress(&HealthProgress { phase: "Reading file headers".into(), done: n as u64, total });
         }
-        let path = entry.path();
-        let rel = path.strip_prefix(&root).unwrap_or(path);
-        let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
-        let file_name = entry.file_name().to_string_lossy();
-        if backup::is_junk(&file_name) {
+        let rel_buf = entry.rel_path();
+        let rel = rel_buf.as_path();
+        let path_buf = root.join(rel);
+        let path = path_buf.as_path();
+        let size = entry.size;
+        let file_name = entry.name();
+        if backup::is_junk(file_name) {
             issues.push(Issue { kind: IssueKind::JunkFile, severity: Severity::Info, path: rel_string(rel), detail: "left by the computer, ignored by the Tonverk".into(), size, places: Vec::new(), found_at: Vec::new(), project: None });
             continue;
         }
@@ -397,17 +402,17 @@ pub fn check_with_progress(card: &Path, mut on_progress: impl FnMut(&HealthProgr
         if ext == "asd" {
             issues.push(Issue { kind: IssueKind::AsdFile, severity: Severity::Info, path: rel_string(rel), detail: "Ableton Live analysis file".into(), size, places: Vec::new(), found_at: Vec::new(), project: None });
         } else if ext == "elmulti" {
-            elmultis.push(path.to_path_buf());
+            elmultis.push((path.to_path_buf(), *entry));
             by_name.entry(file_name.to_lowercase()).or_default().push(rel_string(rel));
         } else if ext == "eldrum" {
             by_name.entry(file_name.to_lowercase()).or_default().push(rel_string(rel));
         } else if ext == "tvpst" {
-            presets.push(path.to_path_buf());
+            presets.push((path.to_path_buf(), *entry));
         } else if AUDIO_EXT.contains(&ext.as_str()) {
             audio.insert(rel_key(rel), (rel_string(rel), size));
             by_name.entry(file_name.to_lowercase()).or_default().push(rel_string(rel));
             if ext == "wav" {
-                match wav::peek_format(path) {
+                match cache.wav_format(path, entry) {
                     Ok(info) if info.sample_rate != 48_000 => issues.push(Issue {
                         kind: IssueKind::Not48k,
                         severity: Severity::Info,
@@ -425,12 +430,23 @@ pub fn check_with_progress(card: &Path, mut on_progress: impl FnMut(&HealthProgr
         }
     }
 
+    // Whether a card-relative file is there: looked up in the index, the card read only for a path
+    // that climbs out of its folder (`..`), which the index does not resolve.
+    let on_card = |rel: &Path| {
+        let text = rel_string(rel);
+        if text.split('/').any(|c| c == "..") {
+            root.join(rel).is_file()
+        } else {
+            index.file(&text).is_some()
+        }
+    };
+
     // 3. .elmulti files: their sample slots reference files next to them.
-    for (n, path) in elmultis.iter().enumerate() {
+    for (n, (path, entry)) in elmultis.iter().enumerate() {
         on_progress(&HealthProgress { phase: "Reading multi-samples".into(), done: n as u64, total: elmultis.len() as u64 });
         let rel = rel_string(path.strip_prefix(&root).unwrap_or(path));
         let folder = path.parent().unwrap_or(path);
-        match elmulti::read(path) {
+        match cache.elmulti(path, entry) {
             Ok(multi) => {
                 let mut seen = HashSet::new();
                 for zone in &multi.key_zones {
@@ -439,7 +455,7 @@ pub fn check_with_progress(card: &Path, mut on_progress: impl FnMut(&HealthProgr
                             let sample_rel = folder.strip_prefix(&root).unwrap_or(folder).join(&slot.sample);
                             let key = rel_key(&sample_rel);
                             referenced.insert(key.clone());
-                            if seen.insert(key.clone()) && !audio.contains_key(&key) && !folder.join(&slot.sample).is_file() {
+                            if seen.insert(key.clone()) && !audio.contains_key(&key) && !on_card(&sample_rel) {
                                 issues.push(Issue {
                                     kind: IssueKind::MissingElmultiSample,
                                     severity: Severity::Error,
@@ -460,24 +476,17 @@ pub fn check_with_progress(card: &Path, mut on_progress: impl FnMut(&HealthProgr
     }
 
     // 4. Presets: absolute device paths. The factory presets sit in Elektron/, outside the walk.
-    presets.extend(
-        WalkDir::new(root.join("Elektron"))
-            .follow_links(false)
-            .into_iter()
-            .filter_map(Result::ok)
-            .filter(|e| e.file_type().is_file() && ext_of(e.path()) == "tvpst" && !backup::is_junk(&e.file_name().to_string_lossy()))
-            .map(|e| e.into_path()),
-    );
-    for (n, path) in presets.iter().enumerate() {
+    presets.extend(index.files().filter(|e| e.is_under("Elektron") && e.ext() == "tvpst").map(|e| (root.join(e.rel_path()), e)));
+    for (n, (path, entry)) in presets.iter().enumerate() {
         on_progress(&HealthProgress { phase: "Reading presets".into(), done: n as u64, total: presets.len() as u64 });
         let rel = rel_string(path.strip_prefix(&root).unwrap_or(path));
         let folder = path.parent().unwrap_or(path);
-        match tvpst::references(path, folder.strip_prefix(&root).unwrap_or(folder)) {
+        match cache.preset_references(path, folder.strip_prefix(&root).unwrap_or(folder), entry) {
             Ok(refs) => {
                 for r in refs {
                     let key = r.to_lowercase();
                     referenced.insert(key.clone());
-                    if !audio.contains_key(&key) && !root.join(&r).is_file() {
+                    if !audio.contains_key(&key) && !on_card(Path::new(&r)) {
                         issues.push(Issue { kind: IssueKind::MissingPresetSample, severity: Severity::Error, path: r, detail: format!("referenced by preset {rel}"), size: 0, places: Vec::new(), found_at: Vec::new(), project: None });
                     }
                 }
@@ -534,25 +543,28 @@ pub struct JunkFile {
 /// reports, without reading anything else. Sorted by path.
 pub fn find_junk(card: &Path) -> Result<Vec<JunkFile>, String> {
     let root = backup::card_root(card)?;
-    let mut out: Vec<JunkFile> = WalkDir::new(root.join("User"))
-        .follow_links(false)
-        .into_iter()
-        .filter_map(Result::ok)
-        .filter(|e| e.file_type().is_file())
+    Ok(find_junk_in(&crate::file_index::build(&root, |_| {})?))
+}
+
+/// [`find_junk`] from the card's index.
+pub fn find_junk_in(index: &crate::file_index::FileIndex) -> Vec<JunkFile> {
+    let mut out: Vec<JunkFile> = index
+        .entries
+        .iter()
+        .filter(|e| !e.is_dir && e.is_under("User"))
         .filter_map(|e| {
-            let kind = if backup::is_junk(&e.file_name().to_string_lossy()) {
+            let kind = if backup::is_junk(e.name()) {
                 IssueKind::JunkFile
-            } else if ext_of(e.path()) == "asd" {
+            } else if e.ext() == "asd" {
                 IssueKind::AsdFile
             } else {
                 return None;
             };
-            let rel = rel_string(e.path().strip_prefix(&root).unwrap_or(e.path()));
-            Some(JunkFile { rel, size: e.metadata().map(|m| m.len()).unwrap_or(0), kind })
+            Some(JunkFile { rel: e.rel.clone(), size: e.size, kind })
         })
         .collect();
     out.sort_by(|a, b| a.rel.cmp(&b.rel));
-    Ok(out)
+    out
 }
 
 /// Deletes the junk and `.asd` files listed in `paths` (relative to the card root), and only
@@ -585,6 +597,7 @@ pub fn delete_junk(card: &Path, paths: &[String]) -> Result<(u32, Vec<String>), 
 mod tests {
     use super::*;
     use crate::project::tests::write_sst;
+    use crate::wav;
 
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("tontools-health-{name}-{}", std::process::id()));

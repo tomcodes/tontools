@@ -114,7 +114,13 @@ fn is_wavetable(rel: &str) -> bool {
 /// What a run would do: candidates, skipped files, space needed and available.
 pub fn plan(card: &Path) -> Result<ConvertPlan, String> {
     let root = backup::card_root(card)?;
-    let report = health::check(&root)?;
+    plan_in(&crate::file_index::build(&root, |_| {})?, &crate::read_cache::ReadCache::default())
+}
+
+/// [`plan`] from the card's shared index and reads (the run itself checks the card again: [`run`]).
+pub fn plan_in(index: &crate::file_index::FileIndex, cache: &crate::read_cache::ReadCache) -> Result<ConvertPlan, String> {
+    let root = backup::card_root(&index.root)?;
+    let report = health::check_in(index, cache, |_| {})?;
     let unused: HashSet<String> = report.unused.iter().map(|u| u.rel.to_lowercase()).collect();
     use health::IssueKind as K;
     let blockers: Vec<String> = report

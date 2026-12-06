@@ -260,8 +260,19 @@ export interface ListProgress {
   total: number;
 }
 
+/** A walk of a folder for the shared file index (`index-progress`), whichever tool asked for it. */
+export interface IndexProgress {
+  root: string;
+  /** Entries found so far. */
+  done: number;
+  /** Entries the last walk of this folder found (at least `done`): an estimate; 0 the first time. */
+  total: number;
+  /** The walk is over. */
+  finished: boolean;
+}
+
 export interface StorageProgress {
-  /** "Counting entries" (total 0, unknown yet) then "Measuring files". */
+  /** "Finding files" (total = estimate from the last walk, 0 the first time) then "Preparing the display". */
   phase: string;
   done: number;
   total: number;
