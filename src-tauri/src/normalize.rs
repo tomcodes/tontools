@@ -245,9 +245,10 @@ pub fn inspect(path: &Path, mut on_progress: impl FnMut(&NormalizeProgress)) -> 
         .map(|z| NormalizeZone {
             pitch: z.pitch,
             note_name: note_name(z.pitch),
+            // Velocity order, softest first (a file may list them loudest first): layer n = the n-th softest.
             layers: z
-                .velocity_layers
-                .iter()
+                .layers_by_velocity()
+                .into_iter()
                 .map(|l| {
                     let samples: Vec<String> = l
                         .sample_slots
@@ -493,6 +494,16 @@ mod tests {
         assert!(close(p.file_gain_db["Src_C5_v0.wav"].unwrap(), 19.7));
         assert_eq!(p.changed, 4);
         assert!(p.shared.is_empty() && p.unreadable.is_empty());
+
+        // Layers listed loudest first in the file: grouped by velocity all the same.
+        let mut m = elmulti::read(&path).unwrap();
+        for z in &mut m.key_zones {
+            z.velocity_layers.reverse();
+        }
+        elmulti::write(&m, &path).unwrap();
+        let (_, source) = inspect(&path, |_| {}).unwrap();
+        let q = plan(&source, NormalizeOptions { mode: NormalizeMode::PerLayer, target_db: -0.3 });
+        assert_eq!(q.file_gain_db, p.file_gain_db);
 
         let p = plan(&source, NormalizeOptions { mode: NormalizeMode::Whole, target_db: -0.3 });
         assert!(p.layer_gain_db.iter().all(|g| close(g.unwrap(), 5.7)));

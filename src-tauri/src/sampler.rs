@@ -103,7 +103,9 @@ pub fn select(multi: &ElMulti, note: u8, velocity: u8) -> Option<Selection> {
         .filter(|(_, l)| l.velocity <= v + 1e-9)
         .max_by(|a, b| a.1.velocity.partial_cmp(&b.1.velocity).unwrap())
         .map(|(i, _)| i)
-        .unwrap_or(0);
+        // Under the lowest threshold (a file whose softest layer does not start at 0): the softest layer,
+        // wherever the file lists it (some list their layers loudest first).
+        .unwrap_or_else(|| layers.iter().enumerate().min_by(|a, b| a.1.velocity.total_cmp(&b.1.velocity)).map(|(i, _)| i).unwrap_or(0));
     if layers[layer].sample_slots.is_empty() {
         return None;
     }
@@ -567,6 +569,17 @@ mod tests {
         assert_eq!(select(&m, 0, 64).unwrap().zone, 0);
         assert_eq!(select(&m, 127, 64).unwrap().zone, 2);
         assert_eq!(select(&ElMulti::new("empty"), 60, 64), None);
+
+        // Layers listed loudest first, the softest starting at 27 (seen on the card): picked by threshold,
+        // and under the lowest threshold the softest layer, not the first one listed.
+        let mut desc = multi();
+        for z in &mut desc.key_zones {
+            z.velocity_layers.reverse();
+            z.velocity_layers[1].velocity = 27.0 / 127.0;
+        }
+        assert_eq!(select(&desc, 60, 100), Some(Selection { zone: 1, layer: 0, slot: 0 }));
+        assert_eq!(select(&desc, 60, 40), Some(Selection { zone: 1, layer: 1, slot: 0 }));
+        assert_eq!(select(&desc, 60, 10), Some(Selection { zone: 1, layer: 1, slot: 0 }), "under 27: the softest");
     }
 
     #[test]

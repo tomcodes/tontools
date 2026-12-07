@@ -3,6 +3,9 @@ import { computed, ref, shallowRef, toRaw, watch } from "vue";
 import { api, editApi } from "../api";
 import type { ArmedEdit, EditArmProgress, Envelope, LoopPointPlay, Level, Tuning, Playhead, ElMulti, KeyZone, LoopSuggestion, SampleSlot, VelocityLayer, WavInfo } from "../types";
 
+/** The velocity the keyboard plays when a multi-sample opens. */
+const DEFAULT_VELOCITY = 100;
+
 export const useEditStore = defineStore("edit", () => {
   const path = ref<string | null>(null);
   const dir = ref<string | null>(null);
@@ -72,16 +75,45 @@ export const useEditStore = defineStore("edit", () => {
   const layerCount = computed(() => zone.value?.["velocity-layers"].length ?? 0);
   const layer = computed<VelocityLayer | null>(() => zone.value?.["velocity-layers"][layerIdx.value] ?? null);
   const slot = computed<SampleSlot | null>(() => layer.value?.["sample-slots"][slotIdx.value] ?? null);
-  /** Velocity the keyboard plays: the middle of the shown layer's range, so its notes reach that layer. */
+  /** A zone's layers in velocity order, softest first, as file indexes. Files written by Tontools list them
+   *  that way, others loudest first: the sampler picks a layer by its threshold whatever the order, so Edit
+   *  reads them by threshold too (rows, keyboard velocity, arrows, threshold handles) and keeps the file's order. */
+  function sortLayers(z: KeyZone): number[] {
+    return z["velocity-layers"].map((_, i) => i).sort((a, b) => z["velocity-layers"][a].velocity - z["velocity-layers"][b].velocity || a - b);
+  }
+  /** Each zone's order, made again only when a threshold or the zones change (asked for in every grid cell,
+   *  key and playhead: sorting each time froze the screen while notes played on a big multi-sample). */
+  const orders = computed(() => new Map(zones.value.map((z) => [toRaw(z), sortLayers(z)])));
+  function order(z: KeyZone): number[] {
+    return orders.value.get(toRaw(z)) ?? sortLayers(z);
+  }
+  /** Position of file layer `li` in velocity order (0 = softest). */
+  const rankOf = (z: KeyZone, li: number) => Math.max(0, order(z).indexOf(li));
+  /** File index of the layer at position `rank` in velocity order. */
+  const atRank = (z: KeyZone, rank: number): number | undefined => order(z)[rank];
+  /** The shown layer's position in velocity order. */
+  const layerRank = computed(() => (zone.value ? rankOf(zone.value, layerIdx.value) : 0));
+  /** The shown zone's layers, softest first. */
+  const sortedLayers = computed<VelocityLayer[]>(() => (zone.value ? order(zone.value).map((i) => zone.value!["velocity-layers"][i]) : []));
+  /** Velocity the keyboard plays: 100 when the shown layer takes it (the one shown when a file opens), else the
+   *  middle of the shown layer's range (its threshold up to the next one), so its notes reach that layer. */
   const keyVelocity = computed(() => {
-    const layers = zone.value?.["velocity-layers"] ?? [];
-    const l = layers[layerIdx.value];
+    const layers = sortedLayers.value;
+    const l = layers[layerRank.value];
     if (!l) return 100;
     const lo = Math.max(1, Math.round(l.velocity * 127));
-    const next = layers[layerIdx.value + 1];
+    const next = layers[layerRank.value + 1];
     const hi = next ? Math.max(lo, Math.round(next.velocity * 127) - 1) : 127;
-    return Math.round((lo + hi) / 2);
+    return (layerRank.value === 0 || lo <= DEFAULT_VELOCITY) && DEFAULT_VELOCITY <= hi ? DEFAULT_VELOCITY : Math.round((lo + hi) / 2);
   });
+  /** The layer of `z` velocity 100 plays, as the sampler picks it: the highest threshold at or under it, else the softest. */
+  function layerForDefault(z: KeyZone | undefined): number {
+    if (!z) return 0;
+    const ord = order(z);
+    let best = ord[0] ?? 0;
+    for (const i of ord) if (z["velocity-layers"][i].velocity <= DEFAULT_VELOCITY / 127) best = i;
+    return best;
+  }
 
   function select(zi: number, li: number, si = 0) {
     zoneIdx.value = zi;
@@ -110,7 +142,7 @@ export const useEditStore = defineStore("edit", () => {
       path.value = loaded.path;
       dir.value = loaded.dir;
       multi.value = loaded.multi;
-      select(0, 0);
+      select(0, layerForDefault(loaded.multi["key-zones"][0]));
       armed.value = null;
       armError.value = null;
       error.value = null;
@@ -178,8 +210,8 @@ export const useEditStore = defineStore("edit", () => {
     const worker = async () => {
       while (next < todo.length) {
         const z = todo[next++];
-        const layers = z["velocity-layers"];
-        const s = layers[layers.length - 1]?.["sample-slots"][0];
+        // The loudest layer: the highest threshold, wherever the file lists it.
+        const s = z["velocity-layers"][order(z).at(-1) ?? 0]?.["sample-slots"][0];
         let t: Tuning | null = null;
         let l: Level | null = null;
         if (s?.sample) {
@@ -323,20 +355,22 @@ export const useEditStore = defineStore("edit", () => {
     saved.value = null;
   }
 
-  /** Sets the lower bound (0..127) of layer `li` of the current zone, and of every
-   *  zone with the same layer count when `applyToAllZones` is on. Clamped between neighbours. */
-  function setThreshold(li: number, value127: number) {
+  /** Sets the lower bound (0..127) of the layer at position `rank` (velocity order, 0 = softest, which stays
+   *  at 0) of the current zone, and of the same position in every zone with the same layer count when
+   *  `applyToAllZones` is on. Clamped between its neighbours in velocity order. */
+  function setThreshold(rank: number, value127: number) {
     const z = zone.value;
-    if (!z || li === 0) return;
+    if (!z || rank === 0) return;
     const targets = applyToAllZones.value
       ? zones.value.filter((k) => k["velocity-layers"].length === layerCount.value)
       : [z];
     for (const k of targets) {
-      const layers = k["velocity-layers"];
-      const lo = Math.round(layers[li - 1].velocity * 127) + 1;
-      const hi = li + 1 < layers.length ? Math.round(layers[li + 1].velocity * 127) - 1 : 127;
+      const layers = order(k).map((i) => k["velocity-layers"][i]);
+      if (!layers[rank]) continue;
+      const lo = Math.round(layers[rank - 1].velocity * 127) + 1;
+      const hi = rank + 1 < layers.length ? Math.round(layers[rank + 1].velocity * 127) - 1 : 127;
       const v = Math.min(hi, Math.max(lo, Math.round(value127)));
-      layers[li].velocity = Math.round((v / 127) * 1e7) / 1e7;
+      layers[rank].velocity = Math.round((v / 127) * 1e7) / 1e7;
     }
     touch();
   }
@@ -399,7 +433,7 @@ export const useEditStore = defineStore("edit", () => {
   async function tick() {
     try {
       const heads = await api.livePlayheads();
-      playheads.value = heads;
+      if (heads.length || playheads.value.length) playheads.value = heads;
       const newest = heads.reduce<Playhead | null>((a, h) => (!a || h.id > a.id ? h : a), null);
       if (newest && newest.id > lastId) {
         lastId = newest.id;
@@ -542,13 +576,21 @@ export const useEditStore = defineStore("edit", () => {
   }
 
   /** The cells sounding now ("zone-layer" → loudest level), to light them in the grid. */
-  const sounding = computed(() => {
+  /** Replaced only when a cell lights, goes out or its level moves by a tenth: the playheads change every 30 ms
+   *  while notes play, and the whole grid is drawn again each time this changes. */
+  const sounding = shallowRef(new Map<string, number>());
+  let soundingKey = "";
+  watch(playheads, (heads) => {
     const m = new Map<string, number>();
-    for (const h of playheads.value) {
+    for (const h of heads) {
       const k = `${h.zone}-${h.layer}`;
-      m.set(k, Math.max(m.get(k) ?? 0, h.level));
+      m.set(k, Math.max(m.get(k) ?? 0, Math.round(h.level * 10) / 10));
     }
-    return m;
+    const key = [...m].map(([k, v]) => `${k}:${v}`).sort().join(",");
+    if (key !== soundingKey) {
+      soundingKey = key;
+      sounding.value = m;
+    }
   });
 
   /** A note held 4 s on `slot` as it is now (its loop, saved or not). */
@@ -636,7 +678,7 @@ export const useEditStore = defineStore("edit", () => {
   return {
     opening, arming, levels, levelOf, levelOff, levelOutliers, comparing, tuning, checkingTuning, tuningOf, hasTuning, centsOf, tuningSure, checkTuning, detuned, retune, retuneAll, undo, redo, canUndo, canRedo, loopPoint, hearLoopPoint, stopLoopPoint,
     path, dir, multi, zoneIdx, zone, zones, layerCount, error, saved, dirty, applyToAllZones,
-    layerIdx, slotIdx, layer, slot, keyVelocity, select, armed, armError, activate, deactivate, follow, matchTimbre, minLoop, cursors, envelope, manual, isManual, resultOf, hasResult, markManual, applyLoopTo, loopTargets, sounding,
+    layerIdx, slotIdx, layer, slot, keyVelocity, order, rankOf, atRank, layerRank, sortedLayers, select, armed, armError, activate, deactivate, follow, matchTimbre, minLoop, cursors, envelope, manual, isManual, resultOf, hasResult, markManual, applyLoopTo, loopTargets, sounding,
     loopResults, findingLoops, loopError, loopedCount, loopSummary,
     load, infoFor, samplePath, touch, setThreshold, save, saveAs, play, findLoop, findAllLoops, playHeld,
   };

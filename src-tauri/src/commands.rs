@@ -1263,21 +1263,24 @@ pub fn disarm_live(state: State<'_, LiveState>) {
 
 /// Where the voices of the live instrument are in their samples (none when nothing is armed).
 #[tauri::command]
-pub fn live_playheads(state: State<'_, LiveState>) -> Vec<live::Playhead> {
-    state.tx.lock().unwrap().as_ref().map(|(_, out)| out.playheads()).unwrap_or_default()
+pub async fn live_playheads(state: State<'_, LiveState>) -> Result<Vec<live::Playhead>, String> {
+    Ok(state.tx.lock().unwrap().as_ref().map(|(_, out)| out.playheads()).unwrap_or_default())
 }
 
-/// A key of the computer keyboard: note on with `velocity` 1..127, note off with 0.
+/// A key of the computer keyboard: note on with `velocity` 1..127, note off with 0. `async` like the other live
+/// commands: a plain command runs on the main thread, and would wait while the window paints.
 #[tauri::command]
-pub fn live_note(state: State<'_, LiveState>, note: u8, velocity: u8) {
+pub async fn live_note(state: State<'_, LiveState>, note: u8, velocity: u8) -> Result<(), String> {
     let note = note.min(127);
     state.send(if velocity == 0 { LiveEvent::NoteOff { note } } else { LiveEvent::NoteOn { note, velocity: velocity.min(127) } });
+    Ok(())
 }
 
 /// Releases every note (the window lost the focus: key-ups would be missed).
 #[tauri::command]
-pub fn live_all_off(state: State<'_, LiveState>) {
+pub async fn live_all_off(state: State<'_, LiveState>) -> Result<(), String> {
     state.send(LiveEvent::AllOff);
+    Ok(())
 }
 
 use crate::midi_in::MidiState;

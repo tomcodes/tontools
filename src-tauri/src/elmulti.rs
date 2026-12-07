@@ -47,6 +47,17 @@ pub struct KeyZone {
     pub velocity_layers: Vec<VelocityLayer>,
 }
 
+impl KeyZone {
+    /// The layers softest first. Files written by Tontools list them that way, others (seen on the card)
+    /// loudest first; the sampler picks a layer by its threshold, so the order in the file does not matter
+    /// to it, and whatever groups or counts layers reads them in this order.
+    pub fn layers_by_velocity(&self) -> Vec<&VelocityLayer> {
+        let mut v: Vec<&VelocityLayer> = self.velocity_layers.iter().collect();
+        v.sort_by(|a, b| a.velocity.total_cmp(&b.velocity));
+        v
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct VelocityLayer {

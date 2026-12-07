@@ -62,8 +62,9 @@ function onKey(e: KeyboardEvent) {
   if (!dz && !dl) return;
   e.preventDefault();
   const zi = Math.max(0, Math.min(store.zones.length - 1, store.zoneIdx + dz));
+  // ↑ ↓ follow velocity order (the file may list the layers loudest first); ← → keep the position.
   const layers = store.zones[zi]["velocity-layers"].length;
-  const li = Math.max(0, Math.min(layers - 1, store.layerIdx + dl));
+  const li = store.atRank(store.zones[zi], Math.max(0, Math.min(layers - 1, store.layerRank + dl))) ?? 0;
   if (zi === store.zoneIdx && li === store.layerIdx) return;
   store.select(zi, li);
   if (loops(store.slot)) void store.hearLoopPoint(store.slot!);
@@ -148,10 +149,6 @@ const rows = computed(() => Array.from({ length: maxLayers.value }, (_, i) => ma
 type Status = "good" | "fair" | "poor" | "none" | "looped" | "off";
 /** Slots whose sample is still being decoded when the file opens: they pulse in the grid until it is in. */
 const pending = computed(() => new Set(store.arming?.pending ?? []));
-const loadingAt = (zi: number, li: number) => {
-  const s = slotAt(zi, li);
-  return !!s && pending.value.has(s.sample);
-};
 function statusOf(slot: SampleSlot | undefined): Status {
   if (!slot) return "off";
   if (store.hasResult(slot)) {
@@ -170,35 +167,61 @@ const STATUS: Record<Status, { cls: string; text: string }> = {
   off: { cls: "bg-bg-3", text: "no loop" },
 };
 const LEGEND: Status[] = ["off", "looped", "good", "fair", "poor", "none"];
-const slotAt = (zi: number, li: number) => store.zones[zi]?.["velocity-layers"][li]?.["sample-slots"][0];
-/** Thresholds (0..127) of layer `li` across the key zones that have it. */
-function thresholds(li: number): number[] {
-  return [...new Set(store.zones.filter((z) => z["velocity-layers"][li]).map((z) => Math.round(z["velocity-layers"][li].velocity * 127)))];
+/** One cell of the grid. Rows are positions in velocity order (0 = softest), whatever order the file lists the
+ *  layers in; `fi` = the layer's index in the file. */
+interface Cell {
+  fi: number;
+  /** The velocities (1..127) that play it: its threshold to just under the next one; the softest layer also takes
+   *  the velocities under its threshold. */
+  range: string;
+  cls: string;
+  manual: boolean;
+  title: string;
 }
-/** A row's label: the layer's threshold, "*" when the key zones differ (the shown zone's then, else the lowest). */
-function rowLabel(li: number): string {
-  const t = thresholds(li);
-  const own = store.zone?.["velocity-layers"][li];
-  const v = own ? Math.round(own.velocity * 127) : Math.min(...t);
-  return `≥${v}${t.length > 1 ? "*" : ""}`;
+/** The whole grid, `grid[row][zone]`, made once per change of the multi-sample (or of the loops found, the
+ *  loading): the voices redraw the grid every 30 ms while notes play, and each cell must then cost a lookup. */
+const grid = computed<(Cell | null)[][]>(() => {
+  const out: (Cell | null)[][] = Array.from({ length: maxLayers.value }, () => []);
+  store.zones.forEach((z, zi) => {
+    const layers = z["velocity-layers"];
+    const ord = store.order(z);
+    const thr = ord.map((i) => Math.round(layers[i].velocity * 127));
+    for (let r = 0; r < maxLayers.value; r++) {
+      const fi = ord[r];
+      if (fi === undefined) {
+        out[r][zi] = null;
+        continue;
+      }
+      const lo = r === 0 ? 1 : Math.max(1, thr[r]);
+      const hi = r + 1 < thr.length ? Math.max(lo, thr[r + 1] - 1) : 127;
+      const range = lo === hi ? `${lo}` : `${lo}-${hi}`;
+      const s = layers[fi]["sample-slots"][0];
+      const loading = !!s && pending.value.has(s.sample);
+      const manual = !!s && store.isManual(s);
+      const status = statusOf(s);
+      out[r][zi] = {
+        fi,
+        range,
+        manual,
+        cls: loading ? "border border-dashed border-fg-dim animate-pulse" : STATUS[status].cls,
+        title: `${noteName(z.pitch)} · velocity ${range}\n${s?.sample ?? "empty"} · ${loading ? "loading" : STATUS[status].text}${manual ? " · edited by hand" : ""}`,
+      };
+    }
+  });
+  return out;
+});
+/** The velocities of row `r` across the key zones that have it. */
+const rowRanges = computed(() => grid.value.map((row) => [...new Set(row.filter((c): c is Cell => !!c).map((c) => c.range))]));
+/** A row's label: its velocity range, the shown zone's ("*" when the key zones differ). */
+function rowLabel(r: number): string {
+  const all = rowRanges.value[r] ?? [];
+  return `${grid.value[r]?.[store.zoneIdx]?.range ?? all[0] ?? ""}${all.length > 1 ? "*" : ""}`;
 }
-function rowTitle(li: number): string {
-  const t = thresholds(li);
-  return t.length > 1
-    ? `Velocity layer ${li + 1}: its threshold differs between key zones (${t.sort((a, b) => a - b).map((v) => `≥${v}`).join(", ")}); each cell shows its own`
-    : `Velocity layer ${li + 1}: played from velocity ${t[0]}`;
-}
-const isManual = (zi: number, li: number) => {
-  const s = slotAt(zi, li);
-  return !!s && store.isManual(s);
-};
-function cellTitle(zi: number, li: number) {
-  const z = store.zones[zi];
-  const l = z["velocity-layers"][li];
-  const s = l["sample-slots"][0];
-  const hand = s && store.isManual(s) ? " · edited by hand" : "";
-  const state = loadingAt(zi, li) ? "loading" : STATUS[statusOf(s)].text;
-  return `${noteName(z.pitch)} · velocity ≥ ${Math.round(l.velocity * 127)}\n${s?.sample ?? "empty"} · ${state}${hand}`;
+function rowTitle(r: number): string {
+  const all = rowRanges.value[r] ?? [];
+  return all.length > 1
+    ? `The velocities that play this row differ between key zones (${all.join(", ")}); the label shows the selected key zone's`
+    : `Played by velocities ${all[0]}`;
 }
 </script>
 
@@ -334,31 +357,34 @@ function cellTitle(zi: number, li: number) {
           <div class="overflow-auto">
             <table class="border-separate border-spacing-0.5">
               <tbody>
+                <tr>
+                  <th class="font-medium text-[10px] text-fg-dim pr-1.5 text-right uppercase tracking-[.04em]">velocity</th>
+                </tr>
                 <tr v-for="li in rows" :key="li">
                   <th
                     class="font-medium text-[11px] pr-1.5 text-right whitespace-nowrap tabular-nums"
-                    :class="li === store.layerIdx ? 'text-fg font-semibold' : 'text-fg-dim'"
+                    :class="li === store.layerRank ? 'text-fg font-semibold' : 'text-fg-dim'"
                     :title="rowTitle(li)"
-                  >{{ li + 1 }} <span class="opacity-70">{{ rowLabel(li) }}</span></th>
+                  >{{ rowLabel(li) }}</th>
                   <td
-                    v-for="(z, zi) in store.zones"
-                    :key="z.pitch"
+                    v-for="(c, zi) in grid[li]"
+                    :key="store.zones[zi].pitch"
                     class="w-[22px] min-w-[22px] h-[18px] rounded-[3px] relative p-0"
                     :class="[
-                      z['velocity-layers'][li] ? ['cursor-pointer hover:outline hover:outline-1 hover:outline-fg', loadingAt(zi, li) ? 'border border-dashed border-fg-dim animate-pulse' : STATUS[statusOf(slotAt(zi, li))].cls] : '',
-                      zi === store.zoneIdx && li === store.layerIdx ? 'outline-[3px] outline-accent outline-offset-1 z-10' : '',
-                      (zi === store.zoneIdx || li === store.layerIdx) && z['velocity-layers'][li] ? '' : 'opacity-80',
+                      c ? ['cursor-pointer hover:outline hover:outline-1 hover:outline-fg', c.cls] : '',
+                      zi === store.zoneIdx && li === store.layerRank ? 'outline-[3px] outline-accent outline-offset-1 z-10' : '',
+                      (zi === store.zoneIdx || li === store.layerRank) && c ? '' : 'opacity-80',
                     ]"
-                    :title="z['velocity-layers'][li] ? cellTitle(zi, li) : ''"
-                    @click="z['velocity-layers'][li] && store.select(zi, li)"
+                    :title="c?.title ?? ''"
+                    @click="c && store.select(zi, c.fi)"
                   >
                     <!-- Sounding: lit while the note plays, fading over the release -->
                     <div
-                      v-if="store.sounding.has(`${zi}-${li}`)"
+                      v-if="c && store.sounding.has(`${zi}-${c.fi}`)"
                       class="absolute inset-0 rounded-[3px] border-2 border-fg flex items-center justify-center pointer-events-none"
-                      :style="{ opacity: 0.3 + 0.7 * (store.sounding.get(`${zi}-${li}`) ?? 0) }"
-                    ><span v-if="!isManual(zi, li)" class="w-1.5 h-1.5 rounded-full bg-fg"></span></div>
-                    <div v-if="isManual(zi, li)" class="relative w-full h-full flex items-center justify-center">
+                      :style="{ opacity: 0.3 + 0.7 * (store.sounding.get(`${zi}-${c.fi}`) ?? 0) }"
+                    ><span v-if="!c.manual" class="w-1.5 h-1.5 rounded-full bg-fg"></span></div>
+                    <div v-if="c?.manual" class="relative w-full h-full flex items-center justify-center">
                       <Pencil class="w-2.5 h-2.5 text-fg" :stroke-width="3" />
                     </div>
                   </td>
@@ -398,7 +424,7 @@ function cellTitle(zi: number, li: number) {
             <span class="inline-flex items-center gap-1"><Pencil class="w-3 h-3 text-fg" :stroke-width="3" />edited by hand ({{ store.manual.size }})</span>
             <span class="inline-flex items-center gap-1"><span class="w-3 h-3 rounded-[3px] outline-2 outline-accent"></span>shown</span>
             <span class="inline-flex items-center gap-1"><span class="w-3 h-3 rounded-[3px] border-2 border-fg flex items-center justify-center"><span class="w-1 h-1 rounded-full bg-fg"></span></span>playing</span>
-            <span>· key zones across, velocity layers up (number and threshold on the left)</span>
+            <span>· key zones across, velocity up (the velocities that play each row on the left)</span>
           </div>
           <div class="text-fg-dim text-[12px]">
             <kbd class="px-1 rounded border border-line text-fg font-sans">←</kbd> <kbd class="px-1 rounded border border-line text-fg font-sans">→</kbd> key zones, <kbd class="px-1 rounded border border-line text-fg font-sans">↑</kbd> <kbd class="px-1 rounded border border-line text-fg font-sans">↓</kbd> velocity layers: each slot's loop point plays as you reach it.
@@ -408,8 +434,7 @@ function cellTitle(zi: number, li: number) {
 
         <div class="panel flex flex-col gap-2.5" v-if="store.slot">
           <h3>
-            {{ noteName(store.zone.pitch) }} · velocity ≥ {{ Math.round((store.layer?.velocity ?? 0) * 127) }}
-            <span class="text-fg-dim normal-case tracking-normal">(layer {{ store.layerIdx + 1 }} of {{ store.layerCount }})</span>
+            {{ noteName(store.zone.pitch) }} · velocity {{ grid[store.layerRank]?.[store.zoneIdx]?.range }}
           </h3>
           <div class="flex gap-1 flex-wrap" v-if="(store.layer?.['sample-slots'].length ?? 0) > 1">
             <button
@@ -457,7 +482,7 @@ function cellTitle(zi: number, li: number) {
                 {{ store.levelOff(store.zone)! >= 0 ? "louder" : "softer" }}</span>
               than the key zones around it</template>.
           </div>
-          <VelocityBar :layers="store.zone['velocity-layers']" @move="store.setThreshold" />
+          <VelocityBar :layers="store.sortedLayers" @move="store.setThreshold" />
           <label class="text-fg-dim flex items-center gap-2 cursor-pointer"><input type="checkbox" v-model="store.applyToAllZones" /> Apply to every key zone with the same layer count ({{ store.layerCount }})</label>
         </div>
 
@@ -468,7 +493,7 @@ function cellTitle(zi: number, li: number) {
               text="Which key zone each key plays, and how far its sample is pitched up (bar up) or down (bar down) to get there. Assumed as Preview and the keyboard play it: the nearest key zone, a tie to the lower one. Elektron does not document the Tonverk's rule. Click a key to show its key zone."
             />
           </h3>
-          <KeyMap :zones="store.zones" :selected="store.zoneIdx" @select="(zi) => store.select(zi, Math.min(store.layerIdx, store.zones[zi]['velocity-layers'].length - 1))" />
+          <KeyMap :zones="store.zones" :selected="store.zoneIdx" @select="(zi) => store.select(zi, store.atRank(store.zones[zi], Math.min(store.layerRank, store.zones[zi]['velocity-layers'].length - 1)) ?? 0)" />
         </div>
       </div>
       <div class="panel text-fg-dim flex-1" v-else>Open a .elmulti file to edit it.</div>

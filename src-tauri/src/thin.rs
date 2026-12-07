@@ -201,17 +201,20 @@ pub fn pick_layers(l: usize, m: usize) -> Vec<(usize, usize)> {
         .collect()
 }
 
+/// The groups are made in velocity order (a file may list its layers loudest first); the result is written
+/// softest first.
 fn reduce_zone(zone: &KeyZone, layers: u8) -> KeyZone {
-    let picks = pick_layers(zone.velocity_layers.len(), layers as usize);
+    let sorted = zone.layers_by_velocity();
+    let picks = pick_layers(sorted.len(), layers as usize);
     KeyZone {
         pitch: zone.pitch,
         key_center: zone.key_center,
         velocity_layers: picks
             .into_iter()
             .map(|(t, s)| VelocityLayer {
-                velocity: zone.velocity_layers[t].velocity,
-                strategy: zone.velocity_layers[s].strategy.clone(),
-                sample_slots: zone.velocity_layers[s].sample_slots.clone(),
+                velocity: sorted[t].velocity,
+                strategy: sorted[s].strategy.clone(),
+                sample_slots: sorted[s].sample_slots.clone(),
             })
             .collect(),
     }
@@ -254,8 +257,8 @@ pub fn plan(multi: &ElMulti, dir: &Path, options: ThinOptions) -> ThinPlan {
                 note_name: note_name(z.pitch),
                 kept,
                 layers: z
-                    .velocity_layers
-                    .iter()
+                    .layers_by_velocity()
+                    .into_iter()
                     .enumerate()
                     .map(|(li, l)| ThinLayer { velocity: l.velocity, kept: kept && picks.contains(&li) })
                     .collect(),
@@ -413,6 +416,16 @@ mod tests {
         assert_eq!(layers[2].velocity, m.key_zones[0].velocity_layers[4].velocity);
         let samples: Vec<&str> = layers.iter().map(|l| l.sample_slots[0].sample.as_str()).collect();
         assert_eq!(samples, vec!["Big_C4_v040.wav", "Big_C4_v080.wav", "Big_C4_v127.wav"]);
+
+        // The same zones listed loudest first, as some files on the card are: the same result.
+        let mut desc = m.clone();
+        for z in &mut desc.key_zones {
+            z.velocity_layers.reverse();
+        }
+        assert_eq!(reduce(&desc, ThinOptions { step: 4, layers: 3 }), r);
+        let p = plan(&desc, Path::new("/nonexistent"), ThinOptions { step: 4, layers: 3 });
+        assert_eq!(p.zones[0].layers.iter().map(|l| l.kept).collect::<Vec<_>>(), vec![false, true, false, true, false, true]);
+        assert!(p.zones[0].layers.windows(2).all(|w| w[0].velocity < w[1].velocity), "softest first");
     }
 
     fn tmp(name: &str) -> PathBuf {

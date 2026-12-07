@@ -164,7 +164,9 @@ and levels, **Normalize…** (3e), **Lighter copy…** (3c); the left column kee
    (`.tontools-part` then rename) after `require_writable`. One sample slot is shown at a time, picked in a grid (key zones across, velocity layers up, coloured by
    loop state and Find Loop's verdict, a pencil on the slots whose loop was changed by hand since the file was opened,
    `store.manual` by slot (raw object, not file: one file may sit in many slots; Find Loop results too), set by `markManual` from the fields and handles, cleared by Find Loop;
-   rows named by layer number and threshold ("≥51", "*" when the key zones differ, each cell's own in its tooltip),
+   rows named by the velocities that play them, under a "velocity" heading ("95-126", "127", the softest from 1
+   since it also takes what is under its threshold; "*" when the key zones differ, the selected zone's shown, each cell's
+   own in its tooltip; the shown slot titled "C3 · velocity 95-126"),
    the shown cell outlined in accent with its row and column names bold, the cells sounding framed with a dot
    (`store.sounding`, from the playheads, faded over the release); `store.select(zone, layer, slot)`): `components/SampleEditor.vue` holds
    `components/LoopWaveform.vue`, the waveform (`slot_peaks(path, from, to, points)`, min / max per column, one
@@ -176,7 +178,7 @@ and levels, **Normalize…** (3e), **Lighter copy…** (3c); the left column kee
    with the crossfade applied as `SlotPlayer` plays it, then the loop start. Decoded slots stay in the managed
    `slot_audio::EditCache` (emptied when another folder opens). **Play**: `components/LiveKeyboard.vue` (computer
    keyboard as in Samples, octave keys, clickable, MIDI notes lit; dots on the key zones, the shown zone outlined,
-   the first key always C3 when Edit opens, moved only by the octave keys / buttons; velocity = middle of the shown layer's range) plays the multi-sample as it
+   the first key always C3 when Edit opens, moved only by the octave keys / buttons; the slot shown on opening = key zone 0's layer that velocity 100 plays; velocity = 100 when the shown layer takes it, else the middle of its range) plays the multi-sample as it
    is on screen: `arm_elmulti(dir, multi)` on opening (the decoding reported as `edit-arm-progress` { done, total, pending } about every 100 ms, `total` = every file
    the multi-sample plays, those already decoded, such as the slot shown, counted as done from the start, `pending` = the `sample` names still to decode, shown as a "Loading the samples" bar above the grid and as dashed, pulsing cells in it, "loading" in the legend) and at most every 60 ms while it changes (the instrument
    swapped on the live output, no gap; a voice still on the same decoded sample takes the new loop and trims at
@@ -219,7 +221,8 @@ and levels, **Normalize…** (3e), **Lighter copy…** (3c); the left column kee
 3b. **Preview** — auditions a multi-sample through ready-made note sequences. `templates.rs` builds a sequence
    (`keys`, `bass`, `pads`, `chromatic`, `velocity_ramp`; `NoteEvent { beat, note, velocity, beats }`) for the
    multi-sample's pitch range, folding notes by octaves into it. `sampler.rs` renders it offline to stereo 48 kHz:
-   nearest key zone by pitch (tie → lower), highest velocity layer whose `velocity` ≤ vel/127, first sample slot,
+   nearest key zone by pitch (tie → lower), highest velocity layer whose `velocity` ≤ vel/127 (the softest under the
+   lowest threshold, wherever the file lists it), first sample slot,
    cubic resampling by `2^((note − key_center)/12)`, trims, `Forward` loops with crossfade and
    keep-looping-on-release, linear release, peak scaled to 0.89 when it would clip. Slots are loaded on demand
    (decoded by symphonia: hound refuses the factory library's data chunks one byte too long)
@@ -658,7 +661,8 @@ plan 44 ms, Relink 13 ms; at the next launch, a first check 20 ms instead of 330
   rounded to 7 decimals. For 8/16/24: `0.0`, `0.0944882`, `0.1574803`.
 - **Commands never block the window**: a plain `fn` Tauri command runs on the main thread, which also paints the
   UI. Anything that reads the disk is an `async` command wrapping its work in `blocking(…)` (`commands.rs`,
-  `spawn_blocking`); long jobs run in a thread and emit progress events. The Project Inspector shows its screen
+  `spawn_blocking`); long jobs run in a thread and emit progress events. The live keyboard's commands (`live_note`, `live_all_off`,
+  `live_playheads`) are `async` too, though instant: a note must never wait while the window paints. The Project Inspector shows its screen
   at once, lists the projects, then reads the device's working copy (`active_project`) and the opened project
   (`inspect_project`) with a progress bar (`project-progress` { phase, done, total } in bytes of SST files, one event
   per percent).
@@ -700,7 +704,11 @@ sample = 'fichier.wav'
 loop-mode = 'Off'
 ```
 
-`velocity` = lower bound of the layer (0..1). Key zones ascend by pitch, layers ascend by velocity.
+`velocity` = lower bound of the layer (0..1). Key zones ascend by pitch; Tontools writes layers ascending by velocity,
+but files on the card may list them loudest first (and the softest may start above 0): everything reads them by
+threshold, never by position (`KeyZone::layers_by_velocity` for Thin Out and Normalize, `order` / `atRank` /
+`layerRank` in `stores/edit.ts` for Edit's grid rows, keyboard velocity, ↑ ↓, threshold handles and tuning check;
+the file keeps its order on save).
 Optional sample-slot fields: `loop-mode` (`'Forward'`|`'Off'`), `loop-start`, `loop-end`, `loop-crossfade`
 (integers, in samples), `keep-looping-on-release` (bool), `trim-start`, `trim-end`.
 Implementation: `src-tauri/src/elmulti.rs` — serde structs + `toml` to read, `toml_edit` to write
