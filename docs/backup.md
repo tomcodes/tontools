@@ -3,6 +3,8 @@
 Mirrors the whole card into one folder on your computer, with the same layout: `User`, `Elektron`, the Tonverk's
 hidden system folder, everything.
 
+![Backup](images/backup.png)
+
 - The same folder is used every time: only the files that changed are copied, so later backups are quick.
 - Before copying, a preview lists what will be copied (new and modified files, as a folder tree) and the files that are
   in the backup but no longer on the card.

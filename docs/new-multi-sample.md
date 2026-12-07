@@ -4,6 +4,8 @@ Turns a VST (or any instrument in your DAW) into a multi-sample on the Tonverk's
 writes a MIDI file; your DAW plays it through the instrument and renders one long audio file; Tontools cuts that file
 into one sample per note and velocity, and writes the multi-sample.
 
+![New Multi-sample, Settings step](images/new-multi-sample.png)
+
 One screen, three steps.
 
 ## 1. Settings

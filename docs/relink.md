@@ -5,6 +5,8 @@
 When a sample is moved or renamed on the card, the projects that use it can no longer find it. This tool lists every
 project with missing samples or wavetables and points them at the right files.
 
+![Relink Missing Files](images/relink.png)
+
 - Each missing file starts on its likeliest file of the same name found on the card. Pick another one, "Choose a file
   on the card…", or "Leave it missing".
 - Missing files that were in the same folder (the samples of a multi-sample, a pack) are grouped: pick the folder they

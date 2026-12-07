@@ -3,6 +3,8 @@
 Browse and play every sample on the card, yours (`User`) and the factory library (`Elektron`), like Ableton Live's
 browser. "Choose folder…" browses any other folder on your computer.
 
+![Samples](images/samples.png)
+
 ## Browsing
 
 One tree, folders and files mixed in natural order ("Kick 2" before "Kick 10"). With the keyboard:

@@ -4,6 +4,8 @@ A diagnosis of the card. It runs by itself once the card is read, and again when
 outcome on the Health Check entry ("All good", "N warnings", "N errors"). It never changes anything: each finding links
 to the tool that fixes it.
 
+![Health Check](images/health-check.png)
+
 ## What it looks at
 
 - **Projects**: samples and wavetables a project uses that are not on the card (and where they play: "A02 track 5"),

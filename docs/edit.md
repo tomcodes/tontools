@@ -3,6 +3,8 @@
 Opens a multi-sample (`.elmulti`) and lets you change it: loops, velocity layer thresholds, key centers, its name.
 Nothing is written until you save. Normalize and a lighter copy are actions of Edit too.
 
+![Edit](images/edit.png)
+
 Open a file by dropping it or clicking the file box. The bar at the top shows the multi-sample, whether it has changes
 not saved yet, undo / redo (Ctrl+Z, Ctrl+Shift+Z) and **Save as…**, then the actions on the whole multi-sample.
 

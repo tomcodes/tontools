@@ -2,6 +2,8 @@
 
 Draws drum kits at random from the one-shots on the card, plays them, and saves the one you like as a drum set.
 
+![Kit Generator](images/kit-generator.png)
+
 ## Drawing kits
 
 - **Drums** mode: each of the 8 pads draws from a role (kick, snare, clap, rim, closed hat, open hat, tom, cymbal,

@@ -7,6 +7,8 @@ one-shots, and looks after the Tonverk's SD card: health check, sample browser, 
 
 Everything runs locally: no data leaves your computer, and the card is only written to when you ask.
 
+![Tontools Home](docs/images/home.png)
+
 **[Download the latest version](https://github.com/tomcodes/tontools/releases/latest)**: `.exe` or `.msi` for Windows,
 `.dmg` for macOS (Apple Silicon and Intel), `.AppImage`, `.deb` or `.rpm` for Linux.
 See [Getting started](docs/getting-started.md) for installing (macOS needs one extra step) and finding your way around.

@@ -26,6 +26,8 @@ package for your distribution.
 Tontools opens on **Home**: the tools in two parts, **Create** (multi-samples, drum kits) and **SD Card** (inspect,
 fix, backup). Hover a tool to read what it does. The top bar shows where you are; click **Tontools** to come back.
 
+![Home](images/home.png)
+
 - Tools marked **Experimental** work but have not been fully checked on the Tonverk yet: their screen says so.
 - Tools marked **Writes to the card** change files on it. They are dimmed while the card is write-protected.
 

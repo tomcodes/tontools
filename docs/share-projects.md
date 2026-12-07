@@ -6,6 +6,8 @@ Makes a zip of a few projects and every sample, wavetable and multi-sample they 
 Whoever receives it copies its content to the root of their card and opens the projects. Useful for lessons,
 collaborations, or asking for help on a track. Nothing on your card changes.
 
+![Share Projects](images/share-projects.png)
+
 ## Making the zip
 
 1. Tick the projects to share. Each shows its size and how many files it uses.
