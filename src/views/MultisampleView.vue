@@ -5,6 +5,7 @@ import { ask, open } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { useGenerateStore } from "../stores/generate";
 import { useSliceStore } from "../stores/slice";
+import { useNormalizeStore } from "../stores/normalize";
 import { useCardStore } from "../stores/card";
 import { useEditStore } from "../stores/edit";
 import { openTool } from "../nav";
@@ -23,6 +24,8 @@ import type { Job } from "../types";
 const store = useMultisampleStore();
 const settings = useGenerateStore();
 const slice = useSliceStore();
+const normalize = useNormalizeStore();
+const formatGain = (db: number) => `${db > 0 ? "+" : ""}${db.toFixed(1)} dB`;
 const card = useCardStore();
 onMounted(store.init);
 
@@ -315,16 +318,36 @@ async function pickFolder() {
                 <button :disabled="slice.running" @click="pickFolder"><FolderOpen class="icon" />Choose folder…</button>
                 <button v-if="store.customParent && card.root && !card.readOnly" :disabled="slice.running" @click="store.customParent = null">Back to the card</button>
               </div>
+              <label class="flex gap-2 items-start">
+                <input type="checkbox" class="mt-[3px]" v-model="slice.normalize" :disabled="slice.running || sliced" />
+                <span>
+                  Normalize the samples
+                  <span class="block text-fg-dim text-[12px]">
+                    {{ normalize.mode === "whole" ? "One gain for everything" : "The loudest note of each velocity layer" }} brought to
+                    {{ normalize.options.target_db.toFixed(1) }} dBFS, as set in Edit's Normalize.
+                  </span>
+                </span>
+              </label>
               <div class="flex mt-1">
                 <button class="primary" :disabled="!slice.ready || !store.parentDir || sliced" @click="store.startSlice()">
-                  <Scissors class="icon" />{{ slice.running ? `Slicing ${slice.done} / ${slice.total}` : "Slice" }}
+                  <Scissors class="icon" />{{
+                    slice.normalizing
+                      ? `${slice.normalizing.phase === "Measuring" ? "Measuring" : "Normalizing"} ${slice.normalizing.done} / ${slice.normalizing.total}`
+                      : slice.running
+                        ? `Slicing ${slice.done} / ${slice.total}`
+                        : "Slice"
+                  }}
                 </button>
               </div>
               <div class="msg msg-err" v-if="slice.error">{{ slice.error }}</div>
               <div class="msg msg-ok flex flex-col gap-1" v-if="slice.summary">
                 <div>{{ slice.summary.ok }} OK · {{ slice.summary.silence }} silent · {{ slice.summary.clipped }} clipped · {{ slice.summary.errors }} errors</div>
+                <div v-if="slice.summary.normalize_gain_db">
+                  Normalized: {{ formatGain(slice.summary.normalize_gain_db[0]) }}<template v-if="slice.summary.normalize_gain_db[1] !== slice.summary.normalize_gain_db[0]"> to {{ formatGain(slice.summary.normalize_gain_db[1]) }}</template>
+                </div>
                 <div class="tabular-nums break-all">{{ slice.summary.elmulti_path }}</div>
               </div>
+              <div class="msg msg-warn" v-if="slice.summary?.normalize_error">Not normalized: {{ slice.summary.normalize_error }}</div>
               <button class="justify-start" v-if="sliced" @click="store.startNew()"><Plus class="icon" />New multi-sample</button>
             </div>
           </div>

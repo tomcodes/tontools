@@ -32,6 +32,7 @@ pub mod slice;
 pub mod sst;
 pub mod storage;
 pub mod templates;
+pub mod normalize;
 pub mod thin;
 pub mod tvpst;
 pub mod wal;
@@ -161,6 +162,9 @@ pub fn run() {
             commands::replay_preview,
             commands::seek_preview,
             commands::export_preview,
+            commands::inspect_normalize,
+            commands::plan_normalize,
+            commands::start_normalize,
             commands::thin_levels,
             commands::inspect_thin,
             commands::plan_thin,

@@ -20,6 +20,9 @@ cd src-tauri && cargo test
 pnpm tauri build    # native binary + packages in src-tauri/target/release/bundle/
 ```
 
+The dev build optimises the libraries (`[profile.dev.package."*"] opt-level = 3` in `Cargo.toml`): unoptimised,
+symphonia decoded a 480-sample piano in ~50 s instead of ~10 s (release: ~2 s).
+
 ## Home and the tool registry
 
 The app opens on a **Home** screen in two parts on the same three columns: **Create** (Multi-samples, its tools in
@@ -32,7 +35,7 @@ with an "Experimental" badge, and `App.vue` opens their screen with a warning ba
 when the tool `writes`). Home is built from `src/tools.ts` (`TOOLS`): to add a feature, add an entry there and a view branch in
 `App.vue`. There are no tool tabs: the top bar shows "Tontools / <group> / <tool>" and the brand goes back to Home.
 Groups (`TOOL_GROUPS`, each with a one-line `hint` under its title): **Multi-samples** (New Multi-sample → Edit /
-Preview → Thin Out, `step` = position in that workflow), **Drum kits** (Kit Generator), **SD Card · Inspect** (read only: Health Check, Samples, Storage Report, Projects),
+Preview, `step` = position in that workflow; Normalize and Thin Out are dialogs of Edit), **Drum kits** (Kit Generator), **SD Card · Inspect** (read only: Health Check, Samples, Storage Report, Projects),
 **SD Card · Fix** (write to the card: Clean Up, Convert to 48 kHz, Rename & Relink), **SD Card · Backup** (Backup,
 Restore). A tool that changes the card has `writes: true`: Home badges it "Writes to the card" and dims it with
 "Card is write-protected" while `card.readOnly`. The Health Check is a diagnosis only: its findings link to the tool
@@ -75,7 +78,10 @@ none), drawn in the Lucide style.
    readable and lasting at least the last note-off (any rate: Slice says why it refuses one); it is opened in Slice at
    once, never twice unchanged), **Slice** (drop the WAV, or the one picked up from the export folder; output into
    `<card>/User/Multi-sampled Instruments/<Name>/` unless the card is missing / read-only or a folder was picked;
-   `start_slice` refuses an existing output folder). The user never handles the MIDI or the plan: "Save and render in your DAW" (under the name; Enter in the field does the same) calls
+   `start_slice` refuses an existing output folder; a "Normalize the samples" checkbox, localStorage
+   `tontools.sliceNormalize`, off by default, passes Normalize's mode and target as `normalize` and the new samples are
+   normalized in place once sliced, `slice-normalize-progress` meanwhile, the result in `SliceSummary.normalize_gain_db`
+   or `normalize_error`). The user never handles the MIDI or the plan: "Save and render in your DAW" (under the name; Enter in the field does the same) calls
    `create_job(params, name)`, which writes `<Name>.mid` (sanitized), `plan.json` and `job.json` `{ name, created, sliced }`
    into `<app data dir>/multi-samples/<id>/` (through `<id>.tontools-part`); `list_jobs` (newest first) feeds the
    "In progress" and "History" lists on the left, `delete_job(id)`; the open job id is kept in localStorage and reopened
@@ -132,7 +138,9 @@ none), drawn in the Lucide style.
    Slicing runs in a thread (`start_slice`) and emits `slice-progress` (SlotResult) then `slice-done`.
    Statuses: `ok`, `silence`, `clipped`, `error`. Clicking a cell auditions the sample (rodio, dedicated audio thread).
    Output: `<Name>/<Name>_<NoteName>_v<vel:03>.wav` + `<Name>/<Name>.elmulti`. The name is sanitized (spaces → `_`).
-3. **Edit** — opens a `.elmulti`, **undo / redo** (Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y, buttons next to Save as…: JSON
+3. **Edit** — opens a `.elmulti`; once open, an **action bar** at the top shows its name and size, "changes not saved
+yet", undo / redo and Save as…, then the actions on the whole multi-sample, each with an ⓘ: Find loops, Check tuning
+and levels, **Normalize…** (3e), **Lighter copy…** (3c); the left column keeps their settings and results. **undo / redo** (Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y, buttons next to Save as…: JSON
    snapshots of the multi-sample once it has been still 400 ms, 200 at most; Find loops for every slot and a copied loop
    are one step (`batch`); undoing writes the snapshot back into the same objects, so the selection, marks and results
    keep their slots), **Check tuning and levels** (`measure_tuning(path, trims, key_center)` and `measure_level(path, trims)`, `tuning.rs`: each key zone's loudest
@@ -169,7 +177,8 @@ none), drawn in the Lucide style.
    `slot_audio::EditCache` (emptied when another folder opens). **Play**: `components/LiveKeyboard.vue` (computer
    keyboard as in Samples, octave keys, clickable, MIDI notes lit; dots on the key zones, the shown zone outlined,
    the first key always C3 when Edit opens, moved only by the octave keys / buttons; velocity = middle of the shown layer's range) plays the multi-sample as it
-   is on screen: `arm_elmulti(dir, multi)` on opening (the samples not decoded yet reported as `edit-arm-progress` { done, total } about every 100 ms, shown as a "Loading the samples" bar above the grid) and at most every 60 ms while it changes (the instrument
+   is on screen: `arm_elmulti(dir, multi)` on opening (the decoding reported as `edit-arm-progress` { done, total, pending } about every 100 ms, `total` = every file
+   the multi-sample plays, those already decoded, such as the slot shown, counted as done from the start, `pending` = the `sample` names still to decode, shown as a "Loading the samples" bar above the grid and as dashed, pulsing cells in it, "loading" in the legend) and at most every 60 ms while it changes (the instrument
    swapped on the live output, no gap; a voice still on the same decoded sample takes the new loop and trims at
    once, `SlotPlayer::retarget`, brought back into the loop when past its end), `disarm_live` on leaving. Playheads: the live source publishes every voice
    (`live::Playhead { id, note, velocity, zone, layer, slot, frame, held, level }`, every 32 frames, `try_lock` so
@@ -225,7 +234,8 @@ none), drawn in the Lucide style.
    `export_preview(path)`. The device's exact mapping rules are undocumented: these are assumptions, stated in
    the view.
 
-3c. **Thin Out** — derives a lighter multi-sample from a heavy `.elmulti` without re-rendering (`thin.rs`).
+3c. **Thin Out** ("Save a lighter copy…" in Edit, `components/ThinDialog.vue` over `stores/thin.ts`; no tool of its own) —
+   derives a lighter multi-sample from the `.elmulti` opened in Edit without re-rendering (`thin.rs`); Edit then opens the copy.
    A reduction = `ThinOptions { step, layers }`, the same two numbers as the Generate detail levels, so the
    built-in ladder (`thin::levels()`, derived from `presets::builtin_presets()`, XLite → XHigh) is offered as
    "levels"; levels finer than the source are greyed out, and "Custom" exposes the two numbers. Key zones: for
@@ -239,6 +249,27 @@ none), drawn in the Lucide style.
    missing), `plan_thin(path, options)` → `ThinPlan` (per zone / layer `kept` flags for the preview grid, counts,
    bytes), `start_thin(path, options, parent, name)` (thread; `thin-progress` { done, total, file } then
    `thin-done`).
+
+3e. **Normalize** ("Normalize…" in Edit, `components/NormalizeDialog.vue` over `stores/normalize.ts`, `normalize.rs`;
+   no tool of its own) — brings a multi-sample's loudest peak to a
+   target (−0.3 dBFS by default) without changing how loud its notes are next to each other. Modes (`NormalizeMode`):
+   `per_layer` (one gain per velocity layer, layer n = the n-th layer of every key zone: its loudest note reaches the
+   target, the notes of a layer keep their levels, soft layers come up to the loud ones) and `whole` (one gain for
+   everything). Mode and target kept in localStorage `tontools.normalize`, shared with the option of Slice. A peak is
+   measured on the whole file (trims included, so nothing clips); a file played by several layers takes the smallest of
+   their gains (`shared`); a gain under 0.1 dB is not applied. Samples rewritten with the same channels, rate, bit depth
+   and format (TPDF dither at ≤ 16 bits), metadata chunks carried over as they are; WAV only (hound). Output
+   (`NormalizeOutput`): `new_folder` (`<parent>/<Name>/`, "<name> NORM" by default, samples renamed to the new prefix as
+   Thin Out does, refused when it exists or sits inside the source) or `in_place` (files replaced through
+   `.tontools-part`, after a native confirmation: projects that loaded the multi-sample play the same files). Any file
+   that cannot be read refuses the run. Commands: `inspect_normalize(path)` (peaks, `normalize-progress` phase
+   "Measuring"), `plan_normalize(source, options)` → `NormalizePlan` (per layer peak and gain, per file gain, `changed`,
+   `shared`, `unreadable`), `start_normalize(path, options, output)` (thread; measures again, `normalize-progress` then
+   `normalize-done`; in place, Edit's and Preview's decoded slots of that multi-sample are dropped). The dialog: per layer
+   table, warnings for peaks above 0 dBFS (a float render keeps them, the device will likely clip them), every note in
+   one file (one gain whatever the mode), files shared by layers, gains above +24 dB (the noise comes up as much); Edit
+   then opens the result (the copy, or the same file with its new levels).
+   Both dialogs work on the file as saved: with changes not saved, they offer Edit's Save dialog first.
 
 3d. **Record Test** (`RecordTestView`, `stores/recordTest.ts`, `record.rs`; status `experimental`) — the first brick of
    a multi-sample recorded live (a hardware instrument, or Live listening to MIDI): Tontools plays one note on a MIDI
@@ -701,6 +732,7 @@ src-tauri/src/
   sampler.rs     offline multi-sample renderer (preview)
   templates.rs   preview note sequences
   thin.rs        Thin Out: lighter multi-sample from an existing .elmulti
+  normalize.rs   Normalize: a multi-sample's peaks brought to a target, per velocity layer or whole
   tvpst.rs       Tonverk presets: files a .tvpst references, the multi-sample it plays
   elmulti.rs     Elektron format
   audio.rs       sample playback (rodio), stream opened per playback
@@ -730,10 +762,10 @@ src/
   api.ts         invoke/listen wrappers
   types.ts       TS mirrors
   nav.ts         current screen (Home or a tool), openTool / goHome
-  stores/        card.ts (the app's SD card), midi.ts (MIDI input), recordTest.ts, cleanup.ts, convert.ts, relink.ts, samples.ts, kits.ts, multisample.ts, generate.ts, slice.ts, edit.ts, backup.ts, storage.ts, project.ts, health.ts, preview.ts, thin.ts (Pinia)
+  stores/        card.ts (the app's SD card), normalize.ts, midi.ts (MIDI input), recordTest.ts, cleanup.ts, convert.ts, relink.ts, samples.ts, kits.ts, multisample.ts, generate.ts, slice.ts, edit.ts, backup.ts, storage.ts, project.ts, health.ts, preview.ts, thin.ts (Pinia)
   tools.ts       tool registry (Home cards + tabs)
-  views/         HomeView, MultisampleView, EditView, BackupView, StorageView, ProjectView, HealthView, SamplesView, KitView, RecordTestView, CleanUpView, ConvertView, RelinkView, PreviewView, ThinView
-  components/    IndexWalkBar (the shared index's walk, under the top bar), KeyMap (each key's key zone and transposition, Edit), AmpEnvelope (an AMP-page envelope drawn and dragged, Edit), LiveKeyboard (piano on the computer keyboard, Edit), LoopWaveform (a slot's loop on its waveform), LoopSearchOptions (Match the timbre + Shortest loop, Edit), MidiPicker, DragFile (a file dragged out of the window into another app), DropZone, SlotGrid, VelocityBar, SampleEditor, ExportFolder, SaveElmultiDialog (Edit's Save: new .elmulti or overwrite), AboutDialog, Treemap, StorageTree, CardPicker, NoCard, SdCardIcon, NoteInput, KeyRangePiano, VelocityChart, TimingChart, SearchField (magnifier + clear button, Esc clears with `clear-on-esc`), InfoHint (ⓘ with a hover bubble: the webview does not reliably show native `title` tooltips; `align="end"` near the right edge)
+  views/         HomeView, MultisampleView, EditView, BackupView, StorageView, ProjectView, HealthView, SamplesView, KitView, RecordTestView, CleanUpView, ConvertView, RelinkView, PreviewView
+  components/    IndexWalkBar (the shared index's walk, under the top bar), KeyMap (each key's key zone and transposition, Edit), AmpEnvelope (an AMP-page envelope drawn and dragged, Edit), LiveKeyboard (piano on the computer keyboard, Edit), LoopWaveform (a slot's loop on its waveform), LoopSearchOptions (Match the timbre + Shortest loop, Edit), MidiPicker, DragFile (a file dragged out of the window into another app), DropZone, SlotGrid, VelocityBar, SampleEditor, ExportFolder, SaveElmultiDialog (Edit's Save: new .elmulti or overwrite), NormalizeDialog / ThinDialog (Edit's Normalize… and Save a lighter copy…), AboutDialog, Treemap, StorageTree, CardPicker, NoCard, SdCardIcon, NoteInput, KeyRangePiano, VelocityChart, TimingChart, SearchField (magnifier + clear button, Esc clears with `clear-on-esc`), InfoHint (ⓘ with a hover bubble: the webview does not reliably show native `title` tooltips; `align="end"` near the right edge)
 ```
 
 ## Required tests (cargo)
@@ -767,6 +799,10 @@ src/
 - thin: levels follow the built-in ladder, nearest-zone picking (step 12 and 3 on a step-2 source), layer grouping
   (20→4 = thresholds 0/5/10/15, samples 2/7/12/17), end-to-end on a synthetic folder (only kept samples copied and
   renamed, existing / nested destination refused, missing sample refused)
+- normalize: per layer keeps the notes of a layer apart (gain = target − the layer's loudest peak), whole one gain;
+  a file shared by two layers takes the smaller gain, tiny gains skipped; a new multi-sample (renamed, format kept,
+  source untouched, existing / nested destination refused) or in place (nothing left to change after); 16-bit and
+  float files keep their format and metadata; a missing file blocks the run
 - loop_hint: name then folders, loop words beat one-shot words beat instruments, tempos, no false hit on notes /
   velocities or words inside words; acid (after an odd-sized data chunk), smpl and AIFF INST read
 - samples: User + factory listed without junk, any other folder listed whole relative to it, headers read and paths off the card refused, used by .elmulti and factory

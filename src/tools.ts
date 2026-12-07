@@ -11,11 +11,9 @@ import {
   ChartPie,
   Dices,
   Combine,
-  Feather,
   FileMusic,
   FolderCog,
   FolderSearch,
-  Gauge,
   Grid3x3,
   HardDrive,
   HeartPulse,
@@ -35,8 +33,6 @@ export type ToolId =
   | "record_test"
   | "edit"
   | "multi_preview"
-  | "normalize"
-  | "thin_out"
   | "kit_from_folder"
   | "kit_generator"
   | "round_robin"
@@ -74,7 +70,7 @@ export interface Tool {
   icon: Component;
   /** Changes files on the SD card: badged on Home, dimmed while the card is write-protected. */
   writes?: boolean;
-  /** Position in the multi-sample workflow (New Multi-sample → Edit / Preview → Thin Out). */
+  /** Position in the multi-sample workflow (New Multi-sample → Edit / Preview). */
   step?: number;
 }
 
@@ -115,8 +111,8 @@ export const TOOLS: Tool[] = [
   {
     id: "edit",
     title: "Edit",
-    short: "Loops, velocity layers, name",
-    description: "Open an .elmulti: find or draw the loop of each sample slot on its waveform, play the result from the keyboard, move velocity layer thresholds, rename it.",
+    short: "Loops, levels, velocity layers, lighter copy",
+    description: "Open an .elmulti: find or draw the loop of each sample slot on its waveform, play the result from the keyboard, move velocity layer thresholds, rename it, normalize its level, or save a lighter copy with fewer key zones and velocity layers.",
     group: "Multi-samples",
     status: "available",
     icon: SlidersHorizontal,
@@ -131,24 +127,6 @@ export const TOOLS: Tool[] = [
     status: "available",
     icon: AudioLines,
     step: 2,
-  },
-  {
-    id: "normalize",
-    title: "Normalize",
-    description: "Measure peak and loudness per sample slot and level a whole multi-sample so velocity layers stay consistent.",
-    group: "Multi-samples",
-    status: "planned",
-    icon: Gauge,
-  },
-  {
-    id: "thin_out",
-    title: "Thin Out",
-    short: "A lighter multi-sample, no re-render",
-    description: "Derive a lighter multi-sample from a heavy one without re-rendering: pick a detail level, keep fewer key zones and velocity layers, copy only those samples.",
-    group: "Multi-samples",
-    status: "available",
-    icon: Feather,
-    step: 3,
   },
   {
     id: "kit_generator",

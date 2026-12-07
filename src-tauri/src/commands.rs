@@ -62,6 +62,8 @@ use crate::wav::{self, WavInfo};
 pub const EVT_SLICE_PROGRESS: &str = "slice-progress";
 /// Emitted once at the end (payload: `Result<SliceSummary, String>` as JSON).
 pub const EVT_SLICE_DONE: &str = "slice-done";
+/// Emitted while the Normalize option of a slice measures and rewrites (payload: `NormalizeProgress`).
+pub const EVT_SLICE_NORMALIZE_PROGRESS: &str = "slice-normalize-progress";
 
 #[derive(Clone, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -78,7 +80,14 @@ pub fn inspect_wav(path: PathBuf) -> Result<WavInfo, String> {
 }
 
 #[tauri::command]
-pub fn start_slice(app: AppHandle, plan: Plan, wav_path: PathBuf, parent_dir: PathBuf, name: String) -> Result<(), String> {
+pub fn start_slice(
+    app: AppHandle,
+    plan: Plan,
+    wav_path: PathBuf,
+    parent_dir: PathBuf,
+    name: String,
+    normalize: Option<NormalizeOptions>,
+) -> Result<(), String> {
     // Validate up front so the UI gets a synchronous error for bad input.
     wav::WavFile::open(&wav_path)?.require_48k()?;
     // Never into an existing multi-sample: its files would be mixed with the new ones.
@@ -89,9 +98,19 @@ pub fn start_slice(app: AppHandle, plan: Plan, wav_path: PathBuf, parent_dir: Pa
     std::thread::Builder::new()
         .name("slice".into())
         .spawn(move || {
-            let result = slice::run(&plan, &wav_path, &parent_dir, &name, |r: &SlotResult| {
+            let mut result = slice::run(&plan, &wav_path, &parent_dir, &name, |r: &SlotResult| {
                 let _ = app.emit(EVT_SLICE_PROGRESS, r);
             });
+            // The Normalize option: the new samples rewritten in place (nothing uses them yet).
+            if let (Ok(summary), Some(options)) = (&mut result, normalize) {
+                let normalized = normalize::run(&summary.elmulti_path, options, &NormalizeOutput::InPlace, |p: &NormalizeProgress| {
+                    let _ = app.emit(EVT_SLICE_NORMALIZE_PROGRESS, p);
+                });
+                match normalized {
+                    Ok(n) => summary.normalize_gain_db = n.min_gain_db.zip(n.max_gain_db).or(Some((0.0, 0.0))),
+                    Err(e) => summary.normalize_error = Some(e),
+                }
+            }
             touched(&app, &parent_dir);
             let payload = match result {
                 Ok(s) => SliceDone::Finished(s),
@@ -460,6 +479,8 @@ pub const EVT_EDIT_ARM_PROGRESS: &str = "edit-arm-progress";
 pub struct EditArmProgress {
     pub done: usize,
     pub total: usize,
+    /// The `sample` names of the slots not decoded yet.
+    pub pending: Vec<String>,
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -1161,7 +1182,7 @@ pub async fn arm_preset(player: State<'_, Player>, state: State<'_, LiveState>, 
     let (instrument, armed) = blocking(move || -> Result<(Instrument, ArmedPreset), String> {
         let (_, sound) = library::preset(&root, &rel)?;
         let (low, high) = pitch_range(&sound.multi)?;
-        let (mut instrument, a) = crate::slot_audio::instrument(&sound.multi, &sound.card_root, &mut SlotCache::default(), crate::slot_audio::live_max_bytes(), &mut |_, _| {})?;
+        let (mut instrument, a) = crate::slot_audio::instrument(&sound.multi, &sound.card_root, &mut SlotCache::default(), crate::slot_audio::live_max_bytes(), &mut |_, _, _| {})?;
         instrument.exact = sound.machine == crate::tvpst::SUBTRACKS;
         let armed = ArmedPreset { machine: sound.machine.into(), key_zones: sound.multi.key_zones.len() as u32, low, high, pitches: a.pitches, missing: a.missing };
         Ok((instrument, armed))
@@ -1483,11 +1504,11 @@ pub async fn arm_elmulti(
     let (mut instrument, armed) = blocking(move || {
         let cache = app.state::<EditCache>();
         let mut last = std::time::Instant::now();
-        let mut progress = |done: usize, total: usize| {
+        let mut progress = |done: usize, total: usize, pending: &[String]| {
             // The first, the last, and about every 100 ms between.
             if done == 0 || done == total || last.elapsed().as_millis() >= 100 {
                 last = std::time::Instant::now();
-                let _ = app.emit(EVT_EDIT_ARM_PROGRESS, EditArmProgress { done, total });
+                let _ = app.emit(EVT_EDIT_ARM_PROGRESS, EditArmProgress { done, total, pending: pending.to_vec() });
             }
         };
         cache.with(&dir, |c| slot_audio::instrument(&multi, &dir, c, crate::slot_audio::live_max_bytes(), &mut progress))
@@ -1496,4 +1517,69 @@ pub async fn arm_elmulti(
     instrument.envelope = envelope;
     install(&player, &state, instrument, mine).await?;
     Ok(armed)
+}
+
+use crate::normalize::{self, NormalizeOptions, NormalizeOutput, NormalizePlan, NormalizeProgress, NormalizeSource, NormalizeSummary};
+
+/// Emitted while Normalize measures then writes (payload: `NormalizeProgress`).
+pub const EVT_NORMALIZE_PROGRESS: &str = "normalize-progress";
+/// Emitted once at the end of a run (payload: `NormalizeDone`).
+pub const EVT_NORMALIZE_DONE: &str = "normalize-done";
+
+#[derive(Clone, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum NormalizeDone {
+    Finished(NormalizeSummary),
+    Failed { message: String },
+}
+
+/// Reads a `.elmulti` and measures the peak of every file it plays (`normalize-progress`, phase "Measuring").
+#[tauri::command]
+pub async fn inspect_normalize(app: AppHandle, path: PathBuf) -> Result<NormalizeSource, String> {
+    blocking(move || {
+        normalize::inspect(&path, |p: &NormalizeProgress| {
+            let _ = app.emit(EVT_NORMALIZE_PROGRESS, p);
+        })
+        .map(|(_, s)| s)
+    })
+    .await?
+}
+
+/// The gains a run would apply to a measured multi-sample.
+#[tauri::command]
+pub fn plan_normalize(source: NormalizeSource, options: NormalizeOptions) -> NormalizePlan {
+    normalize::plan(&source, options)
+}
+
+/// Measures again and writes in a thread: `normalize-progress`, then `normalize-done`.
+#[tauri::command]
+pub fn start_normalize(app: AppHandle, path: PathBuf, options: NormalizeOptions, output: NormalizeOutput) -> Result<(), String> {
+    let written = match &output {
+        NormalizeOutput::NewFolder { parent, .. } => parent.clone(),
+        NormalizeOutput::InPlace => path.parent().ok_or("the .elmulti has no parent folder")?.to_path_buf(),
+    };
+    crate::backup::require_writable(&written)?;
+    std::thread::Builder::new()
+        .name("normalize".into())
+        .spawn(move || {
+            let result = normalize::run(&path, options, &output, |p: &NormalizeProgress| {
+                let _ = app.emit(EVT_NORMALIZE_PROGRESS, p);
+            });
+            touched(&app, &written);
+            if matches!(output, NormalizeOutput::InPlace) {
+                // The files were rewritten: what Edit and Preview decoded from them is stale.
+                app.state::<EditCache>().forget();
+                let state = app.state::<PreviewState>();
+                let mut preview = state.inner.lock().unwrap();
+                preview.slots.remove(&path);
+                preview.renders.retain(|k, _| k.path != path);
+            }
+            let done = match result {
+                Ok(summary) => NormalizeDone::Finished(summary),
+                Err(message) => NormalizeDone::Failed { message },
+            };
+            let _ = app.emit(EVT_NORMALIZE_DONE, done);
+        })
+        .map(|_| ())
+        .map_err(|e| format!("cannot spawn normalize thread: {e}"))
 }

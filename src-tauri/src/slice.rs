@@ -54,6 +54,12 @@ pub struct SliceSummary {
     pub silence: usize,
     pub clipped: usize,
     pub errors: usize,
+    /// Smallest and largest gain the Normalize option applied (dB), when it was on.
+    #[serde(default)]
+    pub normalize_gain_db: Option<(f64, f64)>,
+    /// Why the Normalize option failed (the samples are then as sliced).
+    #[serde(default)]
+    pub normalize_error: Option<String>,
 }
 
 /// Instrument name without spaces, safe for file names.
@@ -238,6 +244,8 @@ pub fn run<F: FnMut(&SlotResult)>(
         silence: count(SlotStatus::Silence),
         clipped: count(SlotStatus::Clipped),
         errors: count(SlotStatus::Error),
+        normalize_gain_db: None,
+        normalize_error: None,
     })
 }
 

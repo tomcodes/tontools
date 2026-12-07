@@ -31,3 +31,9 @@ thiserror = "2"
 toml = { version = "0.9", features = ["preserve_order"] }
 toml_edit = { version = "0.23", features = ["serde"] }
 walkdir = "2"
+
+# `pnpm tauri dev` builds without optimisation: the libraries (symphonia decoding, rubato…) are then about 30 times
+# slower (a 480-sample piano took ~50 s to load in Edit instead of ~2 s). Optimise them even in dev; they are built
+# once, so only the first dev build takes longer, and the app's own code stays quick to rebuild.
+[profile.dev.package."*"]
+opt-level = 3

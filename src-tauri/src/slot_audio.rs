@@ -24,6 +24,11 @@ impl EditCache {
         })
     }
 
+    /// Drops every decoded slot (their files were rewritten).
+    pub fn forget(&self) {
+        *self.0.lock().unwrap() = (None, SlotCache::default());
+    }
+
     /// Runs `f` on the cache of the folder `dir`, emptied first when it held another folder.
     pub fn with<T>(&self, dir: &Path, f: impl FnOnce(&mut SlotCache) -> T) -> T {
         let mut guard = self.0.lock().unwrap();
@@ -111,13 +116,23 @@ pub fn instrument(
     dir: &Path,
     cache: &mut SlotCache,
     max_bytes: u64,
-    progress: &mut dyn FnMut(usize, usize),
+    progress: &mut dyn FnMut(usize, usize, &[String]),
 ) -> Result<(Instrument, Armed), String> {
     let mut to_decode: Vec<PathBuf> = Vec::new();
+    // The `sample` names not decoded yet, reported with each step so the grid shows which slots still load.
+    let mut pending: Vec<String> = Vec::new();
+    // Every file the multi-sample plays: the progress counts them all, those already decoded (the slot
+    // shown, drawn as the file opened) as done from the start.
+    let mut files: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
     for def in multi.key_zones.iter().flat_map(|z| &z.velocity_layers).filter_map(|l| l.sample_slots.first()) {
+        if def.sample.is_empty() {
+            continue;
+        }
         let path = dir.join(&def.sample);
-        if !def.sample.is_empty() && cache.get(&path).is_none() && !to_decode.contains(&path) {
+        files.insert(path.clone());
+        if cache.get(&path).is_none() && !to_decode.contains(&path) {
             to_decode.push(path);
+            pending.push(def.sample.clone());
         }
     }
     let too_big = |bytes: u64| {
@@ -135,11 +150,11 @@ pub fn instrument(
     if announced > max_bytes {
         return Err(too_big(announced));
     }
-    let total = to_decode.len();
-    if total > 0 {
-        progress(0, total);
+    let total = files.len();
+    let mut done = total - to_decode.len();
+    if !to_decode.is_empty() {
+        progress(done, total, &pending);
     }
-    let mut done = 0;
     let mut bytes = 0u64;
     let mut missing = Vec::new();
     let mut slots = Vec::with_capacity(multi.key_zones.len());
@@ -154,7 +169,8 @@ pub fn instrument(
             if cache.get(&path).is_none() {
                 cache.load(&path);
                 done += 1;
-                progress(done, total);
+                pending.retain(|s| s != &def.sample);
+                progress(done, total, &pending);
                 if let Some(Ok(slot)) = cache.get(&path) {
                     bytes += slot.samples.len() as u64 * 4;
                     if bytes > max_bytes {
@@ -228,17 +244,29 @@ mod tests {
         m.key_zones = vec![zone(48, "a.wav"), zone(60, "gone.wav"), zone(72, "a.wav")];
         let mut cache = SlotCache::default();
         let mut seen = Vec::new();
-        let (inst, armed) = instrument(&m, &dir, &mut cache, u64::MAX, &mut |d, t| seen.push((d, t))).unwrap();
+        let mut first_pending = None;
+        let (inst, armed) = instrument(&m, &dir, &mut cache, u64::MAX, &mut |d, t, p| {
+            first_pending.get_or_insert(p.to_vec());
+            seen.push((d, t))
+        })
+        .unwrap();
         assert_eq!(seen, vec![(0, 2), (1, 2), (2, 2)], "two files decoded, reported one by one");
+        assert_eq!(first_pending.unwrap(), vec!["a.wav".to_string(), "gone.wav".to_string()]);
         assert_eq!(armed.pitches, vec![48, 60, 72]);
         assert_eq!(armed.missing, vec!["gone.wav".to_string()]);
         assert!(inst.slots[0][0].is_some() && inst.slots[1][0].is_none());
         assert!(Arc::ptr_eq(inst.slots[0][0].as_ref().unwrap(), inst.slots[2][0].as_ref().unwrap()), "decoded once");
         let mut calls = 0;
-        assert!(instrument(&m, &dir, &mut cache, 100, &mut |_, _| calls += 1).is_ok(), "already decoded: the cap counts only new files");
+        assert!(instrument(&m, &dir, &mut cache, 100, &mut |_, _, _| calls += 1).is_ok(), "already decoded: the cap counts only new files");
         assert_eq!(calls, 0, "all cached: nothing reported");
+        // One file already decoded (the slot shown): counted as done out of the whole multi-sample.
+        let mut part = SlotCache::default();
+        part.load(&dir.join("a.wav"));
+        let mut seen = Vec::new();
+        instrument(&m, &dir, &mut part, u64::MAX, &mut |d, t, _| seen.push((d, t))).unwrap();
+        assert_eq!(seen, vec![(1, 2), (2, 2)]);
         let mut fresh = SlotCache::default();
-        let err = instrument(&m, &dir, &mut fresh, 100, &mut |_, _| calls += 1).err().expect("too big");
+        let err = instrument(&m, &dir, &mut fresh, 100, &mut |_, _, _| calls += 1).err().expect("too big");
         assert!(err.contains("0.0 GB"), "{err}");
         assert_eq!((calls, fresh.len()), (0, 0), "refused from the headers, nothing decoded");
     }

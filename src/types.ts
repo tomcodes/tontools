@@ -112,6 +112,10 @@ export interface SliceSummary {
   silence: number;
   clipped: number;
   errors: number;
+  /** Smallest and largest gain the Normalize option applied (dB), when it was on. */
+  normalize_gain_db?: [number, number] | null;
+  /** Why the Normalize option failed (the samples are then as sliced). */
+  normalize_error?: string | null;
 }
 
 export type SliceDone = ({ kind: "finished" } & SliceSummary) | { kind: "failed"; message: string };
@@ -425,6 +429,8 @@ export interface LoopPointPlay {
 export interface EditArmProgress {
   done: number;
   total: number;
+  /** The `sample` names of the slots not decoded yet. */
+  pending: string[];
 }
 
 export interface ProjectProgress {
@@ -791,6 +797,73 @@ export interface ThinSummary {
 }
 
 export type ThinDone = ({ kind: "finished" } & ThinSummary) | { kind: "failed"; message: string };
+
+// Normalize (src-tauri/src/normalize.rs)
+export type NormalizeMode = "per_layer" | "whole";
+
+export interface NormalizeOptions {
+  mode: NormalizeMode;
+  /** Level the loudest peak reaches, dBFS (≤ 0). */
+  target_db: number;
+}
+
+export type NormalizeOutput = { kind: "new_folder"; parent: string; name: string } | { kind: "in_place" };
+
+export interface SamplePeak {
+  sample: string;
+  peak_db: number | null;
+  error: string | null;
+}
+
+export interface NormalizeCell {
+  samples: string[];
+  peak_db: number | null;
+}
+
+export interface NormalizeZone {
+  pitch: number;
+  note_name: string;
+  layers: NormalizeCell[];
+}
+
+export interface NormalizeSource {
+  path: string;
+  dir: string;
+  name: string;
+  zones: NormalizeZone[];
+  layers: number;
+  samples: SamplePeak[];
+  bytes: number;
+}
+
+export interface NormalizePlan {
+  options: NormalizeOptions;
+  layer_peak_db: (number | null)[];
+  layer_gain_db: (number | null)[];
+  file_gain_db: Record<string, number | null>;
+  changed: number;
+  shared: string[];
+  unreadable: string[];
+}
+
+export interface NormalizeProgress {
+  /** "Measuring" or "Writing". */
+  phase: string;
+  done: number;
+  total: number;
+  file: string;
+}
+
+export interface NormalizeSummary {
+  elmulti_path: string;
+  dir: string;
+  changed: number;
+  sample_count: number;
+  min_gain_db: number | null;
+  max_gain_db: number | null;
+}
+
+export type NormalizeDone = ({ kind: "finished" } & NormalizeSummary) | { kind: "failed"; message: string };
 
 // ---------------------------------------------------------------- Kit Generator (kit.rs)
 

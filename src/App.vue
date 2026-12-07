@@ -10,7 +10,6 @@ import StorageView from "./views/StorageView.vue";
 import ProjectView from "./views/ProjectView.vue";
 import HealthView from "./views/HealthView.vue";
 import PreviewView from "./views/PreviewView.vue";
-import ThinView from "./views/ThinView.vue";
 import CleanUpView from "./views/CleanUpView.vue";
 import RelinkView from "./views/RelinkView.vue";
 import ConvertView from "./views/ConvertView.vue";
@@ -80,7 +79,6 @@ const THEME_LABEL = { system: "Theme: system", dark: "Theme: dark", light: "Them
     <ProjectView v-else-if="screen === 'project_inspector'" />
     <HealthView v-else-if="screen === 'card_health'" />
     <PreviewView v-else-if="screen === 'multi_preview'" />
-    <ThinView v-else-if="screen === 'thin_out'" />
     <CleanUpView v-else-if="screen === 'clean_up'" />
     <RelinkView v-else-if="screen === 'relink'" />
     <ConvertView v-else-if="screen === 'convert_48k'" />

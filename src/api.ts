@@ -74,8 +74,10 @@ export const api = {
   inspectWav: (path: string) => invoke<WavInfo>("inspect_wav", { path }),
   /** The job's render in the DAW's export folder, null while there is none (render_watch.rs). */
   findRender: (dir: string, since: number, minSecs: number) => invoke<FoundRender | null>("find_render", { dir, since, minSecs }),
-  startSlice: (plan: Plan, wavPath: string, parentDir: string, name: string) =>
-    invoke<void>("start_slice", { plan, wavPath, parentDir, name }),
+  startSlice: (plan: Plan, wavPath: string, parentDir: string, name: string, normalize: NormalizeOptions | null) =>
+    invoke<void>("start_slice", { plan, wavPath, parentDir, name, normalize }),
+  onSliceNormalizeProgress: (cb: (p: NormalizeProgress) => void): Promise<UnlistenFn> =>
+    listen<NormalizeProgress>("slice-normalize-progress", (e) => cb(e.payload)),
   onSliceProgress: (cb: (r: SlotResult) => void): Promise<UnlistenFn> =>
     listen<SlotResult>("slice-progress", (e) => cb(e.payload)),
   onSliceDone: (cb: (r: SliceDone) => void): Promise<UnlistenFn> =>
@@ -238,6 +240,18 @@ export const thinApi = {
   onProgress: (cb: (p: ThinProgress) => void): Promise<UnlistenFn> =>
     listen<ThinProgress>("thin-progress", (e) => cb(e.payload)),
   onDone: (cb: (d: ThinDone) => void): Promise<UnlistenFn> => listen<ThinDone>("thin-done", (e) => cb(e.payload)),
+};
+
+import type { NormalizeDone, NormalizeOptions, NormalizeOutput, NormalizePlan, NormalizeProgress, NormalizeSource } from "./types";
+
+export const normalizeApi = {
+  /** Measures the peak of every file (`normalize-progress`, phase "Measuring"). */
+  inspect: (path: string) => invoke<NormalizeSource>("inspect_normalize", { path }),
+  plan: (source: NormalizeSource, options: NormalizeOptions) => invoke<NormalizePlan>("plan_normalize", { source, options }),
+  start: (path: string, options: NormalizeOptions, output: NormalizeOutput) => invoke<void>("start_normalize", { path, options, output }),
+  onProgress: (cb: (p: NormalizeProgress) => void): Promise<UnlistenFn> =>
+    listen<NormalizeProgress>("normalize-progress", (e) => cb(e.payload)),
+  onDone: (cb: (d: NormalizeDone) => void): Promise<UnlistenFn> => listen<NormalizeDone>("normalize-done", (e) => cb(e.payload)),
 };
 
 import type { AudioInput, RecordTestDone, RecordTestParams, RecordTestProgress } from "./types";

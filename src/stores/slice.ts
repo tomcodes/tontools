@@ -1,7 +1,10 @@
 import { defineStore } from "pinia";
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { api } from "../api";
-import type { Plan, SliceSummary, SlotResult, SlotStatus, WavInfo } from "../types";
+import { useNormalizeStore } from "./normalize";
+import type { NormalizeProgress, Plan, SliceSummary, SlotResult, SlotStatus, WavInfo } from "../types";
+
+const NORMALIZE_KEY = "tontools.sliceNormalize";
 
 export const useSliceStore = defineStore("slice", () => {
   const plan = ref<Plan | null>(null);
@@ -11,6 +14,10 @@ export const useSliceStore = defineStore("slice", () => {
   const running = ref(false);
   const results = ref<Map<number, SlotResult>>(new Map());
   const summary = ref<SliceSummary | null>(null);
+  /** The Normalize option: the samples brought up once sliced, with Normalize's mode and target. */
+  const normalize = ref(localStorage.getItem(NORMALIZE_KEY) === "1");
+  watch(normalize, (n) => localStorage.setItem(NORMALIZE_KEY, n ? "1" : "0"));
+  const normalizing = ref<NormalizeProgress | null>(null);
   let listening = false;
 
   const safeName = computed(() => {
@@ -48,8 +55,12 @@ export const useSliceStore = defineStore("slice", () => {
       next.set(r.index, r);
       results.value = next;
     });
+    await api.onSliceNormalizeProgress((p) => {
+      normalizing.value = p;
+    });
     await api.onSliceDone((d) => {
       running.value = false;
+      normalizing.value = null;
       if (d.kind === "finished") summary.value = d;
       else error.value = d.message;
     });
@@ -78,8 +89,9 @@ export const useSliceStore = defineStore("slice", () => {
     summary.value = null;
     error.value = null;
     running.value = true;
+    normalizing.value = null;
     try {
-      await api.startSlice(plan.value, wav.value.path, parentDir, name.value);
+      await api.startSlice(plan.value, wav.value.path, parentDir, name.value, normalize.value ? useNormalizeStore().options : null);
     } catch (e) {
       running.value = false;
       error.value = String(e);
@@ -97,7 +109,7 @@ export const useSliceStore = defineStore("slice", () => {
   }
 
   return {
-    plan, wav, name, safeName, error, running, results, summary, done, total, ready, renderCheck,
+    plan, wav, name, safeName, error, running, results, summary, normalize, normalizing, done, total, ready, renderCheck,
     usePlan, loadWav, start, statusOf, play,
   };
 });

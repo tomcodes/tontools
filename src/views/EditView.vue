@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { LoaderCircle, Music, Pencil, Redo2, Repeat, Save, Undo2 } from "lucide-vue-next";
+import { Feather, Gauge, LoaderCircle, Music, Pencil, Redo2, Repeat, Save, Undo2 } from "lucide-vue-next";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { useEditStore } from "../stores/edit";
@@ -10,6 +10,8 @@ import SampleEditor from "../components/SampleEditor.vue";
 import LiveKeyboard from "../components/LiveKeyboard.vue";
 import AmpEnvelope from "../components/AmpEnvelope.vue";
 import SaveElmultiDialog from "../components/SaveElmultiDialog.vue";
+import NormalizeDialog from "../components/NormalizeDialog.vue";
+import ThinDialog from "../components/ThinDialog.vue";
 import LoopSearchOptions from "../components/LoopSearchOptions.vue";
 import InfoHint from "../components/InfoHint.vue";
 import KeyMap from "../components/KeyMap.vue";
@@ -19,6 +21,16 @@ import type { KeyZone, SampleSlot } from "../types";
 const store = useEditStore();
 /** The Save dialog: a new .elmulti, or the one opened overwritten. */
 const saving = ref(false);
+/** The Normalize and "Save a lighter copy" dialogs (they write files, then Edit opens the result). */
+const normalizing = ref(false);
+const thinning = ref(false);
+const dialogOpen = computed(() => saving.value || normalizing.value || thinning.value);
+/** From a dialog that needs the changes saved first: its own Save dialog instead. */
+function saveFirst() {
+  normalizing.value = false;
+  thinning.value = false;
+  saving.value = true;
+}
 const midi = useMidiStore();
 /** Arrows move through the sample slots (← → key zones, ↑ ↓ velocity layers), each slot's loop point
  *  playing as it is reached; Space plays / stops the shown slot's loop point, Esc stops. Keys typed into a
@@ -26,12 +38,12 @@ const midi = useMidiStore();
 function onKey(e: KeyboardEvent) {
   const t = e.target as HTMLElement | null;
   if (t && ["INPUT", "SELECT", "TEXTAREA"].includes(t.tagName)) return;
-  if ((e.ctrlKey || e.metaKey) && !e.altKey && store.multi && !saving.value) {
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && store.multi && !dialogOpen.value) {
     const k = e.key.toLowerCase();
     if (k === "z" && !e.shiftKey) return void (e.preventDefault(), store.undo());
     if ((k === "z" && e.shiftKey) || k === "y") return void (e.preventDefault(), store.redo());
   }
-  if (e.ctrlKey || e.metaKey || e.altKey || !store.multi || !store.zone || saving.value) return;
+  if (e.ctrlKey || e.metaKey || e.altKey || !store.multi || !store.zone || dialogOpen.value) return;
   if (e.key === "Tab" && !e.shiftKey) {
     e.preventDefault();
     store.comparing = !store.comparing;
@@ -134,6 +146,12 @@ function tuneTitle(z: KeyZone): string {
 const maxLayers = computed(() => Math.max(0, ...store.zones.map((z) => z["velocity-layers"].length)));
 const rows = computed(() => Array.from({ length: maxLayers.value }, (_, i) => maxLayers.value - 1 - i));
 type Status = "good" | "fair" | "poor" | "none" | "looped" | "off";
+/** Slots whose sample is still being decoded when the file opens: they pulse in the grid until it is in. */
+const pending = computed(() => new Set(store.arming?.pending ?? []));
+const loadingAt = (zi: number, li: number) => {
+  const s = slotAt(zi, li);
+  return !!s && pending.value.has(s.sample);
+};
 function statusOf(slot: SampleSlot | undefined): Status {
   if (!slot) return "off";
   if (store.hasResult(slot)) {
@@ -179,12 +197,44 @@ function cellTitle(zi: number, li: number) {
   const l = z["velocity-layers"][li];
   const s = l["sample-slots"][0];
   const hand = s && store.isManual(s) ? " · edited by hand" : "";
-  return `${noteName(z.pitch)} · velocity ≥ ${Math.round(l.velocity * 127)}\n${s?.sample ?? "empty"} · ${STATUS[statusOf(s)].text}${hand}`;
+  const state = loadingAt(zi, li) ? "loading" : STATUS[statusOf(s)].text;
+  return `${noteName(z.pitch)} · velocity ≥ ${Math.round(l.velocity * 127)}\n${s?.sample ?? "empty"} · ${state}${hand}`;
 }
 </script>
 
 <template>
   <div class="flex-1 overflow-auto px-6 py-5">
+    <!-- What can be done to the whole multi-sample, always in sight once a file is open. -->
+    <div class="panel flex flex-col gap-3 mb-5" v-if="store.multi">
+      <div class="flex items-center gap-3 flex-wrap">
+        <div class="text-lg font-semibold min-w-0 truncate">{{ store.multi.name || "Untitled" }}</div>
+        <div class="text-fg-dim tabular-nums">{{ store.zones.length }} key zones · {{ maxLayers }} velocity layer(s) · {{ store.loopedCount }} looping</div>
+        <div class="flex-1"></div>
+        <span class="text-fg-dim text-[12px] [overflow-wrap:anywhere]" v-if="store.saved">saved to {{ store.saved.split(/[\\/]/).pop() }}</span>
+        <span class="text-warn text-[12px]" v-else-if="store.dirty">changes not saved yet</span>
+        <button class="px-2" :disabled="!store.canUndo" @click="store.undo" aria-label="Undo (Ctrl+Z)"><Undo2 class="icon" /></button>
+        <button class="px-2" :disabled="!store.canRedo" @click="store.redo" aria-label="Redo (Ctrl+Shift+Z)"><Redo2 class="icon" /></button>
+        <button class="primary" :disabled="!store.dirty" @click="saving = true"><Save class="icon" />Save as…</button>
+      </div>
+      <div class="flex items-center gap-2 flex-wrap">
+        <span class="inline-flex items-center gap-1">
+          <button :disabled="!!store.findingLoops" @click="findAll"><Repeat class="icon" />Find loops</button>
+          <InfoHint text="Looks for a loop in the held part of every sample slot. Its settings and the results are in the Multi-sample panel below." />
+        </span>
+        <span class="inline-flex items-center gap-1">
+          <button :disabled="!!store.checkingTuning" @click="store.checkTuning"><Music class="icon" />Check tuning and levels</button>
+          <InfoHint text="Measures the pitch and the level of each key zone. Nothing changes until you choose to set the key centers." />
+        </span>
+        <span class="inline-flex items-center gap-1">
+          <button @click="normalizing = true"><Gauge class="icon" />Normalize…</button>
+          <InfoHint text="Brings the loudest sample of each velocity layer (or of the whole multi-sample) to the level you choose. Notes keep their levels next to each other." />
+        </span>
+        <span class="inline-flex items-center gap-1">
+          <button @click="thinning = true"><Feather class="icon" />Lighter copy…</button>
+          <InfoHint text="Saves a copy with fewer key zones and velocity layers, without rendering again." align="end" />
+        </span>
+      </div>
+    </div>
     <div class="flex gap-5 items-start">
       <div class="flex flex-col gap-2.5 min-w-0 w-80 shrink-0">
         <div class="panel flex flex-col gap-2.5">
@@ -201,8 +251,7 @@ function cellTitle(zi: number, li: number) {
             <label>Name</label>
             <input type="text" class="w-[170px]" v-model="store.multi.name" @input="store.touch" />
           </div>
-          <div class="text-fg-dim">{{ store.zones.length }} key zones · {{ store.loopedCount }} sample slot(s) looping</div>
-          <button class="justify-start" :disabled="!!store.findingLoops" @click="findAll"><Repeat class="icon" />Find loops for every slot</button>
+          <div class="text-fg-dim">{{ store.loopedCount }} sample slot(s) looping</div>
           <LoopSearchOptions />
           <template v-if="store.findingLoops">
             <div class="progress"><div class="bar" :style="{ width: (store.findingLoops.total ? (store.findingLoops.done / store.findingLoops.total) * 100 : 100) + '%' }"></div></div>
@@ -213,7 +262,6 @@ function cellTitle(zi: number, li: number) {
             Listen to the fair and poor ones, then Save.
           </div>
           <div class="msg msg-err" v-if="store.loopError">{{ store.loopError }}</div>
-          <button class="justify-start" :disabled="!!store.checkingTuning" @click="store.checkTuning"><Music class="icon" />Check tuning and levels</button>
           <template v-if="store.checkingTuning">
             <div class="progress"><div class="bar" :style="{ width: (store.checkingTuning.done / Math.max(1, store.checkingTuning.total)) * 100 + '%' }"></div></div>
             <div class="text-fg-dim tabular-nums">Measuring: {{ store.checkingTuning.done }} / {{ store.checkingTuning.total }}</div>
@@ -234,13 +282,6 @@ function cellTitle(zi: number, li: number) {
               of the format, not yet checked on the Tonverk.
             </div>
           </template>
-          <div class="flex gap-2.5 items-center mt-1">
-            <button class="px-2" :disabled="!store.canUndo" @click="store.undo" title="Undo (Ctrl+Z)"><Undo2 class="icon" /></button>
-            <button class="px-2" :disabled="!store.canRedo" @click="store.redo" title="Redo (Ctrl+Shift+Z)"><Redo2 class="icon" /></button>
-            <button class="primary" :disabled="!store.dirty" @click="saving = true"><Save class="icon" />Save as…</button>
-            <span class="text-fg-dim text-[12px] break-all" v-if="store.saved">saved to {{ store.saved.split(/[\\/]/).pop() }}</span>
-            <span class="text-fg-dim text-[12px]" v-else-if="store.dirty">changes not saved yet</span>
-          </div>
         </div>
 
         <div class="panel flex flex-col gap-2.5" v-if="store.multi">
@@ -286,7 +327,7 @@ function cellTitle(zi: number, li: number) {
             <span class="ml-auto tabular-nums text-fg-dim font-normal">{{ store.arming.done }} / {{ store.arming.total }}</span>
           </div>
           <div class="progress"><div class="bar" :style="{ width: (store.arming.done / store.arming.total) * 100 + '%' }"></div></div>
-          <div class="text-fg-dim text-[12px]">The keyboard and the waveforms wait for them; only the first opening of a multi-sample takes this long.</div>
+          <div class="text-fg-dim text-[12px]">The slots still loading pulse in the grid. The keyboard and the waveforms wait for them; only the first opening of a multi-sample takes this long.</div>
         </div>
         <div class="panel flex flex-col gap-2">
           <h3>Sample Slots</h3>
@@ -304,7 +345,7 @@ function cellTitle(zi: number, li: number) {
                     :key="z.pitch"
                     class="w-[22px] min-w-[22px] h-[18px] rounded-[3px] relative p-0"
                     :class="[
-                      z['velocity-layers'][li] ? ['cursor-pointer hover:outline hover:outline-1 hover:outline-fg', STATUS[statusOf(slotAt(zi, li))].cls] : '',
+                      z['velocity-layers'][li] ? ['cursor-pointer hover:outline hover:outline-1 hover:outline-fg', loadingAt(zi, li) ? 'border border-dashed border-fg-dim animate-pulse' : STATUS[statusOf(slotAt(zi, li))].cls] : '',
                       zi === store.zoneIdx && li === store.layerIdx ? 'outline-[3px] outline-accent outline-offset-1 z-10' : '',
                       (zi === store.zoneIdx || li === store.layerIdx) && z['velocity-layers'][li] ? '' : 'opacity-80',
                     ]"
@@ -352,6 +393,7 @@ function cellTitle(zi: number, li: number) {
             </table>
           </div>
           <div class="flex gap-3 flex-wrap text-[12px] text-fg-dim">
+            <span v-if="store.arming" class="inline-flex items-center gap-1"><span class="w-3 h-3 rounded-[3px] border border-dashed border-fg-dim animate-pulse"></span>loading</span>
             <span v-for="s in LEGEND" :key="s" class="inline-flex items-center gap-1"><span class="w-3 h-3 rounded-[3px]" :class="STATUS[s].cls"></span>{{ STATUS[s].text }}</span>
             <span class="inline-flex items-center gap-1"><Pencil class="w-3 h-3 text-fg" :stroke-width="3" />edited by hand ({{ store.manual.size }})</span>
             <span class="inline-flex items-center gap-1"><span class="w-3 h-3 rounded-[3px] outline-2 outline-accent"></span>shown</span>
@@ -432,5 +474,7 @@ function cellTitle(zi: number, li: number) {
       <div class="panel text-fg-dim flex-1" v-else>Open a .elmulti file to edit it.</div>
     </div>
     <SaveElmultiDialog v-if="saving" @close="saving = false" />
+    <NormalizeDialog v-if="normalizing" @close="normalizing = false" @save="saveFirst" />
+    <ThinDialog v-if="thinning" @close="thinning = false" @save="saveFirst" />
   </div>
 </template>
