@@ -3,6 +3,8 @@ name = "tontools"
 version = "0.8.0"
 edition = "2021"
 description = "Multisample instrument builder for the Elektron Tonverk"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/tomcodes/tontools"
 
 [lib]
 name = "tontools_lib"

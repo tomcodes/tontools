@@ -74,6 +74,11 @@ cd src-tauri && cargo test
 
 Built with Rust, Tauri 2 and Vue 3, written with [Claude](https://claude.com/claude-code).
 
+## License
+
+Copyright © 2026 Phonosheet. Tontools is free software, under the [GNU General Public License v3.0 or later](LICENSE):
+you may use, study, change and share it, and any version you pass on must stay free under the same license.
+
 ## Disclaimer
 
 Unofficial project, not affiliated with or endorsed by Elektron. Tonverk is a trademark of Elektron Music Machines

@@ -42,6 +42,7 @@ function onKey(e: KeyboardEvent) {
       <div class="grid grid-cols-[90px_1fr] gap-x-3 gap-y-1.5 text-[13px]">
         <span class="text-fg-dim">Tools</span><span>{{ available.join(", ") }}</span>
         <span class="text-fg-dim">Source</span><a href="#" class="text-accent no-underline hover:underline" @click.prevent="openUrl(REPO)">github.com/tomcodes/tontools</a>
+        <span class="text-fg-dim">License</span><span>GNU GPL v3 or later: free to use, study, change and share; versions passed on stay free too.</span>
         <span class="text-fg-dim">Built with</span><span>Rust, Tauri{{ tauriVersion ? " " + tauriVersion : "" }}, Vue 3, Tailwind</span>
       </div>
       <p class="text-fg-dim text-xs">
