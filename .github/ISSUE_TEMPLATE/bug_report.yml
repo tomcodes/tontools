@@ -1,0 +1,100 @@
+name: Bug report
+description: Something in Tontools does not work as it should.
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a problem. The more precise the steps, the faster it gets fixed.
+        Before anything else: if the problem is about your SD card, **back it up** (Tontools' Backup tool) before trying again.
+  - type: input
+    id: version
+    attributes:
+      label: Tontools version
+      description: Shown in the About dialog (top right).
+      placeholder: "0.8.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Linux
+    validations:
+      required: true
+  - type: input
+    id: os-version
+    attributes:
+      label: System version
+      description: For example Windows 11, macOS 15.2, Ubuntu 24.04 (AppImage / .deb / .rpm).
+  - type: dropdown
+    id: tool
+    attributes:
+      label: Tool
+      options:
+        - New Multi-sample
+        - Edit (loops, velocity layers, Normalize, Lighter copy…)
+        - Preview
+        - Record Test
+        - Kit Generator
+        - Health Check
+        - Samples
+        - Storage Report
+        - Projects
+        - Clean Up
+        - Convert to 48 kHz
+        - Relink Missing Files
+        - Backup
+        - Share Projects
+        - Home, SD card picker, MIDI input or anything else
+    validations:
+      required: true
+  - type: input
+    id: firmware
+    attributes:
+      label: Tonverk firmware
+      description: When the problem involves the SD card or a project.
+      placeholder: "1.5.0"
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you saw, with the exact error message if there is one.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open …
+        2. Click …
+        3. …
+    validations:
+      required: true
+  - type: textarea
+    id: files
+    attributes:
+      label: Screenshots, files
+      description: |
+        Drag screenshots here. When a file is involved (a .elmulti, a render, a preset), attach it if you can,
+        or say where it comes from (factory library, your own render…). Zip it first if GitHub refuses the extension.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before sending
+      options:
+        - label: I searched the existing issues and this one is not there yet.
+          required: true
+        - label: It still happens with the latest version of Tontools.
