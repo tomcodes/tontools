@@ -1,80 +1,65 @@
 # Tontools
 
-A free desktop toolbox for the **Elektron Tonverk**, for Windows and macOS. It builds multi-sampled instruments from
-a VST rendered in a DAW, draws drum kits from your one-shots, and looks after the Tonverk's SD card: health
-check, sample browser, storage report, projects, clean up, 48 kHz conversion and backup.
+A free desktop toolbox for the **Elektron Tonverk**, for Windows, macOS and Linux. It builds multi-sampled instruments
+from a VST rendered in your DAW, shapes them (loops, velocity layers, tuning, levels), draws drum kits from your
+one-shots, and looks after the Tonverk's SD card: health check, sample browser, storage report, projects, clean up,
+48 kHz conversion, backup and project sharing.
 
 Everything runs locally: no data leaves your computer, and the card is only written to when you ask.
 
 **[Download the latest version](https://github.com/tomcodes/tontools/releases/latest)**: `.exe` or `.msi` for Windows,
-`.dmg` for macOS (Apple Silicon and Intel).
+`.dmg` for macOS (Apple Silicon and Intel), `.AppImage`, `.deb` or `.rpm` for Linux.
+See [Getting started](docs/getting-started.md) for installing (macOS needs one extra step) and finding your way around.
 
 ## Tools
 
+The full documentation is in [docs](docs/README.md).
+
 ### Multi-samples
 
-- **New Multi-sample**: from a VST in a DAW to a multi-sample on the card, in three steps.
-  - **Settings**: key range by note name or on a keyboard that shows the keys sampled; velocity layers on a curve
-    (min, max and a Drive, as in Live's Velocity device) drawn with the velocities that play each layer; timing
-    drawn as one note (pre-roll, note, release, guard). Six built-in detail levels, or your own presets.
-  - **Render in your DAW**: drag the MIDI file from Tontools onto a MIDI track, render the track at 48 kHz.
-  - **Slice**: drop the render; it is cut into one sample per key zone and velocity layer, silences trimmed, and
-    the multi-sample is written to the card with its `.elmulti`.
-
-  Multi-samples waiting for their render stay listed, even after Tontools is closed; sliced ones stay in a history,
-  to reuse their settings, render them again or open them in Edit.
-- **Edit**: renames a multi-sample, moves its velocity layer thresholds, sets loop points per sample slot.
-- **Preview**: plays a multi-sample through ready-made note sequences (keys, bass, pads, chromatic, velocity ramp)
-  and exports the result as WAV.
-- **Thin Out**: derives a lighter multi-sample from a heavy one, with fewer key zones and velocity layers, without
-  rendering again.
+- **[New Multi-sample](docs/new-multi-sample.md)**: from a VST in your DAW to a multi-sample on the card. Plan the key
+  range, velocity layers and timing; drag the MIDI file into your DAW and render it; Tontools slices the render into
+  one sample per note and velocity and writes the `.elmulti`.
+- **[Edit](docs/edit.md)**: loop points by hand or found automatically, velocity layer thresholds, tuning and level
+  check, played live from the computer or a MIDI keyboard. With **Normalize** (the loudest peak brought to a target,
+  per velocity layer or whole) and **Lighter copy** (fewer key zones and layers, without rendering again).
+- **[Preview](docs/preview.md)**: plays a multi-sample through ready-made note sequences, exports the result as WAV.
 
 ### Drum kits
 
-- **Kit Generator**: draws drum kits at random from the one-shots on the card (kick, snare, hats… found by name, or
-  anything in Chaos mode), plays them from the computer keyboard or a MIDI keyboard, replaces or locks a pad, and
-  saves a kit as a drum set on the card.
+- **[Kit Generator](docs/kit-generator.md)**: draws drum kits at random from the one-shots on the card, plays them,
+  replaces or locks a pad, saves a kit as a drum set.
 
 ### SD card: inspect (read only)
 
-- **Health Check**: samples and wavetables missing from projects, multi-samples and presets, unreadable files,
-  files not at 48 kHz, computer junk, and the audio files nothing on the card uses. Each finding links to the tool
-  that fixes it.
-- **Samples**: browse and play every sample on the card, yours and the factory library's, like Ableton Live's browser:
-  keyboard navigation, instant playback, coloured waveform, loop detection, search. Presets play from the computer
-  keyboard or a MIDI keyboard, with their full setup shown.
-- **Storage Report**: a treemap of what takes up space on the card, per folder and file type.
-- **Projects**: what each project uses (samples, wavetables, multi-samples), with files missing from the card
-  flagged; duplicate or rename a project.
+- **[Health Check](docs/health-check.md)**: missing samples, unreadable projects and files, files not at 48 kHz, junk,
+  and the audio nothing uses. Each finding links to the tool that fixes it.
+- **[Samples](docs/samples.md)**: browse and play every sample and preset on the card, like Ableton Live's browser.
+- **[Storage Report](docs/storage-report.md)**: a treemap of what takes up space.
+- **[Projects](docs/projects.md)**: what a project uses and which tracks play each sound; duplicate or rename it.
 
 ### SD card: fix
 
-- **Clean Up**: deletes `.DS_Store`, `._*`, `Thumbs.db` and Ableton `.asd` files.
-- **Convert to 48 kHz**: resamples, in place, the WAV files nothing on the card uses, through a checked copy, keeping
-  their metadata. Projects, presets and multi-samples are never changed.
+- **[Clean Up](docs/clean-up.md)**: deletes `.DS_Store`, `._*`, `Thumbs.db` and Ableton `.asd` files.
+- **[Convert to 48 kHz](docs/convert-48k.md)**: resamples the WAV files nothing uses, through checked copies.
+- **[Relink Missing Files](docs/relink.md)** (experimental): points projects at samples that were moved.
 
-### SD card: backup
+### SD card: backup and sharing
 
-- **Backup**: mirrors the whole card into one folder on disk, copying only what changed.
-
-## Installing on macOS
-
-The app is not signed by Apple, so macOS blocks it the first time:
-
-1. Open the `.dmg` and drag Tontools to Applications.
-2. Open it once: macOS refuses.
-3. macOS 15 and later: System Settings > Privacy & Security, scroll down, "Open Anyway". macOS 14 and earlier:
-   right-click the app in Applications > Open > Open.
-4. If macOS says the app "is damaged", run this in Terminal, then open it again:
-   `xattr -cr /Applications/Tontools.app`
-
-The first time Tontools reads the SD card, macOS asks whether it may access removable volumes: allow it.
+- **[Backup](docs/backup.md)**: mirrors the whole card into a folder on disk, copying only what changed.
+- **[Share Projects](docs/share-projects.md)** (experimental): a zip of a few projects and the files they use, to copy
+  onto someone else's card.
 
 ## Firmware
 
-Tested with Tonverk firmware 1.5.0 and earlier. The Tonverk's file formats (projects, presets) are not documented
-by Elektron: Tontools reads them from what the device writes, and says so when it meets a format it does not know.
-Back up your SD card before changing anything on it.
+Tested with Tonverk firmware 1.5.0 and earlier. The Tonverk's file formats (projects, presets) are not documented by
+Elektron: Tontools reads them from what the device writes, and says so when it meets a format it does not know.
+**Back up your SD card before changing anything on it.**
+
+## Feedback
+
+Found a bug or have an idea? [Open an issue](https://github.com/tomcodes/tontools/issues/new/choose). Questions and
+discussion: the [Tontools thread on Elektronauts](https://www.elektronauts.com/t/tontools-an-executable-with-useful-tools-for-the-tonverk/257541).
 
 ## Building from source
 

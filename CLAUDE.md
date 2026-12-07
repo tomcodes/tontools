@@ -23,6 +23,12 @@ pnpm tauri build    # native binary + packages in src-tauri/target/release/bundl
 The dev build optimises the libraries (`[profile.dev.package."*"] opt-level = 3` in `Cargo.toml`): unoptimised,
 symphonia decoded a 480-sample piano in ~50 s instead of ~10 s (release: ~2 s).
 
+## User documentation
+
+`README.md` (overview, download, one line per tool) and `docs/` (one page per tool, `docs/README.md` the index,
+`docs/getting-started.md` install and basics), shown by GitHub. Written for users, in the Tonverk's vocabulary,
+without the implementation. When a tool changes in a way a user would notice, update its page in the same change.
+
 ## Home and the tool registry
 
 The app opens on a **Home** screen in two parts on the same three columns: **Create** (Multi-samples, its tools in
