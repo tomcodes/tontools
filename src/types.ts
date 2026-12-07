@@ -675,6 +675,55 @@ export interface ConvertSummary {
 
 export type ConvertDone = ({ kind: "finished" } & ConvertSummary) | { kind: "failed"; message: string };
 
+// ---- Share Projects (src-tauri/src/share.rs) ----
+
+export type ShareKind = "sample" | "wavetable" | "multi_sample";
+
+export interface ShareFile {
+  path: string;
+  kind: ShareKind;
+  bytes: number;
+  factory: boolean;
+}
+
+export interface ShareProject {
+  dir: string;
+  name: string;
+  firmware: string | null;
+  active: boolean;
+  error: string | null;
+  project_bytes: number;
+  files: ShareFile[];
+  missing: string[];
+}
+
+export interface SharePlan {
+  projects: ShareProject[];
+}
+
+export interface ShareOptions {
+  projects: string[];
+  include_factory: boolean;
+}
+
+export interface ShareProgress {
+  done: number;
+  total: number;
+  file: string;
+}
+
+export interface ShareSummary {
+  zip: string;
+  projects: string[];
+  files: number;
+  bytes: number;
+  zip_bytes: number;
+  factory_left_out: number;
+  missing: number;
+}
+
+export type ShareDone = ({ kind: "finished" } & ShareSummary) | { kind: "failed"; message: string };
+
 // ---- Multi-sample preview (src-tauri/src/sampler.rs, templates.rs) ----
 
 export interface NoteEvent {

@@ -37,7 +37,7 @@ when the tool `writes`). Home is built from `src/tools.ts` (`TOOLS`): to add a f
 Groups (`TOOL_GROUPS`, each with a one-line `hint` under its title): **Multi-samples** (New Multi-sample → Edit /
 Preview, `step` = position in that workflow; Normalize and Thin Out are dialogs of Edit), **Drum kits** (Kit Generator), **SD Card · Inspect** (read only: Health Check, Samples, Storage Report, Projects),
 **SD Card · Fix** (write to the card: Clean Up, Convert to 48 kHz, Rename & Relink), **SD Card · Backup** (Backup,
-Restore). A tool that changes the card has `writes: true`: Home badges it "Writes to the card" and dims it with
+Share Projects, Restore). A tool that changes the card has `writes: true`: Home badges it "Writes to the card" and dims it with
 "Card is write-protected" while `card.readOnly`. The Health Check is a diagnosis only: its findings link to the tool
 that fixes them (junk / `.asd` → Clean Up, not 48 kHz → Convert to 48 kHz) through `src/nav.ts` (`screen`,
 `openTool`, `goHome`, shared with `App.vue`). The check runs by itself (see 7.), and Home badges the Health Check
@@ -576,6 +576,23 @@ and levels, **Normalize…** (3e), **Lighter copy…** (3c); the left column kee
    TimeReference), the rest (`acid`, `inst`, `LIST`/`INFO`, `iXML`…) copied as is. Checked against ffmpeg's soxr:
    −78 dB or better below 18 kHz, differences only above 20 kHz (anti-aliasing cutoff).
 
+8. **Share Projects** (`ShareView`, `stores/share.ts`, `share.rs`; status `experimental`) — a zip of a few projects and the
+   files of the card they use, laid out as on the card, for someone to copy to the root of their card (a poor man's
+   "collect all and save": projects name their files by card path, so nothing is moved or renamed). `share_plan(card,
+   fresh)` → `SharePlan { projects: [ShareProject { dir, name, firmware, active, error, project_bytes, files:
+   [ShareFile { path, kind: sample | wavetable | multi_sample, bytes, factory }], missing }] }`, read through the shared
+   index and the read cache: the samples and wavetables tables (a multi-sample's slots point into the samples table:
+   checked on every real project of a card copy) and each multi-sample's `loaded_from` `.elmulti` / `.eldrum` (its
+   samples are in the table already; a source gone is not counted missing, the project holds its mapping); each path
+   once, case ignored. `start_share(card, { projects, include_factory }, dest)` (thread; `share-progress` { done, total,
+   file } in bytes about every 100 ms, then `share-done`; `cancel_share` between files) reads the projects again from
+   the card and writes `User/Projects/<Name>/…` (junk left out), the files at their own paths (`Elektron/` only with
+   `include_factory`, off by default, kept in localStorage `tontools.shareFactory`) and a `README.txt` (how to install,
+   the factory files left out, the files missing on the sender's card); audio stored, the rest deflated, mtimes kept;
+   through `<dest>.tontools-part`, replaced at the end; refused onto the card itself. The view warns about a project
+   loaded on the device (its last changes may be only in the working copy: save it on the Tonverk first) and missing
+   files; unreadable projects cannot be picked. Writes nothing to the card.
+
 ## The shared file index
 
 `file_index.rs`: one walk of a folder (`file_index::build`: every file and folder with its size, mtime and a `junk`
@@ -753,6 +770,7 @@ src-tauri/src/
   convert.rs     48 kHz conversion of unused WAV files (rubato)
   render_watch.rs the render of a job in the DAW's export folder
   relink.rs      Relink Missing Files: missing samples of every project with same-name files
+  share.rs       Share Projects: a zip of projects and the files they use, laid out as on the card
   library.rs     Samples: every audio file of the card, headers, used flags, audition
   decode.rs      WAV / AIFF / FLAC decoding for auditioning (symphonia)
   loop_hint.rs   loop or one-shot: acid / smpl / INST chunks, then the name
@@ -770,9 +788,9 @@ src/
   api.ts         invoke/listen wrappers
   types.ts       TS mirrors
   nav.ts         current screen (Home or a tool), openTool / goHome
-  stores/        card.ts (the app's SD card), normalize.ts, midi.ts (MIDI input), recordTest.ts, cleanup.ts, convert.ts, relink.ts, samples.ts, kits.ts, multisample.ts, generate.ts, slice.ts, edit.ts, backup.ts, storage.ts, project.ts, health.ts, preview.ts, thin.ts (Pinia)
+  stores/        card.ts (the app's SD card), normalize.ts, midi.ts (MIDI input), recordTest.ts, cleanup.ts, convert.ts, relink.ts, share.ts, samples.ts, kits.ts, multisample.ts, generate.ts, slice.ts, edit.ts, backup.ts, storage.ts, project.ts, health.ts, preview.ts, thin.ts (Pinia)
   tools.ts       tool registry (Home cards + tabs)
-  views/         HomeView, MultisampleView, EditView, BackupView, StorageView, ProjectView, HealthView, SamplesView, KitView, RecordTestView, CleanUpView, ConvertView, RelinkView, PreviewView
+  views/         HomeView, MultisampleView, EditView, BackupView, StorageView, ProjectView, HealthView, SamplesView, KitView, RecordTestView, CleanUpView, ConvertView, RelinkView, ShareView, PreviewView
   components/    IndexWalkBar (the shared index's walk, under the top bar), KeyMap (each key's key zone and transposition, Edit), AmpEnvelope (an AMP-page envelope drawn and dragged, Edit), LiveKeyboard (piano on the computer keyboard, Edit), LoopWaveform (a slot's loop on its waveform), LoopSearchOptions (Match the timbre + Shortest loop, Edit), MidiPicker, DragFile (a file dragged out of the window into another app), DropZone, SlotGrid, VelocityBar, SampleEditor, ExportFolder, SaveElmultiDialog (Edit's Save: new .elmulti or overwrite), NormalizeDialog / ThinDialog (Edit's Normalize… and Save a lighter copy…), AboutDialog, Treemap, StorageTree, CardPicker, NoCard, SdCardIcon, NoteInput, KeyRangePiano, VelocityChart, TimingChart, SearchField (magnifier + clear button, Esc clears with `clear-on-esc`), InfoHint (ⓘ with a hover bubble: the webview does not reliably show native `title` tooltips; `align="end"` near the right edge)
 ```
 
@@ -836,6 +854,10 @@ src/
   files planned (used and wavetable skipped), in place through the work folder, cancel leaves the card untouched,
   unreadable reference blocks the run, interrupted work folder refused, metadata chunks carried over in order with
   smpl / cue / ltxt positions rescaled and acid / INFO copied as is
+- share: a project's files planned (samples, factory flagged, multi-sample source, missing, active project); the zip as on the
+  card (project folder without junk, files at their paths, README listing factory and missing files), factory files
+  only when asked, an existing zip replaced; no project / unknown / `..` / onto the card refused, nothing left on cancel;
+  zip dates
 - health: synthetic card with every issue kind (presets included, a missing sample no track plays, an old-format
   project, a folder in `Projects/` that is not a project, an incomplete project with and without the device's working copy, a sound a `ProjectV19` project no longer holds), same-name files
   found for a moved sample and a moved multi-sample source and their ranking, a `ProjectV19` project's missing wavetable (with the track playing it) and used files, an unknown project format reported and blocking Convert to 48 kHz, Clean Up finds the same junk as the check, unused list order, junk deletion limited to junk under `User/`, odd-chunk WAV header

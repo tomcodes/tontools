@@ -630,6 +630,72 @@ pub async fn relink_project(app: AppHandle, dir: PathBuf, changes: Vec<crate::pr
     .await?
 }
 
+use crate::share::{self, ShareControl, ShareOptions, SharePlan, ShareProgress, ShareSummary};
+
+/// Emitted while the zip is written (payload: `ShareProgress`, bytes), about every 100 ms.
+pub const EVT_SHARE_PROGRESS: &str = "share-progress";
+/// Emitted once at the end (payload: `ShareDone`).
+pub const EVT_SHARE_DONE: &str = "share-done";
+
+#[derive(Clone, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ShareDone {
+    Finished(ShareSummary),
+    Failed { message: String },
+}
+
+/// The card's projects with the files each one uses (Share Projects). Read only.
+#[tauri::command]
+pub async fn share_plan(app: AppHandle, card: PathBuf, fresh: Option<bool>) -> Result<SharePlan, String> {
+    blocking(move || {
+        let root = backup::card_root(&card)?;
+        share::plan_in(&*index_of(&app, &root, fresh.unwrap_or(false), |_, _| {})?, &app.state::<ReadCache>())
+    })
+    .await?
+}
+
+/// Writes a zip of the projects picked and the files they use, in a thread. Reads the card only.
+#[tauri::command]
+pub fn start_share(app: AppHandle, control: State<'_, ShareControl>, card: PathBuf, options: ShareOptions, dest: PathBuf) -> Result<(), String> {
+    if control.running.swap(true, Ordering::SeqCst) {
+        return Err("a zip is already being written".into());
+    }
+    control.cancel.store(false, Ordering::SeqCst);
+    let control = control.inner().clone();
+    let worker = control.clone();
+    std::thread::Builder::new()
+        .name("share".into())
+        .spawn(move || {
+            let mut last = std::time::Instant::now();
+            let result = share::run(&card, &options, &dest, &worker.cancel, |p: &ShareProgress| {
+                if p.done == 0 || p.done == p.total || last.elapsed().as_millis() >= 100 {
+                    last = std::time::Instant::now();
+                    let _ = app.emit(EVT_SHARE_PROGRESS, p);
+                }
+            });
+            if let Some(dir) = dest.parent() {
+                touched(&app, dir);
+            }
+            worker.running.store(false, Ordering::SeqCst);
+            let done = match result {
+                Ok(s) => ShareDone::Finished(s),
+                Err(message) => ShareDone::Failed { message },
+            };
+            let _ = app.emit(EVT_SHARE_DONE, done);
+        })
+        .map(|_| ())
+        .map_err(|e| {
+            control.running.store(false, Ordering::SeqCst);
+            format!("cannot spawn the zip thread: {e}")
+        })
+}
+
+/// Stops writing the zip between two files (the unfinished zip is removed).
+#[tauri::command]
+pub fn cancel_share(control: State<'_, ShareControl>) {
+    control.cancel.store(true, Ordering::SeqCst);
+}
+
 /// Walks the card for the shared index as soon as it is picked or restored, so the tools find it
 /// ready (nothing happens when its index is already there), then checks it ([`run_card_check`]).
 #[tauri::command]

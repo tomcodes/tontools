@@ -12,6 +12,7 @@ import HealthView from "./views/HealthView.vue";
 import PreviewView from "./views/PreviewView.vue";
 import CleanUpView from "./views/CleanUpView.vue";
 import RelinkView from "./views/RelinkView.vue";
+import ShareView from "./views/ShareView.vue";
 import ConvertView from "./views/ConvertView.vue";
 import SamplesView from "./views/SamplesView.vue";
 import KitView from "./views/KitView.vue";
@@ -81,6 +82,7 @@ const THEME_LABEL = { system: "Theme: system", dark: "Theme: dark", light: "Them
     <PreviewView v-else-if="screen === 'multi_preview'" />
     <CleanUpView v-else-if="screen === 'clean_up'" />
     <RelinkView v-else-if="screen === 'relink'" />
+    <ShareView v-else-if="screen === 'share_projects'" />
     <ConvertView v-else-if="screen === 'convert_48k'" />
     <SamplesView v-else-if="screen === 'samples'" />
     <KitView v-else-if="screen === 'kit_generator'" />

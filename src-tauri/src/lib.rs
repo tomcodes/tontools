@@ -23,6 +23,7 @@ pub mod plan;
 pub mod preset_setup;
 pub mod presets;
 pub mod relink;
+pub mod share;
 pub mod render_watch;
 pub mod project;
 pub mod read_cache;
@@ -47,6 +48,7 @@ pub fn run() {
         .manage(audio::Player::spawn())
         .manage(backup::BackupControl::default())
         .manage(convert::ConvertControl::default())
+        .manage(share::ShareControl::default())
         .manage(commands::PreviewState::default())
         .manage(commands::AuditionState::default())
         .manage(commands::LiveState::default())
@@ -151,6 +153,9 @@ pub fn run() {
             commands::scan_junk,
             commands::relink_plan,
             commands::relink_project,
+            commands::share_plan,
+            commands::start_share,
+            commands::cancel_share,
             commands::delete_junk,
             commands::plan_convert_48k,
             commands::start_convert_48k,

@@ -1247,7 +1247,7 @@ pub mod tests {
         root
     }
 
-    fn set_active_project(root: &Path, name: &str) {
+    pub fn set_active_project(root: &Path, name: &str) {
         let d = root.join(".system/active_project");
         fs::create_dir_all(&d).unwrap();
         fs::write(d.join("CURRENT"), "MANIFEST-000001\n").unwrap();

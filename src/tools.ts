@@ -10,6 +10,7 @@ import {
   AudioLines,
   ChartPie,
   Dices,
+  FileArchive,
   Combine,
   FileMusic,
   FolderCog,
@@ -44,6 +45,7 @@ export type ToolId =
   | "sample_prep"
   | "sd_backup"
   | "sd_restore"
+  | "share_projects"
   | "sd_report"
   | "project_inspector"
   | "rename_fix"
@@ -285,6 +287,16 @@ export const TOOLS: Tool[] = [
     group: "SD Card · Backup",
     status: "available",
     icon: HardDrive,
+  },
+  {
+    id: "share_projects",
+    title: "Share Projects",
+    short: "A zip of projects and the samples they use",
+    description:
+      "Pick a few projects: Tontools makes a zip of them and of the samples, wavetables and multi-samples they use, laid out as on the card, for someone to copy onto their own card. The factory library is left out unless you ask for it.",
+    group: "SD Card · Backup",
+    status: "experimental",
+    icon: FileArchive,
   },
   {
     id: "sd_restore",

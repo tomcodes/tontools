@@ -21,6 +21,10 @@ import type {
   HealthDone,
   HealthProgress,
   ConvertDone,
+  ShareDone,
+  ShareOptions,
+  SharePlan,
+  ShareProgress,
   ConvertPlan,
   ConvertProgress,
   JunkFile,
@@ -129,6 +133,11 @@ export const api = {
   planConvert48k: (card: string) => invoke<ConvertPlan>("plan_convert_48k", { card }),
   startConvert48k: (card: string) => invoke<void>("start_convert_48k", { card }),
   cancelConvert48k: () => invoke<void>("cancel_convert_48k"),
+  sharePlan: (card: string, fresh = false) => invoke<SharePlan>("share_plan", { card, fresh }),
+  startShare: (card: string, options: ShareOptions, dest: string) => invoke<void>("start_share", { card, options, dest }),
+  cancelShare: () => invoke<void>("cancel_share"),
+  onShareProgress: (cb: (p: ShareProgress) => void): Promise<UnlistenFn> => listen<ShareProgress>("share-progress", (e) => cb(e.payload)),
+  onShareDone: (cb: (d: ShareDone) => void): Promise<UnlistenFn> => listen<ShareDone>("share-done", (e) => cb(e.payload)),
   onConvertProgress: (cb: (p: ConvertProgress) => void): Promise<UnlistenFn> =>
     listen<ConvertProgress>("convert-progress", (e) => cb(e.payload)),
   onConvertDone: (cb: (d: ConvertDone) => void): Promise<UnlistenFn> =>
