@@ -11,7 +11,7 @@ on:
         description: Which installers to build (a single platform skips the tests)
         type: choice
         default: all
-        options: [all, windows, macos]
+        options: [all, windows, macos, linux]
 
 # tauri-action creates the draft release on a v* tag: the default GITHUB_TOKEN is read-only.
 permissions:
@@ -140,3 +140,44 @@ jobs:
         with:
           name: tontools-macos
           path: src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+
+  linux:
+    needs: test
+    # Installers only for a v* tag (which also creates the draft release) or a manual run.
+    if: ${{ !cancelled() && needs.test.result != 'failure' && needs.test.result != 'cancelled' && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && (github.event_name != 'workflow_dispatch' || contains(fromJSON('["all","linux"]'), inputs.platform)) }}
+    # The oldest supported runner: the binary links against its glibc, so building on an older
+    # system lets the .deb, .rpm and AppImage run on more distributions.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: Linux deps (webkit2gtk, alsa)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libasound2-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build Linux packages
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tauriScript: pnpm tauri
+          tagName: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
+          releaseName: ${{ startsWith(github.ref, 'refs/tags/v') && format('Tontools {0}', github.ref_name) || '' }}
+          releaseDraft: true
+      - name: Upload packages as artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: tontools-linux
+          path: |
+            src-tauri/target/release/bundle/appimage/*.AppImage
+            src-tauri/target/release/bundle/deb/*.deb
+            src-tauri/target/release/bundle/rpm/*.rpm

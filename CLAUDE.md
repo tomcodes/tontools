@@ -796,13 +796,14 @@ src/
   project, a folder in `Projects/` that is not a project, an incomplete project with and without the device's working copy, a sound a `ProjectV19` project no longer holds), same-name files
   found for a moved sample and a moved multi-sample source and their ranking, a `ProjectV19` project's missing wavetable (with the track playing it) and used files, an unknown project format reported and blocking Convert to 48 kHz, Clean Up finds the same junk as the check, unused list order, junk deletion limited to junk under `User/`, odd-chunk WAV header
 
-## Windows and macOS builds
+## Windows, macOS and Linux builds
 
 No Windows or macOS build locally: `.github/workflows/build.yml` runs tests on Ubuntu, then builds the Windows
-installers (`.exe` NSIS, `.msi`) on `windows-latest` and a universal macOS `.dmg` (Apple Silicon + Intel, target
-`universal-apple-darwin`) on `macos-latest` via `tauri-apps/tauri-action`. A push to `main` or a pull
+installers (`.exe` NSIS, `.msi`) on `windows-latest`, a universal macOS `.dmg` (Apple Silicon + Intel, target
+`universal-apple-darwin`) on `macos-latest` and the Linux packages (`.AppImage`, `.deb`, `.rpm`) on `ubuntu-22.04`
+(the oldest runner, so the binary's glibc runs on more distributions) via `tauri-apps/tauri-action`. A push to `main` or a pull
 request only runs the tests; the installers are built for a `v*` tag, which also attaches them to a draft GitHub release,
-or a manual run (`workflow_dispatch`, all / windows / macos), both uploading them as the `tontools-windows` and
-`tontools-macos` artifacts. Release: bump the version in `package.json`, `src-tauri/tauri.conf.json` and
+or a manual run (`workflow_dispatch`, all / windows / macos / linux), both uploading them as the `tontools-windows`,
+`tontools-macos` and `tontools-linux` artifacts. Release: bump the version in `package.json`, `src-tauri/tauri.conf.json` and
 `src-tauri/Cargo.toml`, push the tag `vX.Y.Z`, then publish the draft. The `.dmg` is signed and notarized only when the `APPLE_*` secrets are set (certificate, signing identity,
 Apple ID, app-specific password, team ID); otherwise Gatekeeper needs right-click > Open on first launch.
