@@ -94,7 +94,7 @@
   input:focus, select:focus { @apply border-accent; }
   input[type="number"] { @apply w-[90px] text-right; }
   input[type="text"] { @apply w-full; }
-  input[type="checkbox"] { @apply w-auto; }
+  input[type="checkbox"], input[type="radio"] { @apply w-auto; }
   button {
     @apply cursor-pointer px-3.5 py-1.5 inline-flex items-center justify-center gap-[7px];
     @apply hover:bg-line disabled:opacity-45 disabled:cursor-default;

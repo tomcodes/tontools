@@ -5,8 +5,9 @@ Nothing is written until you save. Normalize and a lighter copy are actions of E
 
 ![Edit](images/edit.png)
 
-Open a file by dropping it or clicking the file box. The bar at the top shows the multi-sample, whether it has changes
-not saved yet, undo / redo (Ctrl+Z, Ctrl+Shift+Z) and **Save as…**, then the actions on the whole multi-sample.
+Open a file by dropping it or clicking the file box (once a file is open, **Open another…**, or drop one anywhere).
+The bar at the top shows the multi-sample's name (click it to rename it), whether it has changes not saved yet, undo /
+redo (Ctrl+Z, Ctrl+Shift+Z) and **Save as…**, then the actions on the whole multi-sample.
 
 ## Sample Slots
 
@@ -40,7 +41,8 @@ scrolls; "Whole sample" and "Around the loop" set the view. Under it, the join a
 - **Find Loop**: finds a loop in the held part of the sound, where it matches best. **Match the timbre** also
   compares the brightness on both sides (for sounds that evolve), and uses a long crossfade when they still differ.
   **Shortest loop** sets the minimum length. A sound with no held part (drum, piano) gets no loop.
-- **Find loops** (top bar): the same for every slot. Slots that already loop are kept unless you ask.
+- **Find loops…** (top bar): the same for every slot, with the same settings. Slots that already loop are kept unless
+  you ask. How many good, fair and poor loops were found shows under the bar; the grid colours show which.
 - **Copy this loop** to the other layers of the note, or to every slot: each point moved onto that sample's nearest
   zero crossing, the match scored again.
 
@@ -57,7 +59,7 @@ file's order when saving.
 Measures the pitch each key zone really plays at, and its level. The cents off appear under the grid; "?" when the
 pitch is not clear. Nothing changes until you choose "Set the key center to …" for a zone, or for every zone measured
 surely and 5 cents off or more (a sound detuned on purpose stays as it is). Levels appear as bars; a zone 3 dB or more
-away from its neighbours is pointed out.
+away from its neighbours is pointed out. The outcome, and the button that sets every key center off, are under the grid.
 
 ## Normalize
 

@@ -9,6 +9,8 @@ const props = defineProps<{
   label: string;
   extensions: string[];
   hint?: string;
+  /** A button instead of the big zone (a file already open): a file dropped anywhere on the window still opens. */
+  compact?: string;
 }>();
 const emit = defineEmits<{ (e: "file", path: string): void }>();
 
@@ -40,7 +42,9 @@ async function browse() {
 </script>
 
 <template>
+  <button v-if="compact" class="justify-start" :class="{ 'border-accent': hover }" @click="browse"><Upload class="icon" />{{ compact }}</button>
   <div
+    v-else
     class="group border border-dashed rounded-md p-[18px] text-center cursor-pointer hover:border-accent hover:bg-bg-3"
     :class="hover ? 'border-accent bg-bg-3' : 'border-line bg-bg-2'"
     @click="browse"

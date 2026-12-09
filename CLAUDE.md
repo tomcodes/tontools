@@ -148,9 +148,13 @@ none), drawn in the Lucide style.
    Slicing runs in a thread (`start_slice`) and emits `slice-progress` (SlotResult) then `slice-done`.
    Statuses: `ok`, `silence`, `clipped`, `error`. Clicking a cell auditions the sample (rodio, dedicated audio thread).
    Output: `<Name>/<Name>_<NoteName>_v<vel:03>.wav` + `<Name>/<Name>.elmulti`. The name is sanitized (spaces → `_`).
-3. **Edit** — opens a `.elmulti`; once open, an **action bar** at the top shows its name and size, "changes not saved
-yet", undo / redo and Save as…, then the actions on the whole multi-sample, each with an ⓘ: Find loops, Check tuning
-and levels, **Normalize…** (3e), **Lighter copy…** (3c); the left column keeps their settings and results. **undo / redo** (Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y, buttons next to Save as…: JSON
+3. **Edit** — opens a `.elmulti`; once open, an **action bar** at the top shows its name (renamed in place: an input
+looking like a title) and size, "changes not saved yet", undo / redo and Save as…, then the actions on the whole
+multi-sample, each with an ⓘ: **Find loops…** (`components/FindLoopsDialog.vue`: Match the timbre, Shortest loop, keep or
+replace the loops already set; its progress and outcome good / fair / poor shown in a line under the bar, until closed),
+Check tuning and levels (its outcome and "Set their key centers…" in the Sample Slots panel, under the cents and level
+rows), **Normalize…** (3e), **Lighter copy…** (3c). The left column: File (the drop zone until a file is open, then
+"Open another…", `DropZone`'s `compact`, a file dropped anywhere still opens), Play, Amp Envelope. **undo / redo** (Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y, buttons next to Save as…: JSON
    snapshots of the multi-sample once it has been still 400 ms, 200 at most; Find loops for every slot and a copied loop
    are one step (`batch`); undoing writes the snapshot back into the same objects, so the selection, marks and results
    keep their slots), **Check tuning and levels** (`measure_tuning(path, trims, key_center)` and `measure_level(path, trims)`, `tuning.rs`: each key zone's loudest
@@ -211,15 +215,15 @@ and levels, **Normalize…** (3e), **Lighter copy…** (3c); the left column kee
    to the other slots (the same note at other velocities, or other notes rendered with the same timing), each point
    moved onto that sample's nearest rising zero crossing within 3 ms, the crossfade shortened to fit, the match
    scored like Find Loop (colours in the grid); a sample too short is left as it was. "Every slot" asks first, and
-   whether to replace the loops set by hand too. **Find Loop** (`loop_finder.rs`, `find_loop(path, trim_start, trim_end)`): per slot, or "Find loops for every
-   slot" (three at a time; slots that already loop are kept unless the user says to replace them). The held part (level every 10 ms smoothed over 300 ms) =
+   whether to replace the loops set by hand too. **Find Loop** (`loop_finder.rs`, `find_loop(path, trim_start, trim_end)`): per slot, or "Find loops…" for every
+   slot (three at a time; slots that already loop are kept unless the user says to replace them). The held part (level every 10 ms smoothed over 300 ms) =
    from 100 ms after the level first comes within 3 dB of the sound's typical level (median where it sounds, down to
    20 dB under the peak; a swell in the middle must not move the start) to the last moment it still is; at least
    0.4 s, and not a fade (last fifth 6 dB under the first), else no loop (one-shot, drum, piano: left as it is). Loop end among rising zero crossings
    of the channels' mean in the last 30 % of the held part, loop start among those at least **Shortest loop** (field next to Match the timbre, localStorage
    `tontools.editMinLoop`, 2 s by default, never under 0.1 s) or a quarter of the held part before, capped at the
    longest the held part allows; score = waveform difference over 256 frames around both points + level difference (50 ms RMS);
-   crossfade 10-100 ms when the score is not near 0. **Match the timbre** (checkbox next to Find Loop and to "Find loops for every slot", one setting, localStorage `tontools.editMatchTimbre`, on by default; also for "Find loops for every slot" and the score of a copied loop): the brightness before the end and after the start (`loop_finder::Timbre`: energy above 2.5 kHz, two one-pole high-pass filters, over the whole energy, as an amplitude ratio; mean of the log ratios over 0.1, 0.35 and 1 s each side, so the passages joined count, not only the instant; running sums, no FFT) must match too, its log ratio added to the score; when it still differs by 0.05 or more (a sound that keeps evolving), the crossfade is a long one, 0.5 + 20 × the gap s, 3 s at most (a 3 s fade checked by ear to mask the change), at most a third of the loop. Quality `good` < 0.05 ≤ `fair` < 0.25 ≤ `poor`. The result is
+   crossfade 10-100 ms when the score is not near 0. **Match the timbre** (checkbox next to Find Loop and in the "Find loops…" dialog, one setting, localStorage `tontools.editMatchTimbre`, on by default; also for "Find loops for every slot" and the score of a copied loop): the brightness before the end and after the start (`loop_finder::Timbre`: energy above 2.5 kHz, two one-pole high-pass filters, over the whole energy, as an amplitude ratio; mean of the log ratios over 0.1, 0.35 and 1 s each side, so the passages joined count, not only the instant; running sums, no FFT) must match too, its log ratio added to the score; when it still differs by 0.05 or more (a sound that keeps evolving), the crossfade is a long one, 0.5 + 20 × the gap s, 3 s at most (a 3 s fade checked by ear to mask the change), at most a third of the loop. Quality `good` < 0.05 ≤ `fair` < 0.25 ≤ `poor`. The result is
    written into the slot (loop mode Forward), saved only with Save. "Hear the loop" (`play_held(path, slot,
    held_secs)`, `sampler::render_held`) plays the slot as it is now on a note held 4 s. **Loop point** (`play_loop_point(path, slot)`,
    `sampler::render_loop_point`): only the join, over and over until stopped: 2 s before the loop end, the wrap with its
@@ -801,7 +805,7 @@ src/
   stores/        card.ts (the app's SD card), normalize.ts, midi.ts (MIDI input), recordTest.ts, cleanup.ts, convert.ts, relink.ts, share.ts, samples.ts, kits.ts, multisample.ts, generate.ts, slice.ts, edit.ts, backup.ts, storage.ts, project.ts, health.ts, preview.ts, thin.ts (Pinia)
   tools.ts       tool registry (Home cards + tabs)
   views/         HomeView, MultisampleView, EditView, BackupView, StorageView, ProjectView, HealthView, SamplesView, KitView, RecordTestView, CleanUpView, ConvertView, RelinkView, ShareView, PreviewView
-  components/    IndexWalkBar (the shared index's walk, under the top bar), KeyMap (each key's key zone and transposition, Edit), AmpEnvelope (an AMP-page envelope drawn and dragged, Edit), LiveKeyboard (piano on the computer keyboard, Edit), LoopWaveform (a slot's loop on its waveform), LoopSearchOptions (Match the timbre + Shortest loop, Edit), MidiPicker, DragFile (a file dragged out of the window into another app), DropZone, SlotGrid, VelocityBar, SampleEditor, ExportFolder, SaveElmultiDialog (Edit's Save: new .elmulti or overwrite), NormalizeDialog / ThinDialog (Edit's Normalize… and Save a lighter copy…), AboutDialog, Treemap, StorageTree, CardPicker, NoCard, SdCardIcon, NoteInput, KeyRangePiano, VelocityChart, TimingChart, SearchField (magnifier + clear button, Esc clears with `clear-on-esc`), InfoHint (ⓘ with a hover bubble: the webview does not reliably show native `title` tooltips; `align="end"` near the right edge)
+  components/    IndexWalkBar (the shared index's walk, under the top bar), KeyMap (each key's key zone and transposition, Edit), AmpEnvelope (an AMP-page envelope drawn and dragged, Edit), LiveKeyboard (piano on the computer keyboard, Edit), LoopWaveform (a slot's loop on its waveform), LoopSearchOptions (Match the timbre + Shortest loop, Edit), MidiPicker, DragFile (a file dragged out of the window into another app), DropZone, SlotGrid, VelocityBar, SampleEditor, ExportFolder, SaveElmultiDialog (Edit's Save: new .elmulti or overwrite), NormalizeDialog / ThinDialog / FindLoopsDialog (Edit's Normalize…, Save a lighter copy… and Find loops…), AboutDialog, Treemap, StorageTree, CardPicker, NoCard, SdCardIcon, NoteInput, KeyRangePiano, VelocityChart, TimingChart, SearchField (magnifier + clear button, Esc clears with `clear-on-esc`), InfoHint (ⓘ with a hover bubble: the webview does not reliably show native `title` tooltips; `align="end"` near the right edge)
 ```
 
 ## Required tests (cargo)

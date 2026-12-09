@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import { Feather, Gauge, LoaderCircle, Music, Pencil, Redo2, Repeat, Save, Undo2 } from "lucide-vue-next";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { Feather, Gauge, LoaderCircle, Music, Pencil, Redo2, Repeat, Save, Undo2, X } from "lucide-vue-next";
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { useEditStore } from "../stores/edit";
 import { shortName, useMidiStore } from "../stores/midi";
@@ -12,7 +11,7 @@ import AmpEnvelope from "../components/AmpEnvelope.vue";
 import SaveElmultiDialog from "../components/SaveElmultiDialog.vue";
 import NormalizeDialog from "../components/NormalizeDialog.vue";
 import ThinDialog from "../components/ThinDialog.vue";
-import LoopSearchOptions from "../components/LoopSearchOptions.vue";
+import FindLoopsDialog from "../components/FindLoopsDialog.vue";
 import InfoHint from "../components/InfoHint.vue";
 import KeyMap from "../components/KeyMap.vue";
 import { noteName } from "../format";
@@ -24,7 +23,10 @@ const saving = ref(false);
 /** The Normalize and "Save a lighter copy" dialogs (they write files, then Edit opens the result). */
 const normalizing = ref(false);
 const thinning = ref(false);
-const dialogOpen = computed(() => saving.value || normalizing.value || thinning.value);
+/** The "Find loops" dialog, and whether its outcome is shown under the action bar (until closed). */
+const findingAll = ref(false);
+const loopsShown = ref(false);
+const dialogOpen = computed(() => saving.value || normalizing.value || thinning.value || findingAll.value);
 /** From a dialog that needs the changes saved first: its own Save dialog instead. */
 function saveFirst() {
   normalizing.value = false;
@@ -79,16 +81,10 @@ onUnmounted(() => {
   store.deactivate();
 });
 
-/** Find Loop on every slot; slots that already loop are replaced only once the user says so. */
-async function findAll() {
-  let replace = false;
-  if (store.loopedCount) {
-    replace = await ask(`${store.loopedCount} sample slot(s) already have a loop. Look for a new loop in those too?`, {
-      title: "Find loops",
-      okLabel: "Replace their loops",
-      cancelLabel: "Keep their loops",
-    });
-  }
+/** Find Loop on every slot, from the dialog; slots that already loop are replaced only once the user says so. */
+async function findAll(replace: boolean) {
+  findingAll.value = false;
+  loopsShown.value = true;
   await store.findAllLoops(replace);
 }
 
@@ -230,7 +226,16 @@ function rowTitle(r: number): string {
     <!-- What can be done to the whole multi-sample, always in sight once a file is open. -->
     <div class="panel flex flex-col gap-3 mb-5" v-if="store.multi">
       <div class="flex items-center gap-3 flex-wrap">
-        <div class="text-lg font-semibold min-w-0 truncate">{{ store.multi.name || "Untitled" }}</div>
+        <input
+          type="text"
+          class="!w-auto max-w-full min-w-0 text-lg font-semibold bg-transparent border-transparent hover:border-line focus:bg-bg-3 px-1.5 -ml-1.5"
+          placeholder="Untitled"
+          :size="Math.max(8, (store.multi.name || '').length + 1)"
+          aria-label="Name of the multi-sample"
+          title="Name of the multi-sample: click to rename it"
+          v-model="store.multi.name"
+          @input="store.touch"
+        />
         <div class="text-fg-dim tabular-nums">{{ store.zones.length }} key zones · {{ maxLayers }} velocity layer(s) · {{ store.loopedCount }} looping</div>
         <div class="flex-1"></div>
         <span class="text-fg-dim text-[12px] [overflow-wrap:anywhere]" v-if="store.saved">saved to {{ store.saved.split(/[\\/]/).pop() }}</span>
@@ -241,12 +246,12 @@ function rowTitle(r: number): string {
       </div>
       <div class="flex items-center gap-2 flex-wrap">
         <span class="inline-flex items-center gap-1">
-          <button :disabled="!!store.findingLoops" @click="findAll"><Repeat class="icon" />Find loops</button>
-          <InfoHint text="Looks for a loop in the held part of every sample slot. Its settings and the results are in the Multi-sample panel below." />
+          <button :disabled="!!store.findingLoops" @click="findingAll = true"><Repeat class="icon" />Find loops…</button>
+          <InfoHint text="Looks for a loop in the held part of every sample slot. The grid colours show how good each loop found is." />
         </span>
         <span class="inline-flex items-center gap-1">
           <button :disabled="!!store.checkingTuning" @click="store.checkTuning"><Music class="icon" />Check tuning and levels</button>
-          <InfoHint text="Measures the pitch and the level of each key zone. Nothing changes until you choose to set the key centers." />
+          <InfoHint text="Measures the pitch and the level of each key zone, shown under the grid. Nothing changes until you choose to set the key centers." />
         </span>
         <span class="inline-flex items-center gap-1">
           <button @click="normalizing = true"><Gauge class="icon" />Normalize…</button>
@@ -257,54 +262,32 @@ function rowTitle(r: number): string {
           <InfoHint text="Saves a copy with fewer key zones and velocity layers, without rendering again." align="end" />
         </span>
       </div>
+      <div class="flex items-center gap-3 border-t border-line pt-3 text-[13px]" v-if="store.findingLoops || (loopsShown && (store.loopSummary.total || store.loopError))">
+        <template v-if="store.findingLoops">
+          <LoaderCircle class="icon animate-spin text-accent" />
+          <span class="tabular-nums shrink-0">Looking for loops: {{ store.findingLoops.done }} / {{ store.findingLoops.total }}</span>
+          <div class="progress flex-1"><div class="bar" :style="{ width: (store.findingLoops.total ? (store.findingLoops.done / store.findingLoops.total) * 100 : 100) + '%' }"></div></div>
+        </template>
+        <template v-else>
+          <Repeat class="icon text-fg-dim" />
+          <span v-if="store.loopSummary.total">
+            <span class="text-accent">{{ store.loopSummary.good }} good</span> · <span class="text-warn">{{ store.loopSummary.fair }} fair</span> ·
+            <span class="text-bad">{{ store.loopSummary.poor }} poor</span> · {{ store.loopSummary.none }} without a held part.
+            <span class="text-fg-dim">Listen to the fair and poor ones in the grid, then Save.</span>
+          </span>
+          <span class="text-bad" v-if="store.loopError">{{ store.loopError }}</span>
+          <button class="ml-auto bg-transparent border-none text-fg-dim hover:bg-transparent hover:text-fg px-1" @click="loopsShown = false" aria-label="Hide"><X class="icon" /></button>
+        </template>
+      </div>
     </div>
     <div class="flex gap-5 items-start">
       <div class="flex flex-col gap-2.5 min-w-0 w-80 shrink-0">
         <div class="panel flex flex-col gap-2.5">
           <h3>File</h3>
-          <DropZone label=".elmulti" :extensions="['elmulti']" @file="store.load" />
+          <DropZone label=".elmulti" :extensions="['elmulti']" :compact="store.path ? 'Open another…' : undefined" @file="store.load" />
           <div class="text-fg-dim flex items-center gap-2" v-if="store.opening"><LoaderCircle class="icon animate-spin" />Opening the file…</div>
-          <div class="tabular-nums text-fg-dim break-all" v-if="store.path">{{ store.path }}</div>
+          <div class="tabular-nums text-fg-dim text-[12px] break-all" v-if="store.path">{{ store.path }}</div>
           <div class="msg msg-err" v-if="store.error">{{ store.error }}</div>
-        </div>
-
-        <div class="panel flex flex-col gap-2.5" v-if="store.multi">
-          <h3>Multi-sample</h3>
-          <div class="field">
-            <label>Name</label>
-            <input type="text" class="w-[170px]" v-model="store.multi.name" @input="store.touch" />
-          </div>
-          <div class="text-fg-dim">{{ store.loopedCount }} sample slot(s) looping</div>
-          <LoopSearchOptions />
-          <template v-if="store.findingLoops">
-            <div class="progress"><div class="bar" :style="{ width: (store.findingLoops.total ? (store.findingLoops.done / store.findingLoops.total) * 100 : 100) + '%' }"></div></div>
-            <div class="text-fg-dim tabular-nums">Looking for loops: {{ store.findingLoops.done }} / {{ store.findingLoops.total }}</div>
-          </template>
-          <div class="text-fg-dim text-[13px]" v-else-if="store.loopSummary.total">
-            <span class="text-accent">{{ store.loopSummary.good }} good</span> · <span class="text-warn">{{ store.loopSummary.fair }} fair</span> · <span class="text-bad">{{ store.loopSummary.poor }} poor</span> · {{ store.loopSummary.none }} without a held part.
-            Listen to the fair and poor ones, then Save.
-          </div>
-          <div class="msg msg-err" v-if="store.loopError">{{ store.loopError }}</div>
-          <template v-if="store.checkingTuning">
-            <div class="progress"><div class="bar" :style="{ width: (store.checkingTuning.done / Math.max(1, store.checkingTuning.total)) * 100 + '%' }"></div></div>
-            <div class="text-fg-dim tabular-nums">Measuring: {{ store.checkingTuning.done }} / {{ store.checkingTuning.total }}</div>
-          </template>
-          <template v-else-if="store.tuning.size">
-            <div class="text-[13px]" v-if="store.detuned.length">
-              {{ store.detuned.length }} key zone(s) off by 5 cents or more (cents under the grid).
-              <button class="mt-1.5 justify-start" @click="store.retuneAll"><Music class="icon" />Set their key centers to the pitch measured</button>
-            </div>
-            <div class="text-fg-dim text-[13px]" v-else>Every key zone measured is within 5 cents of its key center.</div>
-            <div class="text-[13px]" v-if="store.levelOutliers.length">
-              {{ store.levelOutliers.length }} key zone(s) 3 dB or more louder or softer than the ones around them (level
-              under the grid): {{ store.levelOutliers.map((z) => noteName(z.pitch)).join(", ") }}.
-            </div>
-            <div class="text-fg-dim text-[13px]" v-else-if="store.levels.size">No key zone stands out in level.</div>
-            <div class="text-fg-dim text-[12px]">
-              Nothing changes until you click: a sound detuned on purpose stays as it is. Key centers with decimals are part
-              of the format, not yet checked on the Tonverk.
-            </div>
-          </template>
         </div>
 
         <div class="panel flex flex-col gap-2.5" v-if="store.multi">
@@ -418,6 +401,28 @@ function rowTitle(r: number): string {
               </tbody>
             </table>
           </div>
+          <div class="flex flex-col gap-1.5 border-t border-line pt-2" v-if="store.checkingTuning || store.tuning.size">
+            <template v-if="store.checkingTuning">
+              <div class="progress"><div class="bar" :style="{ width: (store.checkingTuning.done / Math.max(1, store.checkingTuning.total)) * 100 + '%' }"></div></div>
+              <div class="text-fg-dim tabular-nums">Measuring: {{ store.checkingTuning.done }} / {{ store.checkingTuning.total }}</div>
+            </template>
+            <template v-else-if="store.tuning.size">
+              <div class="text-[13px]" v-if="store.detuned.length">
+                {{ store.detuned.length }} key zone(s) off by 5 cents or more (the cents row above).
+                <button class="mt-1.5 justify-start" @click="store.retuneAll"><Music class="icon" />Set their key centers to the pitch measured</button>
+              </div>
+              <div class="text-fg-dim text-[13px]" v-else>Every key zone measured is within 5 cents of its key center.</div>
+              <div class="text-[13px]" v-if="store.levelOutliers.length">
+                {{ store.levelOutliers.length }} key zone(s) 3 dB or more louder or softer than the ones around them (level
+                row above): {{ store.levelOutliers.map((z) => noteName(z.pitch)).join(", ") }}.
+              </div>
+              <div class="text-fg-dim text-[13px]" v-else-if="store.levels.size">No key zone stands out in level.</div>
+              <div class="text-fg-dim text-[12px]">
+                Nothing changes until you click: a sound detuned on purpose stays as it is. Key centers with decimals are part
+                of the format, not yet checked on the Tonverk.
+              </div>
+            </template>
+          </div>
           <div class="flex gap-3 flex-wrap text-[12px] text-fg-dim">
             <span v-if="store.arming" class="inline-flex items-center gap-1"><span class="w-3 h-3 rounded-[3px] border border-dashed border-fg-dim animate-pulse"></span>loading</span>
             <span v-for="s in LEGEND" :key="s" class="inline-flex items-center gap-1"><span class="w-3 h-3 rounded-[3px]" :class="STATUS[s].cls"></span>{{ STATUS[s].text }}</span>
@@ -499,6 +504,7 @@ function rowTitle(r: number): string {
       <div class="panel text-fg-dim flex-1" v-else>Open a .elmulti file to edit it.</div>
     </div>
     <SaveElmultiDialog v-if="saving" @close="saving = false" />
+    <FindLoopsDialog v-if="findingAll" @close="findingAll = false" @start="findAll" />
     <NormalizeDialog v-if="normalizing" @close="normalizing = false" @save="saveFirst" />
     <ThinDialog v-if="thinning" @close="thinning = false" @save="saveFirst" />
   </div>
