@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { noteName } from "../format";
+import { useMidiStore } from "../stores/midi";
 
 /** A piano from C0 to C8 (wider when the range goes past it): the key range highlighted, the keys that will be
- * sampled dotted. Click or drag on it to move the nearer end of the range. */
+ * sampled dotted, the keys held on the MIDI keyboard lit. Click or drag on it to move the nearer end of the range. */
 const props = defineProps<{ low: number; high: number; sampled: number[] }>();
 const emit = defineEmits<{ "update:low": [value: number]; "update:high": [value: number] }>();
 
@@ -43,6 +44,17 @@ const blacks = computed(() => keys.value.filter((k) => !k.white));
 const width = computed(() => whites.value.length * W);
 const sampledSet = computed(() => new Set(props.sampled));
 const inRange = (p: number) => p >= props.low && p <= props.high;
+const midi = useMidiStore();
+/** Held on the MIDI keyboard. */
+const held = (p: number) => midi.notes.has(p);
+function whiteFill(p: number): string {
+  if (held(p)) return "var(--accent)";
+  return inRange(p) ? "color-mix(in srgb, var(--accent) 45%, var(--key-white))" : "var(--key-white)";
+}
+function blackFill(p: number): string {
+  if (held(p)) return "var(--accent)";
+  return inRange(p) ? "color-mix(in srgb, var(--accent) 55%, var(--key-black))" : "var(--key-black)";
+}
 
 const svg = ref<SVGSVGElement | null>(null);
 /** The end being dragged. */
@@ -118,7 +130,7 @@ const edge = (p: number, side: "left" | "right") => {
         :width="W - 1"
         :height="H - 1"
         rx="2"
-        :style="{ fill: inRange(k.pitch) ? 'color-mix(in srgb, var(--accent) 45%, var(--key-white))' : 'var(--key-white)', opacity: inRange(k.pitch) ? 1 : 0.4 }"
+        :style="{ fill: whiteFill(k.pitch), opacity: inRange(k.pitch) || held(k.pitch) ? 1 : 0.4 }"
         style="stroke: var(--line); stroke-width: 1"
       />
       <circle v-if="sampledSet.has(k.pitch)" :cx="k.x + W / 2" :cy="H - 10" r="3.5" style="fill: var(--key-black)" />
@@ -138,7 +150,7 @@ const edge = (p: number, side: "left" | "right") => {
         :width="BW"
         :height="BH"
         rx="1.5"
-        :style="{ fill: inRange(k.pitch) ? 'color-mix(in srgb, var(--accent) 55%, var(--key-black))' : 'var(--key-black)' }"
+        :style="{ fill: blackFill(k.pitch) }"
       />
       <circle v-if="sampledSet.has(k.pitch)" :cx="k.x + BW / 2" :cy="BH - 9" r="3" style="fill: var(--key-white)" />
     </g>

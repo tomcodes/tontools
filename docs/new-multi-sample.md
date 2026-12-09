@@ -12,7 +12,8 @@ One screen, three steps.
 
 - **Name** of the multi-sample.
 - **Key range**: the lowest and highest keys, typed by name (`C1`, `F#5`) or number, or set on the keyboard. The dots
-  on the keyboard are the keys that will be recorded.
+  on the keyboard are the keys that will be recorded; the keys you hold on your MIDI keyboard light up, to find the
+  range of your instrument.
 - **Step**: one key recorded every N semitones. The Tonverk plays the keys in between by transposing the nearest one.
 - **Velocity layers**: how many velocities each key is recorded at, between a minimum and a maximum. The **Drive**
   bends the curve as in Ableton Live's Velocity device: positive packs the layers near the top, negative near the

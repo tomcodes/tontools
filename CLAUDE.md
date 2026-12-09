@@ -105,7 +105,7 @@ none), drawn in the Lucide style.
    `0.05 + note + release + 0.3` s, before the silences are trimmed), both shown as estimates.
    Key range: `components/NoteInput.vue` (a note typed by name or number, `parseNote` in `format.ts`, shown by name,
    ↑ / ↓ = a semitone) and `components/KeyRangePiano.vue` (SVG piano C0…C8, wider if the range goes past; range
-   highlighted, sampled keys dotted from the plan's `pitches`; click / drag moves the nearer end; keys drawn with the
+   highlighted, sampled keys dotted from the plan's `pitches`, keys held on the MIDI keyboard lit in `--accent` from `midi.notes`; click / drag moves the nearer end; keys drawn with the
    `--key-white` / `--key-black` tokens, the same in both themes).
    Velocity layers: `components/VelocityChart.vue`, a small SVG in the Velocity Layers panel in the manner of Live's
    Velocity device (across: "velocity layers, softest → loudest"; up: "velocity 1–127"; a legend names dots and bars): the curve, each layer's velocity recorded in the DAW (dots) and the band
