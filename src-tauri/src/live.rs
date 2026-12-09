@@ -44,9 +44,41 @@ const LIMIT_RELEASE_SECS: f64 = 0.2;
 /// Safety after the limiter, for what its 1 ms attack lets through: bent smoothly above this level.
 const SOFT_KNEE: f32 = 0.95;
 
+/// How a MIDI keyboard's velocity sets a note's level, as the Tonverk's VELOCITY TO VOL (manual 11.4.1),
+/// on top of the velocity layer it picks. The device's exact curves are undocumented: these are
+/// powers of velocity / 127 on the amplitude.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VelocityCurve {
+    /// Every note at full level.
+    Off,
+    /// Bigger steps between soft notes (square root).
+    Log,
+    /// Level in proportion to velocity.
+    #[default]
+    Lin,
+    /// Bigger steps between hard notes (square).
+    Exp,
+}
+
+impl VelocityCurve {
+    /// Amplitude of a note played at `velocity` (1..127).
+    pub fn gain(self, velocity: u8) -> f32 {
+        let v = velocity.min(127) as f32 / 127.0;
+        match self {
+            Self::Off => 1.0,
+            Self::Log => v.sqrt(),
+            Self::Lin => v,
+            Self::Exp => v * v,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum LiveEvent {
-    NoteOn { note: u8, velocity: u8 },
+    /// `gain`: the note's level from its velocity (a MIDI keyboard, see [`VelocityCurve`]); `None` =
+    /// [`sampler::velocity_gain`] (the computer keyboard).
+    NoteOn { note: u8, velocity: u8, gain: Option<f32> },
     NoteOff { note: u8 },
     /// Every note released (the window lost the focus, the instrument changed); a sustain pedal
     /// still down goes on holding the notes played next.
@@ -183,7 +215,7 @@ impl LiveSource {
         (1.0 / (secs * self.rate as f64).max(1.0)) as f32
     }
 
-    fn note_on(&mut self, note: u8, velocity: u8) {
+    fn note_on(&mut self, note: u8, velocity: u8, gain: Option<f32>) {
         let inst = &self.instrument;
         if inst.exact && !inst.multi.key_zones.iter().any(|z| z.pitch == note) {
             return;
@@ -210,7 +242,7 @@ impl LiveSource {
         }
         self.next_id += 1;
         let env = inst.envelope;
-        self.voices.push(Voice { id: self.next_id, velocity, sel, env, note, slot, play, gain: sampler::velocity_gain(velocity), held: true, sustained: false, age: 0, level: 1.0, fall: 0.0 });
+        self.voices.push(Voice { id: self.next_id, velocity, sel, env, note, slot, play, gain: gain.unwrap_or_else(|| sampler::velocity_gain(velocity)), held: true, sustained: false, age: 0, level: 1.0, fall: 0.0 });
     }
 
     /// A key released: its note fades out, or goes on while the sustain pedal is down.
@@ -299,7 +331,7 @@ impl LiveSource {
         }
         while let Ok(e) = self.events.try_recv() {
             match e {
-                LiveEvent::NoteOn { note, velocity } => self.note_on(note, velocity),
+                LiveEvent::NoteOn { note, velocity, gain } => self.note_on(note, velocity, gain),
                 LiveEvent::NoteOff { note } => self.key_up(note),
                 LiveEvent::AllOff => self.release(|_| true),
                 LiveEvent::Sustain { on } => self.pedal(on),
@@ -485,7 +517,7 @@ mod tests {
     fn plays_while_held_then_releases_and_stays_silent() {
         let (mut src, tx) = source(instrument(48_000), master(), RATE);
         assert!(frames(&mut src, 64).iter().all(|&s| s == 0.0), "silent before any note");
-        tx.send(LiveEvent::NoteOn { note: 60, velocity: 127 }).unwrap();
+        tx.send(LiveEvent::NoteOn { note: 60, velocity: 127, gain: None }).unwrap();
         let on = frames(&mut src, 2_000);
         assert!(on[1_000] > 0.45 && on[1_000] < 0.55, "full level once the attack is over: {}", on[1_000]);
         tx.send(LiveEvent::NoteOff { note: 60 }).unwrap();
@@ -496,10 +528,22 @@ mod tests {
     }
 
     #[test]
+    fn a_midi_velocity_curve_sets_the_level() {
+        assert_eq!(VelocityCurve::Off.gain(1), 1.0);
+        assert_eq!(VelocityCurve::Lin.gain(127), 1.0);
+        let (log, lin, exp) = (VelocityCurve::Log.gain(32), VelocityCurve::Lin.gain(32), VelocityCurve::Exp.gain(32));
+        assert!(log > lin && lin > exp && exp > 0.0, "{log} {lin} {exp}");
+        let (mut src, tx) = source(instrument(48_000), master(), RATE);
+        tx.send(LiveEvent::NoteOn { note: 60, velocity: 64, gain: Some(0.25) }).unwrap();
+        let out = frames(&mut src, 2_000);
+        assert!((out[1_000] - 0.125).abs() < 0.01, "a quarter of the 0.5 sample: {}", out[1_000]);
+    }
+
+    #[test]
     fn the_sustain_pedal_holds_released_notes_until_it_comes_up() {
         let (mut src, tx) = source(instrument(96_000), master(), RATE);
         let release = (RELEASE_SECS * RATE as f64) as usize + 200;
-        tx.send(LiveEvent::NoteOn { note: 60, velocity: 127 }).unwrap();
+        tx.send(LiveEvent::NoteOn { note: 60, velocity: 127, gain: None }).unwrap();
         tx.send(LiveEvent::Sustain { on: true }).unwrap();
         frames(&mut src, 1_000);
         tx.send(LiveEvent::NoteOff { note: 60 }).unwrap();
@@ -507,7 +551,7 @@ mod tests {
         assert!(held.last().unwrap() > &0.45, "key up, pedal down: the note goes on");
         assert!(src.voices[0].held, "held, so it keeps looping");
         // Played again under the pedal: the new note rings too; its key held, the pedal up releases only the first.
-        tx.send(LiveEvent::NoteOn { note: 62, velocity: 127 }).unwrap();
+        tx.send(LiveEvent::NoteOn { note: 62, velocity: 127, gain: None }).unwrap();
         frames(&mut src, 100);
         tx.send(LiveEvent::Sustain { on: false }).unwrap();
         frames(&mut src, release);
@@ -519,7 +563,7 @@ mod tests {
         assert!(src.voices.is_empty());
         // All off releases sustained notes too, the pedal still down.
         tx.send(LiveEvent::Sustain { on: true }).unwrap();
-        tx.send(LiveEvent::NoteOn { note: 60, velocity: 127 }).unwrap();
+        tx.send(LiveEvent::NoteOn { note: 60, velocity: 127, gain: None }).unwrap();
         tx.send(LiveEvent::NoteOff { note: 60 }).unwrap();
         frames(&mut src, 100);
         tx.send(LiveEvent::AllOff).unwrap();
@@ -531,9 +575,9 @@ mod tests {
     fn voices_publish_where_they_are_in_their_sample() {
         let (mut src, tx) = source(instrument(48_000), master(), RATE);
         let heads = src.playheads();
-        tx.send(LiveEvent::NoteOn { note: 60, velocity: 90 }).unwrap();
+        tx.send(LiveEvent::NoteOn { note: 60, velocity: 90, gain: None }).unwrap();
         frames(&mut src, 1_000);
-        tx.send(LiveEvent::NoteOn { note: 72, velocity: 40 }).unwrap();
+        tx.send(LiveEvent::NoteOn { note: 72, velocity: 40, gain: None }).unwrap();
         frames(&mut src, 1_000);
         let h = heads.lock().unwrap().clone();
         assert_eq!(h.len(), 2);
@@ -561,7 +605,7 @@ mod tests {
         let (mut src, tx) = source(with_loop(20_000), master(), RATE);
         let swap = src.swapper();
         let heads = src.playheads();
-        tx.send(LiveEvent::NoteOn { note: 60, velocity: 100 }).unwrap();
+        tx.send(LiveEvent::NoteOn { note: 60, velocity: 100, gain: None }).unwrap();
         frames(&mut src, 15_000);
         swap.send(with_loop(5_000)).unwrap(); // the loop end moved before the playhead
         frames(&mut src, 64);
@@ -590,7 +634,7 @@ mod tests {
         let first = with(env(0.5));
         let (mut src, tx) = source(first.clone(), master(), RATE);
         let swap = src.swapper();
-        tx.send(LiveEvent::NoteOn { note: 60, velocity: 127 }).unwrap();
+        tx.send(LiveEvent::NoteOn { note: 60, velocity: 127, gain: None }).unwrap();
         let on = frames(&mut src, 4_800);
         assert!((on[240] - 0.25).abs() < 0.01, "half way up the attack of a 0.5 sample: {}", on[240]);
         assert!((on[4_000] - 0.25).abs() < 0.01, "at the sustain level: {}", on[4_000]);
@@ -610,7 +654,7 @@ mod tests {
     fn a_note_outside_any_layer_and_all_off() {
         let (mut src, tx) = source(instrument(48_000), master(), RATE);
         for n in [48, 60, 64] {
-            tx.send(LiveEvent::NoteOn { note: n, velocity: 100 }).unwrap();
+            tx.send(LiveEvent::NoteOn { note: n, velocity: 100, gain: None }).unwrap();
         }
         frames(&mut src, 64);
         assert_eq!(src.voices.len(), 3, "every note finds the nearest zone");
@@ -624,10 +668,10 @@ mod tests {
         let inst = instrument(48_000);
         let kit = Arc::new(Instrument { multi: inst.multi.clone(), slots: inst.slots.clone(), exact: true, envelope: None });
         let (mut src, tx) = source(kit, master(), RATE);
-        tx.send(LiveEvent::NoteOn { note: 61, velocity: 100 }).unwrap();
+        tx.send(LiveEvent::NoteOn { note: 61, velocity: 100, gain: None }).unwrap();
         frames(&mut src, 64);
         assert!(src.voices.is_empty(), "between two pads: nothing");
-        tx.send(LiveEvent::NoteOn { note: 60, velocity: 100 }).unwrap();
+        tx.send(LiveEvent::NoteOn { note: 60, velocity: 100, gain: None }).unwrap();
         frames(&mut src, 64);
         assert_eq!(src.voices.len(), 1, "on the pad");
     }
@@ -636,16 +680,16 @@ mod tests {
     fn a_swapped_instrument_plays_the_next_notes_and_lets_the_old_ones_ring() {
         let (mut src, tx) = source(instrument(48_000), master(), RATE);
         let swap = src.swapper();
-        tx.send(LiveEvent::NoteOn { note: 60, velocity: 127 }).unwrap();
+        tx.send(LiveEvent::NoteOn { note: 60, velocity: 127, gain: None }).unwrap();
         frames(&mut src, 64);
         let mut multi = ElMulti::new("K");
         multi.key_zones.push(KeyZone { pitch: 62, key_center: 62.0, velocity_layers: vec![VelocityLayer { velocity: 0.0, strategy: "Forward".into(), sample_slots: vec![SampleSlot::new("k.wav")] }] });
         let slot = Arc::new(LoadedSlot { channels: 1, sample_rate: RATE, samples: vec![0.25; 48_000], frames: 48_000 });
         swap.send(Arc::new(Instrument { multi, slots: vec![vec![Some(slot)]], exact: true, envelope: None })).unwrap();
-        tx.send(LiveEvent::NoteOn { note: 60, velocity: 127 }).unwrap();
+        tx.send(LiveEvent::NoteOn { note: 60, velocity: 127, gain: None }).unwrap();
         frames(&mut src, 64);
         assert_eq!(src.voices.len(), 1, "the old note rings on, the new kit has no pad on C4");
-        tx.send(LiveEvent::NoteOn { note: 62, velocity: 127 }).unwrap();
+        tx.send(LiveEvent::NoteOn { note: 62, velocity: 127, gain: None }).unwrap();
         frames(&mut src, 64);
         assert_eq!(src.voices.len(), 2, "the new kit plays its pad");
     }
@@ -654,7 +698,7 @@ mod tests {
     fn voices_are_capped_and_the_mix_stays_in_full_scale() {
         let (mut src, tx) = source(instrument(480_000), master(), RATE);
         for _ in 0..(MAX_VOICES * 3) {
-            tx.send(LiveEvent::NoteOn { note: 60, velocity: 127 }).unwrap();
+            tx.send(LiveEvent::NoteOn { note: 60, velocity: 127, gain: None }).unwrap();
         }
         let out = frames(&mut src, 4_000);
         assert!(src.voices.len() < MAX_VOICES * 2);
@@ -671,7 +715,7 @@ mod tests {
         let slot = Arc::new(LoadedSlot { channels: 1, sample_rate: RATE, samples: sine, frames: len as u64 });
         let (mut src, tx) = source(Arc::new(Instrument { multi, slots: vec![vec![Some(slot)]], exact: false, envelope: None }), master(), RATE);
         for _ in 0..6 {
-            tx.send(LiveEvent::NoteOn { note: 60, velocity: 127 }).unwrap();
+            tx.send(LiveEvent::NoteOn { note: 60, velocity: 127, gain: None }).unwrap();
         }
         let out = frames(&mut src, 9_600);
         let settled = &out[4_800..];
@@ -686,7 +730,7 @@ mod tests {
     fn follows_the_device_rate_and_fills_its_channels() {
         // At 44.1 kHz a 48 kHz sample lasts longer in output frames, and the release too.
         let (mut src, tx) = source(instrument(4_800), master(), 44_100);
-        tx.send(LiveEvent::NoteOn { note: 60, velocity: 127 }).unwrap();
+        tx.send(LiveEvent::NoteOn { note: 60, velocity: 127, gain: None }).unwrap();
         let out = frames(&mut src, 4_500);
         assert!(out[4_350] > 0.4, "4800 frames at 48 kHz = 4410 at 44.1 kHz: still sounding");
         let mut buf = vec![9.0f32; 3 * 4];

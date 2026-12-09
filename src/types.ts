@@ -566,6 +566,9 @@ export interface SetupSection {
 }
 
 /** A note from the MIDI input (src-tauri/src/commands.rs): velocity 0 = released, `note` null = all released. */
+/** How a MIDI keyboard's velocity sets a note's level, as the Tonverk's VELOCITY TO VOL (live.rs `VelocityCurve`). */
+export type VelocityCurve = "off" | "log" | "lin" | "exp";
+
 export interface MidiNote {
   note: number | null;
   velocity: number;

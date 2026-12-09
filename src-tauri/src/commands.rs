@@ -1216,6 +1216,8 @@ pub struct LiveState {
     generation: std::sync::atomic::AtomicU64,
     /// Sustain pedal down, kept apart from any output so a newly opened one starts with it.
     sustain: std::sync::atomic::AtomicBool,
+    /// How the MIDI keyboard's velocity sets the level of its notes.
+    velocity_curve: std::sync::Mutex<live::VelocityCurve>,
 }
 
 impl LiveState {
@@ -1346,7 +1348,7 @@ pub async fn live_playheads(state: State<'_, LiveState>) -> Result<Vec<live::Pla
 #[tauri::command]
 pub async fn live_note(state: State<'_, LiveState>, note: u8, velocity: u8) -> Result<(), String> {
     let note = note.min(127);
-    state.send(if velocity == 0 { LiveEvent::NoteOff { note } } else { LiveEvent::NoteOn { note, velocity: velocity.min(127) } });
+    state.send(if velocity == 0 { LiveEvent::NoteOff { note } } else { LiveEvent::NoteOn { note, velocity: velocity.min(127), gain: None } });
     Ok(())
 }
 
@@ -1387,9 +1389,14 @@ pub async fn open_midi_input(app: AppHandle, name: Option<String>) -> Result<Opt
         };
         let handle = app.clone();
         midi.open(&name, move |e| {
-            handle.state::<LiveState>().send(e);
+            let live = handle.state::<LiveState>();
+            let e = match e {
+                LiveEvent::NoteOn { note, velocity, .. } => LiveEvent::NoteOn { note, velocity, gain: Some(live.velocity_curve.lock().unwrap().gain(velocity)) },
+                other => other,
+            };
+            live.send(e);
             let note = match e {
-                LiveEvent::NoteOn { note, velocity } => MidiNote { note: Some(note), velocity },
+                LiveEvent::NoteOn { note, velocity, .. } => MidiNote { note: Some(note), velocity },
                 LiveEvent::NoteOff { note } => MidiNote { note: Some(note), velocity: 0 },
                 LiveEvent::AllOff => MidiNote { note: None, velocity: 0 },
                 LiveEvent::Sustain { .. } => return,
@@ -1399,6 +1406,13 @@ pub async fn open_midi_input(app: AppHandle, name: Option<String>) -> Result<Opt
         .map(Some)
     })
     .await?
+}
+
+/// How the MIDI keyboard's velocity sets the level of the notes it plays (Edit, Samples, Kit Generator).
+#[tauri::command]
+pub async fn set_velocity_curve(state: State<'_, LiveState>, curve: live::VelocityCurve) -> Result<(), String> {
+    *state.velocity_curve.lock().unwrap() = curve;
+    Ok(())
 }
 
 /// The MIDI input in use, if any.

@@ -53,7 +53,10 @@ On the right of the top bar, `components/CardPicker.vue` shows the current SD ca
 full name kept in localStorage and matched without ALSA's client:port numbers, reopened by itself when plugged back
 in, polled every 3 s while missing; ALSA's "Midi Through" hidden; an activity light flashes on every note): its notes
 play the preset armed in Samples (any channel, real velocity, CC 64 = sustain pedal (down from 64: a key released goes on held, looping, until the pedal
-comes up; the pedal state kept in `LiveState` for an output opened later), CC 120 / 123 = all off, sustained notes too; sent from the MIDI thread
+comes up; the pedal state kept in `LiveState` for an output opened later), CC 120 / 123 = all off, sustained notes too; **Velocity to volume** in its menu, `live::VelocityCurve` as the
+Tonverk's VELOCITY TO VOL: `off` / `log` / `lin` (default) / `exp` = amplitude 1 / v^0.5 / v / v², v = velocity / 127, the
+device's curves being undocumented; `set_velocity_curve`, kept in `LiveState`, localStorage `tontools.velocityToVolume`;
+MIDI notes only: their `LiveEvent::NoteOn` carries the `gain`, the computer keyboard's `None` keeps `sampler::velocity_gain`; sent from the MIDI thread
 straight to `LiveState`, and emitted as `midi-note` to light the on-screen keys), then
 `components/VolumeControl.vue`, the master volume of the whole app (`src/volume.ts`: slider 0..100 and mute kept in
 localStorage, gain = (level / 100)², sent by `set_master_volume`; the `Player` applies it inside every source with
@@ -843,7 +846,7 @@ src/
   presets as a multi-sample with card-relative paths, Grainer / Wavefinder / Waveswarmer / Stretcher / MIDI / empty / off-card presets refused; preset_setup: Multi Player sections (values, active
   rules, FX named, controllers, arp steps, raw groups in file order), Subtracks pads with their samples, Wavefinder oscillators, Grainer sections; live: note held then
   released to silence, nearest zone and all-off, voice cap and mix within full scale, six-note chord limited without
-  flattening the wave, device rate and channels, voices publish their playhead (zone, layer, frame at the note's speed, released), a drum kit plays only on its pads' notes, the sustain pedal holds released notes until it comes up (all off releases them), a swapped instrument plays the next
+  flattening the wave, device rate and channels, voices publish their playhead (zone, layer, frame at the note's speed, released), a drum kit plays only on its pads' notes, the sustain pedal holds released notes until it comes up (all off releases them), a MIDI note's level set by the velocity curve, a swapped instrument plays the next
   notes while the old ones ring, a held note takes a loop moved under it (a replaced sample does not), an envelope shapes the notes (attack, sustain changed under a held note, release); kit: roles from name then folders (glued words, prefixes, open hats), loops / multi-sample
   slots / long files / wavetables left out of the pool, pool per folder, a kit decoded with an empty pad and a missing file,
   `.eldrum` saved with its copied samples (header, pitches, `''` pad), existing name and empty kit refused; keyboard: first KDE layout (variant, `Use=false`) and GNOME source read; midi_in: note on / off on every

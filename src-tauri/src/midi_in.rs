@@ -3,7 +3,7 @@
 //!
 //! Every channel is listened to. Note on (velocity 1..127) and note off (or note on at velocity 0)
 //! are sent straight to the live instrument from the MIDI thread, without a round trip through the
-//! window; CC 64 is the sustain pedal (down from 64), CC 120 (all sound off) and CC 123 (all notes
+//! window (the level from the velocity is set by the caller, see `VelocityCurve`); CC 64 is the sustain pedal (down from 64), CC 120 (all sound off) and CC 123 (all notes
 //! off) release every note. Each note is also
 //! emitted as `midi-note` so the on-screen keyboard lights up.
 
@@ -23,7 +23,7 @@ pub fn parse(msg: &[u8]) -> Option<LiveEvent> {
     match status & 0xf0 {
         0x90 => {
             let (n, v) = (note(0)?, note(1)?);
-            Some(if v == 0 { LiveEvent::NoteOff { note: n } } else { LiveEvent::NoteOn { note: n, velocity: v } })
+            Some(if v == 0 { LiveEvent::NoteOff { note: n } } else { LiveEvent::NoteOn { note: n, velocity: v, gain: None } })
         }
         0x80 => Some(LiveEvent::NoteOff { note: note(0)? }),
         0xb0 => match (note(0)?, note(1)?) {
@@ -106,8 +106,8 @@ mod tests {
 
     #[test]
     fn reads_notes_on_every_channel_and_all_notes_off() {
-        assert_eq!(parse(&[0x90, 60, 100]), Some(LiveEvent::NoteOn { note: 60, velocity: 100 }));
-        assert_eq!(parse(&[0x9f, 61, 1]), Some(LiveEvent::NoteOn { note: 61, velocity: 1 }), "channel 16");
+        assert_eq!(parse(&[0x90, 60, 100]), Some(LiveEvent::NoteOn { note: 60, velocity: 100, gain: None }));
+        assert_eq!(parse(&[0x9f, 61, 1]), Some(LiveEvent::NoteOn { note: 61, velocity: 1, gain: None }), "channel 16");
         assert_eq!(parse(&[0x90, 60, 0]), Some(LiveEvent::NoteOff { note: 60 }), "note on at velocity 0 = off");
         assert_eq!(parse(&[0x83, 60, 64]), Some(LiveEvent::NoteOff { note: 60 }));
         assert_eq!(parse(&[0xb0, 123, 0]), Some(LiveEvent::AllOff));

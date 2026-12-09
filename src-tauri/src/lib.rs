@@ -148,6 +148,7 @@ pub fn run() {
             commands::list_midi_inputs,
             commands::open_midi_input,
             commands::current_midi_input,
+            commands::set_velocity_curve,
             commands::set_audition_loop,
             commands::index_card,
             commands::scan_junk,

@@ -1,9 +1,13 @@
 import { defineStore } from "pinia";
 import { reactive, ref } from "vue";
 import { api } from "../api";
+import type { VelocityCurve } from "../types";
 
 /** The MIDI input device chosen, remembered between sessions. */
 const KEY = "tontools.midiInput";
+/** How the velocity sets the level of the notes, remembered between sessions. */
+const CURVE_KEY = "tontools.velocityToVolume";
+const CURVES: VelocityCurve[] = ["off", "log", "lin", "exp"];
 
 /** A port name as shown: without ALSA's client prefix ("nanoKEY2:") and port numbers (" 20:0"). */
 export function shortName(name: string): string {
@@ -24,6 +28,9 @@ export const useMidiStore = defineStore("midi", () => {
   const notes = reactive(new Set<number>());
   /** Bumped on every note, for the activity light. */
   const activity = ref(0);
+  const stored = localStorage.getItem(CURVE_KEY) as VelocityCurve | null;
+  /** How the velocity of each note sets its level (the velocity layer it picks aside). */
+  const velocityCurve = ref<VelocityCurve>(stored && CURVES.includes(stored) ? stored : "lin");
   let started = false;
   let poll: ReturnType<typeof setInterval> | null = null;
 
@@ -76,10 +83,17 @@ export const useMidiStore = defineStore("midi", () => {
       else if (n.velocity > 0) notes.add(n.note);
       else notes.delete(n.note);
     });
+    await api.setVelocityCurve(velocityCurve.value).catch(() => {});
     current.value = await api.currentMidiInput().catch(() => null);
     await refresh();
     watchForDevice();
   }
 
-  return { inputs, current, wanted, error, notes, activity, init, refresh, open };
+  async function setVelocityCurve(curve: VelocityCurve) {
+    velocityCurve.value = curve;
+    localStorage.setItem(CURVE_KEY, curve);
+    await api.setVelocityCurve(curve);
+  }
+
+  return { inputs, current, wanted, error, notes, activity, velocityCurve, init, refresh, open, setVelocityCurve };
 });
