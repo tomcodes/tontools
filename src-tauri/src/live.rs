@@ -48,8 +48,12 @@ const SOFT_KNEE: f32 = 0.95;
 pub enum LiveEvent {
     NoteOn { note: u8, velocity: u8 },
     NoteOff { note: u8 },
-    /// Every note released (the window lost the focus, the instrument changed).
+    /// Every note released (the window lost the focus, the instrument changed); a sustain pedal
+    /// still down goes on holding the notes played next.
     AllOff,
+    /// Sustain pedal (CC 64) down or up: while down, a released key's note goes on as if held (and
+    /// keeps looping) until the pedal comes up.
+    Sustain { on: bool },
 }
 
 impl Instrument {
@@ -101,6 +105,8 @@ struct Voice {
     play: SlotPlayer,
     gain: f32,
     held: bool,
+    /// Key released while the sustain pedal was down: still held, released when the pedal comes up.
+    sustained: bool,
     /// Frames played, for the attack.
     age: u64,
     /// Envelope level and how much it drops per frame once released (0 while held).
@@ -129,6 +135,8 @@ pub struct LiveSource {
     limit_decay: f32,
     playheads: Playheads,
     next_id: u64,
+    /// Sustain pedal down.
+    sustain: bool,
 }
 
 /// A live source on `instrument` rendering at `rate`, and the sender its events go through.
@@ -153,6 +161,7 @@ pub fn source(instrument: Arc<Instrument>, master: Arc<AtomicU32>, rate: u32) ->
         limit_decay: 1.0 - coeff(LIMIT_RELEASE_SECS),
         playheads: Arc::new(Mutex::new(Vec::with_capacity(MAX_VOICES * 2))),
         next_id: 0,
+        sustain: false,
     };
     (src, tx)
 }
@@ -201,14 +210,34 @@ impl LiveSource {
         }
         self.next_id += 1;
         let env = inst.envelope;
-        self.voices.push(Voice { id: self.next_id, velocity, sel, env, note, slot, play, gain: sampler::velocity_gain(velocity), held: true, age: 0, level: 1.0, fall: 0.0 });
+        self.voices.push(Voice { id: self.next_id, velocity, sel, env, note, slot, play, gain: sampler::velocity_gain(velocity), held: true, sustained: false, age: 0, level: 1.0, fall: 0.0 });
     }
 
-    fn release(&mut self, note: Option<u8>) {
+    /// A key released: its note fades out, or goes on while the sustain pedal is down.
+    fn key_up(&mut self, note: u8) {
+        if self.sustain {
+            for v in self.voices.iter_mut().filter(|v| v.held && v.note == note) {
+                v.sustained = true;
+            }
+        } else {
+            self.release(|v| v.note == note);
+        }
+    }
+
+    fn pedal(&mut self, on: bool) {
+        self.sustain = on;
+        if !on {
+            self.release(|v| v.sustained);
+        }
+    }
+
+    /// Fades out the held voices `which` picks.
+    fn release(&mut self, which: impl Fn(&Voice) -> bool) {
         let fall = self.fall_per_frame(RELEASE_SECS);
         let rate = self.rate as f64;
-        for v in self.voices.iter_mut().filter(|v| v.held && note.is_none_or(|n| v.note == n)) {
+        for v in self.voices.iter_mut().filter(|v| v.held && which(v)) {
             v.held = false;
+            v.sustained = false;
             match v.env {
                 // From the level the envelope had reached, down to 0 over its release.
                 Some(e) => {
@@ -271,8 +300,9 @@ impl LiveSource {
         while let Ok(e) = self.events.try_recv() {
             match e {
                 LiveEvent::NoteOn { note, velocity } => self.note_on(note, velocity),
-                LiveEvent::NoteOff { note } => self.release(Some(note)),
-                LiveEvent::AllOff => self.release(None),
+                LiveEvent::NoteOff { note } => self.key_up(note),
+                LiveEvent::AllOff => self.release(|_| true),
+                LiveEvent::Sustain { on } => self.pedal(on),
             }
         }
     }
@@ -462,6 +492,38 @@ mod tests {
         let off = frames(&mut src, (RELEASE_SECS * RATE as f64) as usize + 200);
         assert!(off[100] > 0.4, "the release fades, it does not cut");
         assert_eq!(*off.last().unwrap(), 0.0, "silent after the release");
+        assert!(src.voices.is_empty());
+    }
+
+    #[test]
+    fn the_sustain_pedal_holds_released_notes_until_it_comes_up() {
+        let (mut src, tx) = source(instrument(96_000), master(), RATE);
+        let release = (RELEASE_SECS * RATE as f64) as usize + 200;
+        tx.send(LiveEvent::NoteOn { note: 60, velocity: 127 }).unwrap();
+        tx.send(LiveEvent::Sustain { on: true }).unwrap();
+        frames(&mut src, 1_000);
+        tx.send(LiveEvent::NoteOff { note: 60 }).unwrap();
+        let held = frames(&mut src, release);
+        assert!(held.last().unwrap() > &0.45, "key up, pedal down: the note goes on");
+        assert!(src.voices[0].held, "held, so it keeps looping");
+        // Played again under the pedal: the new note rings too; its key held, the pedal up releases only the first.
+        tx.send(LiveEvent::NoteOn { note: 62, velocity: 127 }).unwrap();
+        frames(&mut src, 100);
+        tx.send(LiveEvent::Sustain { on: false }).unwrap();
+        frames(&mut src, release);
+        assert_eq!(src.voices.len(), 1, "the sustained note faded out over its release");
+        assert_eq!((src.voices[0].note, src.voices[0].held), (62, true), "the key still down goes on");
+        // Pedal up: a key released stops as usual.
+        tx.send(LiveEvent::NoteOff { note: 62 }).unwrap();
+        frames(&mut src, release);
+        assert!(src.voices.is_empty());
+        // All off releases sustained notes too, the pedal still down.
+        tx.send(LiveEvent::Sustain { on: true }).unwrap();
+        tx.send(LiveEvent::NoteOn { note: 60, velocity: 127 }).unwrap();
+        tx.send(LiveEvent::NoteOff { note: 60 }).unwrap();
+        frames(&mut src, 100);
+        tx.send(LiveEvent::AllOff).unwrap();
+        frames(&mut src, release);
         assert!(src.voices.is_empty());
     }
 

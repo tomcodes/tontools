@@ -49,8 +49,8 @@ Several tools play instruments live (Samples, Kit Generator, Edit):
 
 - **Computer keyboard**, as in Ableton Live: the middle row of letters plays the white keys, the row above the black
   keys, two keys move the octave down and up. The labels follow your keyboard layout (AZERTY, QWERTY, QWERTZ).
-- **MIDI keyboard**: pick it in the top bar. Any channel, real velocity. It is reconnected by itself when plugged back
-  in.
+- **MIDI keyboard**: pick it in the top bar. Any channel, real velocity, and the sustain pedal holds the notes you let
+  go of until you lift it. It is reconnected by itself when plugged back in.
 
 The volume slider in the top bar sets the level of everything Tontools plays. The sun / moon button switches between
 light and dark themes.

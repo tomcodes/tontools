@@ -3,7 +3,8 @@
 //!
 //! Every channel is listened to. Note on (velocity 1..127) and note off (or note on at velocity 0)
 //! are sent straight to the live instrument from the MIDI thread, without a round trip through the
-//! window; CC 120 (all sound off) and CC 123 (all notes off) release every note. Each note is also
+//! window; CC 64 is the sustain pedal (down from 64), CC 120 (all sound off) and CC 123 (all notes
+//! off) release every note. Each note is also
 //! emitted as `midi-note` so the on-screen keyboard lights up.
 
 use std::sync::Mutex;
@@ -25,7 +26,11 @@ pub fn parse(msg: &[u8]) -> Option<LiveEvent> {
             Some(if v == 0 { LiveEvent::NoteOff { note: n } } else { LiveEvent::NoteOn { note: n, velocity: v } })
         }
         0x80 => Some(LiveEvent::NoteOff { note: note(0)? }),
-        0xb0 if matches!(note(0)?, 120 | 123) => Some(LiveEvent::AllOff),
+        0xb0 => match (note(0)?, note(1)?) {
+            (120 | 123, _) => Some(LiveEvent::AllOff),
+            (64, v) => Some(LiveEvent::Sustain { on: v >= 64 }),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -107,7 +112,11 @@ mod tests {
         assert_eq!(parse(&[0x83, 60, 64]), Some(LiveEvent::NoteOff { note: 60 }));
         assert_eq!(parse(&[0xb0, 123, 0]), Some(LiveEvent::AllOff));
         assert_eq!(parse(&[0xb5, 120, 0]), Some(LiveEvent::AllOff));
-        assert_eq!(parse(&[0xb0, 64, 127]), None, "sustain pedal: not handled");
+        assert_eq!(parse(&[0xb0, 64, 127]), Some(LiveEvent::Sustain { on: true }), "sustain pedal down");
+        assert_eq!(parse(&[0xb3, 64, 64]), Some(LiveEvent::Sustain { on: true }), "64 and up = down");
+        assert_eq!(parse(&[0xb0, 64, 63]), Some(LiveEvent::Sustain { on: false }), "under 64 = up");
+        assert_eq!(parse(&[0xb0, 1, 100]), None, "modulation wheel: not handled");
+        assert_eq!(parse(&[0xb0, 64]), None, "truncated pedal");
         assert_eq!(parse(&[0xe0, 0, 64]), None, "pitch bend: not handled");
         assert_eq!(parse(&[0xf8]), None, "clock");
         assert_eq!(parse(&[0x90, 60]), None, "truncated");

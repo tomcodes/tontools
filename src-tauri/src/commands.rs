@@ -1214,11 +1214,16 @@ pub struct LiveState {
     tx: std::sync::Mutex<Option<(std::sync::mpsc::Sender<LiveEvent>, live::Output)>>,
     /// Bumped by every arm and disarm: an instrument still loading when the user moved on is dropped.
     generation: std::sync::atomic::AtomicU64,
+    /// Sustain pedal down, kept apart from any output so a newly opened one starts with it.
+    sustain: std::sync::atomic::AtomicBool,
 }
 
 impl LiveState {
     /// Sends a note event to the armed instrument; nothing happens when none is armed.
     pub fn send(&self, e: LiveEvent) {
+        if let LiveEvent::Sustain { on } = e {
+            self.sustain.store(on, Ordering::SeqCst);
+        }
         if let Some((tx, _)) = self.tx.lock().unwrap().as_ref() {
             let _ = tx.send(e);
         }
@@ -1276,6 +1281,9 @@ async fn install(player: &Player, state: &LiveState, instrument: Instrument, min
     let (output, tx) = blocking(move || live::open(instrument, master)).await??;
     if state.generation.load(Ordering::SeqCst) != mine {
         return Err("superseded".into()); // dropping `output` closes it
+    }
+    if state.sustain.load(Ordering::SeqCst) {
+        let _ = tx.send(LiveEvent::Sustain { on: true });
     }
     *state.tx.lock().unwrap() = Some((tx, output));
     Ok(())
@@ -1384,6 +1392,7 @@ pub async fn open_midi_input(app: AppHandle, name: Option<String>) -> Result<Opt
                 LiveEvent::NoteOn { note, velocity } => MidiNote { note: Some(note), velocity },
                 LiveEvent::NoteOff { note } => MidiNote { note: Some(note), velocity: 0 },
                 LiveEvent::AllOff => MidiNote { note: None, velocity: 0 },
+                LiveEvent::Sustain { .. } => return,
             };
             let _ = handle.emit(EVT_MIDI_NOTE, note);
         })

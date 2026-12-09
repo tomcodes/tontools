@@ -52,7 +52,8 @@ On the right of the top bar, `components/CardPicker.vue` shows the current SD ca
 `components/MidiPicker.vue`, the MIDI input (`midi_in.rs`, crate `midir`, `stores/midi.ts`: one device at a time, its
 full name kept in localStorage and matched without ALSA's client:port numbers, reopened by itself when plugged back
 in, polled every 3 s while missing; ALSA's "Midi Through" hidden; an activity light flashes on every note): its notes
-play the preset armed in Samples (any channel, real velocity, CC 120 / 123 = all off; sent from the MIDI thread
+play the preset armed in Samples (any channel, real velocity, CC 64 = sustain pedal (down from 64: a key released goes on held, looping, until the pedal
+comes up; the pedal state kept in `LiveState` for an output opened later), CC 120 / 123 = all off, sustained notes too; sent from the MIDI thread
 straight to `LiveState`, and emitted as `midi-note` to light the on-screen keys), then
 `components/VolumeControl.vue`, the master volume of the whole app (`src/volume.ts`: slider 0..100 and mute kept in
 localStorage, gain = (level / 100)², sent by `set_master_volume`; the `Player` applies it inside every source with
@@ -842,11 +843,11 @@ src/
   presets as a multi-sample with card-relative paths, Grainer / Wavefinder / Waveswarmer / Stretcher / MIDI / empty / off-card presets refused; preset_setup: Multi Player sections (values, active
   rules, FX named, controllers, arp steps, raw groups in file order), Subtracks pads with their samples, Wavefinder oscillators, Grainer sections; live: note held then
   released to silence, nearest zone and all-off, voice cap and mix within full scale, six-note chord limited without
-  flattening the wave, device rate and channels, voices publish their playhead (zone, layer, frame at the note's speed, released), a drum kit plays only on its pads' notes, a swapped instrument plays the next
+  flattening the wave, device rate and channels, voices publish their playhead (zone, layer, frame at the note's speed, released), a drum kit plays only on its pads' notes, the sustain pedal holds released notes until it comes up (all off releases them), a swapped instrument plays the next
   notes while the old ones ring, a held note takes a loop moved under it (a replaced sample does not), an envelope shapes the notes (attack, sustain changed under a held note, release); kit: roles from name then folders (glued words, prefixes, open hats), loops / multi-sample
   slots / long files / wavetables left out of the pool, pool per folder, a kit decoded with an empty pad and a missing file,
   `.eldrum` saved with its copied samples (header, pitches, `''` pad), existing name and empty kit refused; keyboard: first KDE layout (variant, `Use=false`) and GNOME source read; midi_in: note on / off on every
-  channel, velocity 0 = off, CC 120 / 123, other messages ignored, a device recognised when its ALSA numbers change; decode: WAV header and samples, peaks over both channels, 60 Hz / 800 Hz / 10 kHz sines land in the low / mid / high band
+  channel, velocity 0 = off, CC 64 (sustain), CC 120 / 123, other messages ignored, a device recognised when its ALSA numbers change; decode: WAV header and samples, peaks over both channels, 60 Hz / 800 Hz / 10 kHz sines land in the low / mid / high band
 - tuning: detuned notes measured to the cent (C1 to C5, sharp and flat), trims respected, noise / silence / too short refused; level of the sounding part without silences (6 dB softer reads 6 dB lower)
 - loop_finder: a swell in the middle does not shorten the held part, the shortest loop kept (the longest the held part allows when it asks for more); with timbre, a pad going dark → bright → dark gets a loop whose ends sound alike (without, they differ) and one that keeps brightening a long crossfade, fit_loop scoring the timbre too; a loop carried over to a softer layer lands back on its zero crossings (good, crossfade kept, too short
   refused); a held tone gets a good loop inside its held part with no click when played through `SlotPlayer`, loop and
