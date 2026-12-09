@@ -44,7 +44,9 @@ file by itself when it is finished.
 
 ## 3. Slice
 
-Drop the rendered WAV (or let Tontools pick it up from the export folder). It is cut at each note: silence trimmed
+Drop the rendered WAV (or let Tontools pick it up from the export folder). The WAV that will be sliced is shown by
+name, with where it comes from (picked up from the export folder and when it was written, or chosen by you), its
+format and folder; **Show the file** opens its folder, **Use another file…** replaces it. It is cut at each note: silence trimmed
 before the attack, the tail kept until it fades out, a short fade-out added. Each sample is checked: **ok**,
 **silence** (nothing recorded: check the instrument and the track), **clipped** (peak at full scale: lower the level
 and render again). Click a cell to hear its sample.

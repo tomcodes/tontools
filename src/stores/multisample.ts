@@ -1,7 +1,7 @@
 import { defineStore } from "pinia";
 import { computed, ref, watch } from "vue";
 import { api } from "../api";
-import type { Job } from "../types";
+import type { FoundRender, Job } from "../types";
 import { useCardStore } from "./card";
 import { useGenerateStore } from "./generate";
 import { useSliceStore } from "./slice";
@@ -42,8 +42,8 @@ export const useMultisampleStore = defineStore("multisample", () => {
   const exportDir = ref<string | null>(localStorage.getItem(EXPORT_DIR_KEY));
   watch(exportDir, (v) => (v ? localStorage.setItem(EXPORT_DIR_KEY, v) : localStorage.removeItem(EXPORT_DIR_KEY)));
   const watchError = ref<string | null>(null);
-  /** The file last opened from the export folder (path and time), never opened again unchanged. */
-  const pickedUp = ref<string | null>(null);
+  /** The render last opened from the export folder (path, time written), never opened again unchanged. */
+  const pickedUp = ref<FoundRender | null>(null);
   let lastPicked = "";
   const watching = computed(
     () => !!exportDir.value && !!job.value && (step.value === "render" || step.value === "slice") && !slice.wav && !slice.running && !slice.summary,
@@ -76,7 +76,7 @@ export const useMultisampleStore = defineStore("multisample", () => {
       const key = `${found.path}|${found.modified}`;
       if (key === lastPicked) return;
       lastPicked = key;
-      pickedUp.value = found.path;
+      pickedUp.value = found;
       step.value = "slice";
       await slice.loadWav(found.path);
     } catch (e) {

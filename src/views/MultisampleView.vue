@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Check, FolderOpen, FolderSearch, Pencil, Plus, RotateCcw, Save, Scissors, SlidersHorizontal, Trash2 } from "lucide-vue-next";
+import { Check, FileAudio, FolderOpen, FolderSearch, Pencil, Plus, RotateCcw, Save, Scissors, SlidersHorizontal, Trash2 } from "lucide-vue-next";
 import { computed, onMounted } from "vue";
 import { ask, open } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
@@ -67,6 +67,15 @@ async function openInEdit(path: string) {
 }
 
 const fileName = (p: string) => p.split(/[\\/]/).pop() ?? p;
+/** The WAV loaded is the one the export folder gave (not one dropped since). */
+const pickedUpNow = computed(() => !!slice.wav && slice.wav.path === store.pickedUp?.path);
+const folderOf = (p: string) => p.slice(0, Math.max(0, p.length - fileName(p).length - 1));
+/** "at 14:32" today, else with the day. */
+function time(secs: number): string {
+  const d = new Date(secs * 1000);
+  const t = d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  return d.toDateString() === new Date().toDateString() ? `at ${t}` : `on ${d.toLocaleDateString(undefined, { day: "numeric", month: "short" })} at ${t}`;
+}
 const date = (secs: number) => new Date(secs * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 
 async function removeJob(j: Job) {
@@ -297,14 +306,30 @@ async function pickFolder() {
           <div class="flex flex-col gap-2.5 min-w-0 w-90 shrink-0" v-if="store.step === 'slice' && store.job">
             <div class="panel flex flex-col gap-2.5">
               <h3>Rendered WAV</h3>
-              <DropZone label="DAW render (48 kHz)" :extensions="['wav']" hint="The track exported from the start of the clip" @file="slice.loadWav" />
-              <ExportFolder v-if="!slice.wav" />
-              <div class="text-accent text-[13px]" v-if="slice.wav && slice.wav.path === store.pickedUp">Picked up from the export folder.</div>
-              <div v-if="slice.wav" class="text-fg-dim">
-                {{ slice.wav.sample_rate }} Hz · {{ slice.wav.channels }} ch · {{ slice.wav.bits_per_sample }}-bit · {{ formatDuration(slice.wav.duration_secs) }}
-                <div class="tabular-nums break-all">{{ slice.wav.path }}</div>
-                <div class="msg mt-1.5" :class="`msg-${slice.renderCheck.level}`" v-if="slice.renderCheck">{{ slice.renderCheck.text }}</div>
+              <!-- The WAV that will be sliced, in sight: its name first, then where it comes from. -->
+              <div v-if="slice.wav" class="flex flex-col gap-1.5 border border-line rounded-md bg-bg-3 px-3 py-2.5">
+                <div class="flex items-center gap-2 min-w-0">
+                  <FileAudio class="icon text-accent shrink-0" />
+                  <span class="font-semibold break-all">{{ fileName(slice.wav.path) }}</span>
+                </div>
+                <div class="text-[13px]" :class="pickedUpNow ? 'text-accent' : 'text-fg-dim'">
+                  <template v-if="pickedUpNow">Picked up from the export folder: the newest WAV long enough, written {{ time(store.pickedUp!.modified) }}.</template>
+                  <template v-else>Dropped or chosen by you.</template>
+                </div>
+                <div class="text-fg-dim text-[12px] tabular-nums">
+                  {{ slice.wav.sample_rate }} Hz · {{ slice.wav.channels }} ch · {{ slice.wav.bits_per_sample }}-bit · {{ formatDuration(slice.wav.duration_secs) }}
+                </div>
+                <div class="text-fg-dim text-[12px] break-all">in {{ folderOf(slice.wav.path) }}</div>
+                <div class="msg" :class="`msg-${slice.renderCheck.level}`" v-if="slice.renderCheck">{{ slice.renderCheck.text }}</div>
+                <div class="flex gap-2 flex-wrap">
+                  <button class="justify-start" @click="revealItemInDir(slice.wav.path)"><FolderSearch class="icon" />Show the file</button>
+                  <DropZone label="DAW render (48 kHz)" :extensions="['wav']" compact="Use another file…" @file="slice.loadWav" />
+                </div>
               </div>
+              <template v-else>
+                <DropZone label="DAW render (48 kHz)" :extensions="['wav']" hint="The track exported from the start of the clip" @file="slice.loadWav" />
+                <ExportFolder />
+              </template>
             </div>
             <div class="panel flex flex-col gap-2.5">
               <h3>Multi-sample</h3>

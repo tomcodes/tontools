@@ -86,7 +86,9 @@ none), drawn in the Lucide style.
    for its render (Render or Slice step, no WAV loaded): `find_render(dir, since, min_secs)` (`render_watch.rs`) returns
    the newest WAV of the folder (not its sub-folders) written after the job was made or last sliced, unchanged for 3 s,
    readable and lasting at least the last note-off (any rate: Slice says why it refuses one); it is opened in Slice at
-   once, never twice unchanged), **Slice** (drop the WAV, or the one picked up from the export folder; output into
+   once, never twice unchanged; Slice shows the WAV loaded as a card: file name, "Picked up from the export folder …
+   written at <time>" (`pickedUp`, the `FoundRender`) or "Dropped or chosen by you", format, folder, Show the file,
+   Use another file… (`DropZone` `compact`)), **Slice** (drop the WAV, or the one picked up from the export folder; output into
    `<card>/User/Multi-sampled Instruments/<Name>/` unless the card is missing / read-only or a folder was picked;
    `start_slice` refuses an existing output folder; a "Normalize the samples" checkbox, localStorage
    `tontools.sliceNormalize`, off by default, passes Normalize's mode and target as `normalize` and the new samples are
