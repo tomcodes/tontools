@@ -88,7 +88,7 @@ pub fn run() {
             commands::mark_job_sliced,
             commands::inspect_wav,
             commands::start_slice,
-            commands::find_render,
+            commands::list_renders,
             commands::play_sample,
             commands::stop_playback,
             commands::set_master_volume,

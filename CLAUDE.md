@@ -83,12 +83,16 @@ none), drawn in the Lucide style.
    `components/DragFile.vue`, `tauri-plugin-drag` (`drag:default`), drag image drawn on a canvas from the theme
    tokens, "Show the file instead" via the opener's `revealItemInDir`; the DAW's **export folder**, picked once
    (`components/ExportFolder.vue`, localStorage `tontools.exportDir`), is looked at every 2 s while the open job waits
-   for its render (Render or Slice step, no WAV loaded): `find_render(dir, since, min_secs)` (`render_watch.rs`) returns
-   the newest WAV of the folder (not its sub-folders) written after the job was made or last sliced, unchanged for 3 s,
-   readable and lasting at least the last note-off (any rate: Slice says why it refuses one); it is opened in Slice at
-   once, never twice unchanged; Slice shows the WAV loaded as a card: file name, "Picked up from the export folder …
-   written at <time>" (`pickedUp`, the `FoundRender`) or "Dropped or chosen by you", format, folder, Show the file,
-   Use another file… (`DropZone` `compact`)), **Slice** (drop the WAV, or the one picked up from the export folder; output into
+   for its render (Render or Slice step, no WAV loaded): `list_renders(dir, since, min_secs)` (`render_watch::candidates`)
+   lists the folder's WAVs (not its sub-folders), newest first, 30 at most, each with a `Verdict`: `render` = the newest
+   written after the job was made or last sliced, unchanged for 3 s, readable and lasting at least the last note-off
+   (any rate: Slice says why it refuses one), else `older_render`, `before_job` (header not read), `writing`,
+   `too_short`, `unreadable`; the render is opened in Slice at once, never twice unchanged (`pickedUp`); the list is read
+   again on reaching Slice (`renders` in the store). Slice shows the WAV loaded as a card: "Found in your export folder"
+   (outlined in accent) or "Chosen by you", file name, "Written 2 min ago (at 14:32)", its length next to the plan's
+   `total_secs` (a tick when it reaches the last note-off), format, folder, Show the file, Use another file…
+   (`DropZone` `compact`); under it a folded "Other WAV files in the export folder (N)", each with when, how long and its
+   verdict in words (and the rate when not 48 kHz), a click loads it), **Slice** (drop the WAV, or the one picked up from the export folder; output into
    `<card>/User/Multi-sampled Instruments/<Name>/` unless the card is missing / read-only or a folder was picked;
    `start_slice` refuses an existing output folder; a "Normalize the samples" checkbox, localStorage
    `tontools.sliceNormalize`, off by default, passes Normalize's mode and target as `normalize` and the new samples are
@@ -821,7 +825,8 @@ src/
 - jobs: a job written with its MIDI (named after the multi-sample) and plan, listed, refused without a name, deleted only by id,
   kept as history once sliced (outcome recorded, `.elmulti` presence checked)
 - render_watch: the newest finished render long enough found in the export folder (older than the job, too short,
-  still being written and non-WAV files left out, another rate still found, a missing folder an error)
+  still being written and non-WAV files left out, another rate still found, a missing folder an error; every WAV
+  listed newest first with its verdict (render, older render, before the job, writing, too short, unreadable))
 - velocity thresholds 0.0 / 0.0944882 / 0.1574803
 - `.elmulti` read/write round trip on the example above (byte-identical output); saved in place through a temp file or as a new file next to it (taken name, empty name, path refused)
 - end-to-end slice on a synthetic WAV, refusal of a non-48 kHz file

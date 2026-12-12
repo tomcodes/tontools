@@ -6,7 +6,7 @@ import type {
   Envelope,
   Playhead,
   SlotPeaks,
-  FoundRender,
+  RenderCandidate,
   LoopSuggestion,
   SampleSlot,
   Job,
@@ -78,7 +78,7 @@ export const api = {
 
   inspectWav: (path: string) => invoke<WavInfo>("inspect_wav", { path }),
   /** The job's render in the DAW's export folder, null while there is none (render_watch.rs). */
-  findRender: (dir: string, since: number, minSecs: number) => invoke<FoundRender | null>("find_render", { dir, since, minSecs }),
+  listRenders: (dir: string, since: number, minSecs: number) => invoke<RenderCandidate[]>("list_renders", { dir, since, minSecs }),
   startSlice: (plan: Plan, wavPath: string, parentDir: string, name: string, normalize: NormalizeOptions | null) =>
     invoke<void>("start_slice", { plan, wavPath, parentDir, name, normalize }),
   onSliceNormalizeProgress: (cb: (p: NormalizeProgress) => void): Promise<UnlistenFn> =>

@@ -83,6 +83,19 @@ export interface FoundRender {
   sample_rate: number;
 }
 
+/** Why a WAV of the export folder is, or is not, a job's render (render_watch.rs `Verdict`). */
+export type RenderVerdict = "render" | "older_render" | "before_job" | "writing" | "too_short" | "unreadable";
+
+/** A WAV of the DAW's export folder (render_watch.rs `RenderCandidate`). */
+export interface RenderCandidate {
+  path: string;
+  /** Seconds since the Unix epoch. */
+  modified: number;
+  duration_secs: number | null;
+  sample_rate: number | null;
+  verdict: RenderVerdict;
+}
+
 export interface WavInfo {
   path: string;
   sample_rate: number;

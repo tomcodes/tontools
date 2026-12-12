@@ -1477,11 +1477,10 @@ pub fn start_record_test(app: AppHandle, params: TestParams) -> Result<(), Strin
 
 // ---- Export folder watched for a render (render_watch.rs) ----
 
-/// The render of a job in the DAW's export folder: the newest finished WAV written after `since`
-/// (seconds since the epoch) and lasting at least `min_secs`; `None` while there is none.
+/// The WAVs of the DAW's export folder, newest first, each with why it is or is not the job's render.
 #[tauri::command]
-pub async fn find_render(dir: PathBuf, since: u64, min_secs: f64) -> Result<Option<crate::render_watch::FoundRender>, String> {
-    blocking(move || crate::render_watch::find(&dir, since, min_secs, std::time::SystemTime::now())).await?
+pub async fn list_renders(dir: PathBuf, since: u64, min_secs: f64) -> Result<Vec<crate::render_watch::RenderCandidate>, String> {
+    blocking(move || crate::render_watch::candidates(&dir, since, min_secs, std::time::SystemTime::now())).await?
 }
 
 // ---- Edit: loops, waveform, live keyboard (loop_finder.rs, slot_audio.rs) ----

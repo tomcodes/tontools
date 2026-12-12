@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Check, FileAudio, FolderOpen, FolderSearch, Pencil, Plus, RotateCcw, Save, Scissors, SlidersHorizontal, Trash2 } from "lucide-vue-next";
-import { computed, onMounted } from "vue";
+import { computed, onMounted, onUnmounted, ref } from "vue";
 import { ask, open } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { useGenerateStore } from "../stores/generate";
@@ -19,7 +19,7 @@ import KeyRangePiano from "../components/KeyRangePiano.vue";
 import VelocityChart from "../components/VelocityChart.vue";
 import TimingChart from "../components/TimingChart.vue";
 import { formatDuration, noteName } from "../format";
-import type { Job } from "../types";
+import type { Job, RenderCandidate } from "../types";
 
 const store = useMultisampleStore();
 const settings = useGenerateStore();
@@ -75,6 +75,46 @@ function time(secs: number): string {
   const d = new Date(secs * 1000);
   const t = d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
   return d.toDateString() === new Date().toDateString() ? `at ${t}` : `on ${d.toLocaleDateString(undefined, { day: "numeric", month: "short" })} at ${t}`;
+}
+/** Now, moved every 15 s so "2 min ago" stays true. */
+const now = ref(Date.now() / 1000);
+let clock: ReturnType<typeof setInterval> | null = null;
+onMounted(() => (clock = setInterval(() => (now.value = Date.now() / 1000), 15_000)));
+onUnmounted(() => clock && clearInterval(clock));
+/** "just now", "5 min ago", "2 h ago", else the day and time. */
+function ago(secs: number): string {
+  const d = now.value - secs;
+  if (d < 60) return "just now";
+  if (d < 3600) return `${Math.floor(d / 60)} min ago`;
+  if (d < 6 * 3600) return `${Math.floor(d / 3600)} h ${Math.floor((d % 3600) / 60)} min ago`;
+  return time(secs);
+}
+/** When the loaded WAV was written, from the export folder's listing (null for a file from elsewhere). */
+const loadedModified = computed(() => {
+  const p = slice.wav?.path;
+  if (!p) return null;
+  if (pickedUpNow.value) return store.pickedUp!.modified;
+  return store.renders.find((c) => c.path === p)?.modified ?? null;
+});
+/** The loaded WAV reaches the last note-off. */
+const lengthFits = computed(() => !!slice.wav && slice.wav.duration_secs + 1e-6 >= store.minRenderSecs);
+/** The export folder's WAVs but the one loaded. */
+const otherRenders = computed(() => store.renders.filter((c) => c.path !== slice.wav?.path));
+function verdictText(c: RenderCandidate): string {
+  switch (c.verdict) {
+    case "render":
+      return "The newest render that fits";
+    case "older_render":
+      return "Fits too, but a newer one does";
+    case "before_job":
+      return "Written before this multi-sample was saved";
+    case "writing":
+      return "Still being written";
+    case "too_short":
+      return "Too short: ends before the last note";
+    case "unreadable":
+      return "Cannot be read as a WAV";
+  }
 }
 const date = (secs: number) => new Date(secs * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 
@@ -306,18 +346,32 @@ async function pickFolder() {
           <div class="flex flex-col gap-2.5 min-w-0 w-90 shrink-0" v-if="store.step === 'slice' && store.job">
             <div class="panel flex flex-col gap-2.5">
               <h3>Rendered WAV</h3>
-              <!-- The WAV that will be sliced, in sight: its name first, then where it comes from. -->
-              <div v-if="slice.wav" class="flex flex-col gap-1.5 border border-line rounded-md bg-bg-3 px-3 py-2.5">
+              <!-- The WAV that will be sliced, in sight: where it comes from first, then its name, then the proof it is
+                   the render (when it was written, how long it lasts against the plan). -->
+              <div
+                v-if="slice.wav"
+                class="flex flex-col gap-1.5 border rounded-md bg-bg-3 px-3 py-2.5"
+                :class="pickedUpNow ? 'border-accent' : 'border-line'"
+              >
+                <div class="flex items-center gap-1.5 text-[13px] font-semibold" :class="pickedUpNow ? 'text-accent' : 'text-fg-dim'">
+                  <template v-if="pickedUpNow"><FolderSearch class="icon" />Found in your export folder</template>
+                  <template v-else><FileAudio class="icon" />Chosen by you</template>
+                </div>
                 <div class="flex items-center gap-2 min-w-0">
                   <FileAudio class="icon text-accent shrink-0" />
                   <span class="font-semibold break-all">{{ fileName(slice.wav.path) }}</span>
                 </div>
-                <div class="text-[13px]" :class="pickedUpNow ? 'text-accent' : 'text-fg-dim'">
-                  <template v-if="pickedUpNow">Picked up from the export folder: the newest WAV long enough, written {{ time(store.pickedUp!.modified) }}.</template>
-                  <template v-else>Dropped or chosen by you.</template>
+                <div class="text-[13px]" v-if="loadedModified !== null">
+                  Written {{ ago(loadedModified) }}<span class="text-fg-dim" v-if="!ago(loadedModified).startsWith('on ')"> ({{ time(loadedModified) }})</span>
+                </div>
+                <div class="text-[13px] flex items-start gap-1.5" :class="lengthFits ? '' : 'text-warn'">
+                  <Check class="icon shrink-0 mt-[2px] text-accent" v-if="lengthFits" />
+                  <span>
+                    Lasts <b>{{ formatDuration(slice.wav.duration_secs) }}</b>{{ " " }}<span class="text-fg-dim">(the render of this multi-sample: {{ formatDuration(store.job.plan.total_secs) }})</span>
+                  </span>
                 </div>
                 <div class="text-fg-dim text-[12px] tabular-nums">
-                  {{ slice.wav.sample_rate }} Hz · {{ slice.wav.channels }} ch · {{ slice.wav.bits_per_sample }}-bit · {{ formatDuration(slice.wav.duration_secs) }}
+                  {{ slice.wav.sample_rate }} Hz · {{ slice.wav.channels }} ch · {{ slice.wav.bits_per_sample }}-bit
                 </div>
                 <div class="text-fg-dim text-[12px] break-all">in {{ folderOf(slice.wav.path) }}</div>
                 <div class="msg" :class="`msg-${slice.renderCheck.level}`" v-if="slice.renderCheck">{{ slice.renderCheck.text }}</div>
@@ -330,6 +384,31 @@ async function pickFolder() {
                 <DropZone label="DAW render (48 kHz)" :extensions="['wav']" hint="The track exported from the start of the clip" @file="slice.loadWav" />
                 <ExportFolder />
               </template>
+              <!-- The other WAVs of the export folder, each with why it was not taken; a click takes it instead. -->
+              <details v-if="otherRenders.length" class="border-t border-line pt-2">
+                <summary class="cursor-pointer text-[13px] text-fg-dim hover:text-fg select-none">
+                  {{ slice.wav ? "Other" : "" }} WAV files in the export folder ({{ otherRenders.length }})
+                </summary>
+                <div class="flex flex-col gap-0.5 mt-1.5 max-h-[40vh] overflow-auto">
+                  <button
+                    v-for="c in otherRenders"
+                    :key="c.path"
+                    class="justify-start text-left border-transparent bg-transparent"
+                    :disabled="c.verdict === 'writing' || c.verdict === 'unreadable' || slice.running"
+                    :title="c.path"
+                    @click="slice.loadWav(c.path)"
+                  >
+                    <span class="flex flex-col min-w-0">
+                      <span class="truncate">{{ fileName(c.path) }}</span>
+                      <span class="text-[12px] text-fg-dim">
+                        {{ ago(c.modified) }}<template v-if="c.duration_secs !== null"> · {{ formatDuration(c.duration_secs) }}</template>
+                      </span>
+                      <span class="text-[12px]" :class="c.verdict === 'render' ? 'text-accent' : 'text-fg-dim'">{{ verdictText(c) }}</span>
+                      <span class="text-[12px] text-warn" v-if="c.sample_rate && c.sample_rate !== 48000">At {{ c.sample_rate / 1000 }} kHz: Slice needs 48 kHz</span>
+                    </span>
+                  </button>
+                </div>
+              </details>
             </div>
             <div class="panel flex flex-col gap-2.5">
               <h3>Multi-sample</h3>

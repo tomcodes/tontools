@@ -1,7 +1,7 @@
 import { defineStore } from "pinia";
 import { computed, ref, watch } from "vue";
 import { api } from "../api";
-import type { FoundRender, Job } from "../types";
+import type { FoundRender, Job, RenderCandidate } from "../types";
 import { useCardStore } from "./card";
 import { useGenerateStore } from "./generate";
 import { useSliceStore } from "./slice";
@@ -63,26 +63,51 @@ export const useMultisampleStore = defineStore("multisample", () => {
     { immediate: true },
   );
 
-  async function lookForRender() {
+  /** The WAVs of the export folder, newest first, each with why it is or is not the render (shown in Slice). */
+  const renders = ref<RenderCandidate[]>([]);
+  /** The last note-off of the open job: a render must last at least this long. */
+  const minRenderSecs = computed(() => {
+    const slots = job.value?.plan.slots;
+    const last = slots?.[slots.length - 1];
+    return last ? last.start + last.note_len : 0;
+  });
+
+  /** Lists the export folder's WAVs again; returns the render among them, if any. */
+  async function listRenders(): Promise<RenderCandidate | null> {
     const j = job.value;
     const dir = exportDir.value;
-    if (!watching.value || !j || !dir) return;
-    const last = j.plan.slots[j.plan.slots.length - 1];
-    const minSecs = last ? last.start + last.note_len : 0;
+    if (!j || !dir) {
+      renders.value = [];
+      return null;
+    }
+    const list = await api.listRenders(dir, j.sliced?.at ?? j.created, minRenderSecs.value);
+    if (job.value?.id !== j.id || exportDir.value !== dir) return null;
+    renders.value = list;
+    return list.find((c) => c.verdict === "render") ?? null;
+  }
+
+  async function lookForRender() {
+    const j = job.value;
+    if (!watching.value || !j) return;
     try {
-      const found = await api.findRender(dir, j.sliced?.at ?? j.created, minSecs);
+      const c = await listRenders();
       watchError.value = null;
-      if (!found || !watching.value || job.value?.id !== j.id) return;
-      const key = `${found.path}|${found.modified}`;
+      if (!c || !watching.value || job.value?.id !== j.id) return;
+      const key = `${c.path}|${c.modified}`;
       if (key === lastPicked) return;
       lastPicked = key;
-      pickedUp.value = found;
+      pickedUp.value = { path: c.path, modified: c.modified, duration_secs: c.duration_secs ?? 0, sample_rate: c.sample_rate ?? 0 };
       step.value = "slice";
-      await slice.loadWav(found.path);
+      await slice.loadWav(c.path);
     } catch (e) {
       watchError.value = String(e);
     }
   }
+  /** Slice shows the folder's WAVs even once one is loaded (the watch has stopped): listed on arriving there. */
+  watch([step, exportDir, () => job.value?.id], ([s]) => {
+    if (s === "slice") listRenders().catch((e) => (watchError.value = String(e)));
+    else renders.value = [];
+  });
 
   /** Where the slices go: the card's multi-sample folder, unless a folder was picked or the card is missing or locked. */
   const parentDir = computed(() => {
@@ -123,6 +148,7 @@ export const useMultisampleStore = defineStore("multisample", () => {
     error.value = null;
     pickedUp.value = null;
     lastPicked = "";
+    renders.value = [];
     step.value = j.sliced ? "summary" : "render";
   }
 
@@ -210,5 +236,5 @@ export const useMultisampleStore = defineStore("multisample", () => {
     },
   );
 
-  return { jobs, inProgress, history, reuse, editSettings, editing, job, step, name, busy, error, customParent, parentDir, onCard, exportDir, watching, watchError, pickedUp, init, refresh, open, startNew, create, remove, startSlice };
+  return { jobs, inProgress, history, reuse, editSettings, editing, job, step, name, busy, error, customParent, parentDir, onCard, exportDir, watching, watchError, pickedUp, renders, minRenderSecs, listRenders, init, refresh, open, startNew, create, remove, startSlice };
 });
