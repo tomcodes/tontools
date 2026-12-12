@@ -524,7 +524,8 @@ anywhere still opens; opening another one with changes not saved asks first), Pl
    else the interface language. `live_note(note,
    velocity)` (0 = off) and `live_all_off` (window blur) feed `live::LiveSource`, the voices the instrument's
    own audio output plays (`live::open`: a cpal stream on its own thread, buffer fixed at 256 frames, the device's
-   default if refused, rendered at the device's rate; rodio's default buffer added ~75 ms), apart from the `Player`: events read every 32 frames, voices
+   default if refused, rendered at the device's rate; rodio's default buffer added ~75 ms; a stream that reports an error is closed
+   and opened again on the same source, voices kept: on ALSA a stream that ran dry under load (Find loops) stays dead, POLLERR for good), apart from the `Player`: events read every 32 frames, voices
    through the sampler's `SlotPlayer` (same zone / layer choice, transposition, trims, loops), 2 ms attack, 0.4 s
    release, 32 voices, a limiter holding the mix to 0.9 (peak envelope, 1 ms down, 200 ms back up: a chord is
    turned down, not clipped), soft clip above 0.95 for what slips through. Leaving the preset, the folder or the tool calls `disarm_live`. A warning

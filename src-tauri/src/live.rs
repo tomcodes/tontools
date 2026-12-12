@@ -427,6 +427,10 @@ impl Output {
 
 /// Opens the default output device with a small buffer and starts rendering `instrument` on it.
 /// Returns the output (close it by dropping it) and the sender of note events.
+///
+/// A stream that fails is opened again on the same source (voices, instrument and events kept): on ALSA,
+/// cpal leaves a stream that ran dry under load (`poll()` returned POLLERR) reporting that error for good
+/// and never calling it again, so the keyboard would stay silent until the instrument was armed anew.
 pub fn open(instrument: Arc<Instrument>, master: Arc<AtomicU32>) -> Result<(Output, Sender<LiveEvent>), String> {
     let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
     type Ready = Result<(Sender<LiveEvent>, Sender<Arc<Instrument>>, Playheads), String>;
@@ -435,59 +439,126 @@ pub fn open(instrument: Arc<Instrument>, master: Arc<AtomicU32>) -> Result<(Outp
         .name("live-audio".into())
         .spawn(move || {
             // The cpal stream is not `Send` on every platform: it lives and dies on this thread.
-            let stream = match build_stream(instrument, master) {
-                Ok((stream, events, swap, playheads)) => {
+            let (failed_tx, failed_rx) = std::sync::mpsc::channel::<()>();
+            let (mut stream, src) = match first_stream(instrument, master, failed_tx.clone()) {
+                Ok((stream, src, events, swap, playheads)) => {
                     let _ = ready_tx.send(Ok((events, swap, playheads)));
-                    stream
+                    (Some(stream), src)
                 }
                 Err(e) => {
                     let _ = ready_tx.send(Err(e));
                     return;
                 }
             };
-            // Blocks until the `Output` is dropped (its sender goes away).
-            let _ = stop_rx.recv();
-            drop(stream);
+            let mut reopened = std::time::Instant::now();
+            loop {
+                // Until the `Output` is dropped (its sender goes away); a failure ends the stream.
+                match stop_rx.recv_timeout(std::time::Duration::from_millis(10)) {
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    _ => return,
+                }
+                let failed = failed_rx.try_iter().count() > 0;
+                if stream.is_some() && !failed {
+                    continue;
+                }
+                // Closing joins the stream's thread: nothing it reports after this is the new one's.
+                drop(stream.take());
+                failed_rx.try_iter().for_each(drop);
+                // A device failing over and over is not reopened in a loop.
+                if reopened.elapsed() < std::time::Duration::from_millis(500) {
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
+                reopened = std::time::Instant::now();
+                match reopen(&src, failed_tx.clone()) {
+                    Ok(s) => stream = Some(s),
+                    // No device for now (unplugged…): tried again on the next pass.
+                    Err(e) => {
+                        eprintln!("tontools: live audio: {e}");
+                        std::thread::sleep(std::time::Duration::from_millis(900));
+                    }
+                }
+            }
         })
         .map_err(|e| format!("cannot start the live audio thread: {e}"))?;
     let (events, swap, playheads) = ready_rx.recv().map_err(|_| "the live audio thread stopped".to_string())??;
     Ok((Output { _stop: stop_tx, swap, playheads }, events))
 }
 
-type Built = (cpal::Stream, Sender<LiveEvent>, Sender<Arc<Instrument>>, Playheads);
+type Shared = Arc<Mutex<LiveSource>>;
+type First = (cpal::Stream, Shared, Sender<LiveEvent>, Sender<Arc<Instrument>>, Playheads);
 
-fn build_stream(instrument: Arc<Instrument>, master: Arc<AtomicU32>) -> Result<Built, String> {
+/// The device's stream and the source it renders, created at the device's rate.
+fn first_stream(instrument: Arc<Instrument>, master: Arc<AtomicU32>, failed: Sender<()>) -> Result<First, String> {
+    let (device, supported) = default_output()?;
+    let (mut src, events) = source(instrument, master, supported.config().sample_rate.0);
+    let swap = src.swapper();
+    let playheads = src.playheads();
+    let src = Arc::new(Mutex::new(src));
+    let stream = build_stream(&device, &supported, &src, failed)?;
+    Ok((stream, src, events, swap, playheads))
+}
+
+/// A new stream on the default device for `src`, after the last one failed.
+fn reopen(src: &Shared, failed: Sender<()>) -> Result<cpal::Stream, String> {
+    let (device, supported) = default_output()?;
+    let rate = supported.config().sample_rate.0;
+    if src.lock().map(|s| s.rate != rate).unwrap_or(true) {
+        return Err(format!("the audio output now runs at {rate} Hz: arm the instrument again"));
+    }
+    build_stream(&device, &supported, src, failed)
+}
+
+fn default_output() -> Result<(cpal::Device, cpal::SupportedStreamConfig), String> {
     let device = cpal::default_host().default_output_device().ok_or("no audio output device")?;
     let supported = device.default_output_config().map_err(|e| format!("cannot read the audio output's settings: {e}"))?;
+    Ok((device, supported))
+}
+
+fn build_stream(device: &cpal::Device, supported: &cpal::SupportedStreamConfig, src: &Shared, failed: Sender<()>) -> Result<cpal::Stream, String> {
     let format = supported.sample_format();
     let base = supported.config();
     let channels = base.channels as usize;
-    let rate = base.sample_rate.0;
     // A small fixed buffer first; the device's default when it refuses one.
     let mut last_err = String::new();
     for buffer in [BufferSize::Fixed(BUFFER_FRAMES), BufferSize::Default] {
         let mut config = base.clone();
         config.buffer_size = buffer;
-        let (mut src, events) = source(instrument.clone(), master.clone(), rate);
-        let swap = src.swapper();
-        let playheads = src.playheads();
-        let on_error = |e| eprintln!("tontools: live audio: {e}");
+        let failed = failed.clone();
+        // A dead ALSA stream reports its error in a loop until it is closed: told once.
+        let mut told = false;
+        let on_error = move |e| {
+            if !std::mem::replace(&mut told, true) {
+                eprintln!("tontools: live audio: {e} (the output is opened again)");
+            }
+            let _ = failed.send(());
+        };
         let built = match format {
-            SampleFormat::F32 => device.build_output_stream(&config, move |d: &mut [f32], _: &_| src.fill(d, channels, |x| x), on_error, None),
-            SampleFormat::I16 => device.build_output_stream(&config, move |d: &mut [i16], _: &_| src.fill(d, channels, |x| (x * i16::MAX as f32) as i16), on_error, None),
-            SampleFormat::U16 => device.build_output_stream(&config, move |d: &mut [u16], _: &_| src.fill(d, channels, |x| ((x * 0.5 + 0.5) * u16::MAX as f32) as u16), on_error, None),
-            SampleFormat::I32 => device.build_output_stream(&config, move |d: &mut [i32], _: &_| src.fill(d, channels, |x| (x as f64 * i32::MAX as f64) as i32), on_error, None),
+            SampleFormat::F32 => device.build_output_stream(&config, render(src, channels, |x| x), on_error, None),
+            SampleFormat::I16 => device.build_output_stream(&config, render(src, channels, |x| (x * i16::MAX as f32) as i16), on_error, None),
+            SampleFormat::U16 => device.build_output_stream(&config, render(src, channels, |x| ((x * 0.5 + 0.5) * u16::MAX as f32) as u16), on_error, None),
+            SampleFormat::I32 => device.build_output_stream(&config, render(src, channels, |x| (x as f64 * i32::MAX as f64) as i32), on_error, None),
             other => return Err(format!("audio output format {other} is not supported for live playing")),
         };
         match built {
             Ok(stream) => {
                 stream.play().map_err(|e| format!("cannot start the audio output: {e}"))?;
-                return Ok((stream, events, swap, playheads));
+                return Ok(stream);
             }
             Err(e) => last_err = e.to_string(),
         }
     }
     Err(format!("cannot open the audio output: {last_err}"))
+}
+
+/// The data callback of a stream: `src` rendered into the device's buffer. Only one stream plays the
+/// source at a time (the old one is closed before a new one opens), so the lock is never waited on;
+/// silence if it ever were.
+fn render<T: cpal::SizedSample + Default + Send + 'static>(src: &Shared, channels: usize, convert: impl Fn(f32) -> T + Send + 'static) -> impl FnMut(&mut [T], &cpal::OutputCallbackInfo) + Send + 'static {
+    let src = src.clone();
+    move |data: &mut [T], _| match src.try_lock() {
+        Ok(mut s) => s.fill(data, channels, &convert),
+        Err(_) => data.fill(T::default()),
+    }
 }
 
 #[cfg(test)]
