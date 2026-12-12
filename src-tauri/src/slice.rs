@@ -62,18 +62,21 @@ pub struct SliceSummary {
     pub normalize_error: Option<String>,
 }
 
-/// Instrument name without spaces, safe for file names.
+/// A name made safe for a file or folder on the card, spaces kept as Elektron's own library does
+/// ("Minister of Wave"): characters exFAT and Windows refuse (`/ \ : * ? " < > |`, control characters) are
+/// dropped, runs of whitespace become one space, and leading / trailing spaces and trailing dots are removed.
 pub fn sanitize_name(name: &str) -> String {
-    let cleaned: String = name
-        .trim()
+    let kept: String = name
         .chars()
-        .map(|c| if c.is_whitespace() { '_' } else { c })
-        .filter(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .filter(|c| !c.is_control() && !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
         .collect();
+    let joined = kept.split(' ').filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+    let cleaned = joined.trim_end_matches(['.', ' ']);
     if cleaned.is_empty() {
         "Instrument".to_string()
     } else {
-        cleaned
+        cleaned.to_string()
     }
 }
 
@@ -263,8 +266,12 @@ mod tests {
 
     #[test]
     fn names_are_sanitized_and_files_follow_the_convention() {
-        assert_eq!(sanitize_name("Keys IntGrand Close"), "Keys_IntGrand_Close");
-        assert_eq!(sanitize_name("  a  b "), "a__b");
+        assert_eq!(sanitize_name("Keys IntGrand Close"), "Keys IntGrand Close");
+        assert_eq!(sanitize_name("  a \t b "), "a b");
+        assert_eq!(sanitize_name("Pad (warm) & co's"), "Pad (warm) & co's");
+        assert_eq!(sanitize_name("a/b: c?*"), "ab c");
+        assert_eq!(sanitize_name("Strings..."), "Strings");
+        assert_eq!(sanitize_name("Keys_Old"), "Keys_Old", "names saved by older versions keep their prefix");
         assert_eq!(sanitize_name("***"), "Instrument");
         let slot = Slot {
             index: 0,
@@ -275,7 +282,7 @@ mod tests {
             note_len: 10.0,
             release: 1.5,
         };
-        assert_eq!(sample_file_name("Keys_IntGrand_Close", &slot), "Keys_IntGrand_Close_C4_v087.wav");
+        assert_eq!(sample_file_name("Keys IntGrand Close", &slot), "Keys IntGrand Close_C4_v087.wav");
     }
 
     #[test]
@@ -341,12 +348,12 @@ mod tests {
         assert_eq!(summary.silence, 1);
         assert_eq!(summary.clipped, 1);
         assert_eq!(summary.errors, 0);
-        assert!(dir.join("Test_Piano/Test_Piano_C4_v008.wav").exists());
-        assert!(dir.join("Test_Piano/Test_Piano_D4_v127.wav").exists());
-        assert!(!dir.join("Test_Piano/Test_Piano_D4_v008.wav").exists());
+        assert!(dir.join("Test Piano/Test Piano_C4_v008.wav").exists());
+        assert!(dir.join("Test Piano/Test Piano_D4_v127.wav").exists());
+        assert!(!dir.join("Test Piano/Test Piano_D4_v008.wav").exists());
 
         let multi = elmulti::read(&summary.elmulti_path).unwrap();
-        assert_eq!(multi.name, "Test_Piano");
+        assert_eq!(multi.name, "Test Piano");
         assert_eq!(multi.key_zones.len(), 2);
         assert_eq!(multi.key_zones[0].velocity_layers.len(), 2);
         assert_eq!(multi.key_zones[0].velocity_layers[0].velocity, 0.0);
@@ -355,7 +362,7 @@ mod tests {
         assert_eq!(multi.key_zones[1].velocity_layers[0].velocity, 0.0);
         assert_eq!(
             multi.key_zones[1].velocity_layers[0].sample_slots[0].sample,
-            "Test_Piano_D4_v127.wav"
+            "Test Piano_D4_v127.wav"
         );
         let text = std::fs::read_to_string(&summary.elmulti_path).unwrap();
         assert!(text.starts_with(elmulti::HEADER_COMMENT));

@@ -537,18 +537,18 @@ mod tests {
 
         let output = NormalizeOutput::NewFolder { parent: dir.clone(), name: "Src NORM".into() };
         let s = run(&path, options, &output, |_| {}).unwrap();
-        assert_eq!(s.dir, dir.join("Src_NORM"));
+        assert_eq!(s.dir, dir.join("Src NORM"));
         assert_eq!((s.changed, s.sample_count), (4, 4));
         let out = elmulti::read(&s.elmulti_path).unwrap();
-        assert_eq!(out.name, "Src_NORM");
-        assert_eq!(out.key_zones[0].velocity_layers[0].sample_slots[0].sample, "Src_NORM_C4_v0.wav");
+        assert_eq!(out.name, "Src NORM");
+        assert_eq!(out.key_zones[0].velocity_layers[0].sample_slots[0].sample, "Src NORM_C4_v0.wav");
         let target = 10f64.powf(-0.3 / 20.0);
         // The loudest of each layer reaches the target, the other note keeps its distance (-6 dB).
-        assert!((peak(&s.dir.join("Src_NORM_C4_v0.wav")).unwrap() - target).abs() < 1e-3);
-        assert!((peak(&s.dir.join("Src_NORM_C5_v1.wav")).unwrap() - target / 2.0).abs() < 1e-3);
-        let spec = hound::WavReader::open(s.dir.join("Src_NORM_C4_v0.wav")).unwrap().spec();
+        assert!((peak(&s.dir.join("Src NORM_C4_v0.wav")).unwrap() - target).abs() < 1e-3);
+        assert!((peak(&s.dir.join("Src NORM_C5_v1.wav")).unwrap() - target / 2.0).abs() < 1e-3);
+        let spec = hound::WavReader::open(s.dir.join("Src NORM_C4_v0.wav")).unwrap().spec();
         assert_eq!((spec.channels, spec.bits_per_sample, spec.sample_rate), (2, 24, 48_000));
-        assert_eq!(hound::WavReader::open(s.dir.join("Src_NORM_C4_v0.wav")).unwrap().duration(), 4800);
+        assert_eq!(hound::WavReader::open(s.dir.join("Src NORM_C4_v0.wav")).unwrap().duration(), 4800);
         assert_eq!(std::fs::read(src_dir.join("Src_C4_v0.wav")).unwrap(), before, "the source is untouched");
         assert!(run(&path, options, &output, |_| {}).unwrap_err().contains("already exists"));
         let inside = NormalizeOutput::NewFolder { parent: src_dir.clone(), name: "In".into() };

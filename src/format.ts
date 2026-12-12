@@ -33,3 +33,14 @@ export function formatBytes(bytes: number): string {
   if (bytes < 1e9) return `${(bytes / 1e6).toFixed(1)} MB`;
   return `${(bytes / 1e9).toFixed(2)} GB`;
 }
+
+/** The folder / file name the backend makes of a multi-sample name (`slice::sanitize_name`): spaces kept, characters
+ *  exFAT and Windows refuse dropped, whitespace runs as one space, trailing dots removed. */
+export function safeFileName(name: string): string {
+  return name
+    .replace(/\s+/g, " ")
+    .replace(/[\/\\:*?"<>|\p{Cc}]/gu, "")
+    .replace(/ +/g, " ")
+    .trim()
+    .replace(/[. ]+$/, "");
+}

@@ -153,7 +153,7 @@ none), drawn in the Lucide style.
    30 ms linear fade-out. Output WAV 24-bit, source channels/rate. Clipped = peak ≥ 0.999.
    Slicing runs in a thread (`start_slice`) and emits `slice-progress` (SlotResult) then `slice-done`.
    Statuses: `ok`, `silence`, `clipped`, `error`. Clicking a cell auditions the sample (rodio, dedicated audio thread).
-   Output: `<Name>/<Name>_<NoteName>_v<vel:03>.wav` + `<Name>/<Name>.elmulti`. The name is sanitized (spaces → `_`).
+   Output: `<Name>/<Name>_<NoteName>_v<vel:03>.wav` + `<Name>/<Name>.elmulti`. The name is made safe for exFAT and Windows (`slice::sanitize_name`, `safeFileName` in `format.ts`): spaces kept as in Elektron's own library, `/ \ : * ? " < > |` and control characters dropped, trailing dots removed.
 3. **Edit** — opens a `.elmulti`; once open, an **action bar** at the top shows its name (renamed in place: an input
 looking like a title) and size, "changes not saved yet", undo / redo and Save as…, then the actions on the whole
 multi-sample, each with an ⓘ: **Find loops…** (`components/FindLoopsDialog.vue`: Match the timbre, Shortest loop, keep or

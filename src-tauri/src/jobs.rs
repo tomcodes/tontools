@@ -163,7 +163,7 @@ mod tests {
         params.layers = 2;
         assert!(create(&root, &params, "  ").is_err());
         let a = create(&root, &params, "Strings Pad").unwrap();
-        assert_eq!(a.midi_path.file_name().unwrap(), "Strings_Pad.mid");
+        assert_eq!(a.midi_path.file_name().unwrap(), "Strings Pad.mid");
         assert!(a.midi_path.is_file());
         assert_eq!(a.plan.sample_count, 4);
         let b = create(&root, &params, "Bass").unwrap();
@@ -181,7 +181,7 @@ mod tests {
         assert_eq!(list(&root).len(), 1);
 
         // Sliced: it stays, as history, with where it went.
-        let elmulti = root.join("Strings_Pad.elmulti");
+        let elmulti = root.join("Strings Pad.elmulti");
         fs::write(&elmulti, "x").unwrap();
         let done = mark_sliced(&root, &a.id, &elmulti, 4, 0, 0, 0).unwrap();
         assert_eq!((done.sliced.as_ref().unwrap().ok, done.elmulti_exists), (4, true));

@@ -462,15 +462,15 @@ mod tests {
         let mut seen = 0;
         let s = run(&src, options, &root, "Big Lite", |_| seen += 1).unwrap();
         assert_eq!(seen, 7);
-        assert_eq!(s.dir, root.join("Big_Lite"));
+        assert_eq!(s.dir, root.join("Big Lite"));
         assert_eq!((s.key_zones, s.sample_count, s.bytes), (3, 6, 6_000));
         let out = elmulti::read(&s.elmulti_path).unwrap();
-        assert_eq!(out.name, "Big_Lite");
-        assert_eq!(out.key_zones[0].velocity_layers[0].sample_slots[0].sample, "Big_Lite_C3_v060.wav");
+        assert_eq!(out.name, "Big Lite");
+        assert_eq!(out.key_zones[0].velocity_layers[0].sample_slots[0].sample, "Big Lite_C3_v060.wav");
         let mut files: Vec<String> = std::fs::read_dir(&s.dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
         files.sort();
         assert_eq!(files.len(), 7);
-        assert!(files.iter().all(|f| f.starts_with("Big_Lite")));
+        assert!(files.iter().all(|f| f.starts_with("Big Lite")));
         assert!(!files.iter().any(|f| f.ends_with(".tontools-part")));
 
         assert!(run(&src, options, &root, "Big Lite", |_| {}).unwrap_err().contains("already exists"));

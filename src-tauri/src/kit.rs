@@ -466,19 +466,19 @@ mod tests {
         sine_wav(&card.join("Elektron/Lib/SD.wav"), 100);
         let pads = vec![Some("User/a/Kick 1.wav".to_string()), None, Some("Elektron/Lib/SD.wav".to_string())];
         let saved = save(card, "My Kit", &pads).unwrap();
-        assert_eq!(saved.rel, "User/Drum Sets/My_Kit/My_Kit.eldrum");
+        assert_eq!(saved.rel, "User/Drum Sets/My Kit/My Kit.eldrum");
         assert_eq!(saved.samples, 2);
-        let dir = card.join("User/Drum Sets/My_Kit");
-        assert!(dir.join("1_Kick_1.wav").is_file() && dir.join("3_SD.wav").is_file());
-        let text = fs::read_to_string(dir.join("My_Kit.eldrum")).unwrap();
-        assert!(text.starts_with("# ELEKTRON DRUM SET MAPPING FORMAT\nversion = 0\nname = 'My_Kit'\n"), "{text}");
-        assert!(text.contains("sample = '1_Kick_1.wav'") && text.contains("sample = ''"));
+        let dir = card.join("User/Drum Sets/My Kit");
+        assert!(dir.join("1_Kick 1.wav").is_file() && dir.join("3_SD.wav").is_file());
+        let text = fs::read_to_string(dir.join("My Kit.eldrum")).unwrap();
+        assert!(text.starts_with("# ELEKTRON DRUM SET MAPPING FORMAT\nversion = 0\nname = 'My Kit'\n"), "{text}");
+        assert!(text.contains("sample = '1_Kick 1.wav'") && text.contains("sample = ''"));
         assert!(!text.contains("loop-mode"));
         let back = elmulti::parse(&text).unwrap();
         assert_eq!(back.key_zones.iter().map(|z| z.pitch).collect::<Vec<_>>(), PAD_PITCHES);
-        let again = save(card, "my_kit", &pads).unwrap_err();
+        let again = save(card, "my kit", &pads).unwrap_err();
         assert!(again.contains("already exists"), "{again}");
         assert!(save(card, "Empty", &[None, None]).is_err());
-        assert!(!card.join("User/Drum Sets/My_Kit.tontools-part").exists());
+        assert!(!card.join("User/Drum Sets/My Kit.tontools-part").exists());
     }
 }

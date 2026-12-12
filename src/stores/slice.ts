@@ -1,6 +1,7 @@
 import { defineStore } from "pinia";
 import { computed, ref, watch } from "vue";
 import { api } from "../api";
+import { safeFileName } from "../format";
 import { useNormalizeStore } from "./normalize";
 import type { NormalizeProgress, Plan, SliceSummary, SlotResult, SlotStatus, WavInfo } from "../types";
 
@@ -21,8 +22,7 @@ export const useSliceStore = defineStore("slice", () => {
   let listening = false;
 
   const safeName = computed(() => {
-    const cleaned = name.value.trim().replace(/\s+/g, "_").replace(/[^\p{L}\p{N}_.-]/gu, "");
-    return cleaned || "Instrument";
+    return safeFileName(name.value) || "Instrument";
   });
   const done = computed(() => results.value.size);
   const total = computed(() => plan.value?.sample_count ?? 0);

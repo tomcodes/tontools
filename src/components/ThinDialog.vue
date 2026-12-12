@@ -6,7 +6,7 @@ import { computed, onMounted, onUnmounted, watch } from "vue";
 import { open } from "@tauri-apps/plugin-dialog";
 import { CUSTOM, useThinStore } from "../stores/thin";
 import { useEditStore } from "../stores/edit";
-import { formatBytes } from "../format";
+import { formatBytes, safeFileName } from "../format";
 
 const emit = defineEmits<{ (e: "close"): void; (e: "save"): void }>();
 const store = useThinStore();
@@ -127,7 +127,7 @@ function cellKind(zi: number, li: number): CellKind {
             <button @click="pickParent"><FolderOpen class="icon" />Folder…</button>
           </div>
           <div class="text-fg-dim text-[12px] [overflow-wrap:anywhere]">
-            A new folder {{ store.name.trim().replace(/\s+/g, "_") || "…" }} in {{ store.parent }}. The one opened stays as it is, and the editor goes on with the new one.
+            A new folder {{ safeFileName(store.name) || "…" }} in {{ store.parent }}. The one opened stays as it is, and the editor goes on with the new one.
           </div>
         </div>
 

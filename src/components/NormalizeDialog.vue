@@ -6,6 +6,7 @@ import { computed, onMounted, onUnmounted, watch } from "vue";
 import { ask, open } from "@tauri-apps/plugin-dialog";
 import { useNormalizeStore } from "../stores/normalize";
 import { useEditStore } from "../stores/edit";
+import { safeFileName } from "../format";
 
 const emit = defineEmits<{ (e: "close"): void; (e: "save"): void }>();
 const store = useNormalizeStore();
@@ -156,7 +157,7 @@ const canStart = computed(
               <button @click="pickParent"><FolderOpen class="icon" />Folder…</button>
             </div>
             <div class="text-fg-dim text-[12px] [overflow-wrap:anywhere]">
-              A new folder {{ store.name.trim().replace(/\s+/g, "_") || "…" }} in {{ store.parent }}, with every sample. The one opened stays as it is, and
+              A new folder {{ safeFileName(store.name) || "…" }} in {{ store.parent }}, with every sample. The one opened stays as it is, and
               the editor goes on with the new one. Peaks are measured on whole files, trims included, so nothing clips; loops and trims stay where they are.
             </div>
           </template>
