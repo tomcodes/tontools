@@ -155,8 +155,12 @@ looking like a title) and size, "changes not saved yet", undo / redo and Save as
 multi-sample, each with an ⓘ: **Find loops…** (`components/FindLoopsDialog.vue`: Match the timbre, Shortest loop, keep or
 replace the loops already set; its progress and outcome good / fair / poor shown in a line under the bar, until closed),
 Check tuning and levels (its outcome and "Set their key centers…" in the Sample Slots panel, under the cents and level
-rows), **Normalize…** (3e), **Lighter copy…** (3c). The left column: File (the drop zone until a file is open, then
-"Open another…", `DropZone`'s `compact`, a file dropped anywhere still opens), Play, Amp Envelope. **undo / redo** (Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y, buttons next to Save as…: JSON
+rows), **Normalize…** (3e), **Lighter copy…** (3c). The left column: Multi-samples (`stores/editLibrary.ts`: every `.elmulti` under the card's
+`User/` through `list_elmultis` (the card's index and read cache), or under a folder chosen by hand, kept in localStorage
+`tontools.editFolder`, the card button going back; listed again on `index-changed`; a filter (every word, name and
+folders); each row = name, the folders between the root and its own folder (`Multi-sampled Instruments` and a folder
+named after it left out), its key zone count; then "Open a .elmulti file…", `DropZone`'s `compact`, a file dropped
+anywhere still opens; opening another one with changes not saved asks first), Play, Amp Envelope. **undo / redo** (Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y, buttons next to Save as…: JSON
    snapshots of the multi-sample once it has been still 400 ms, 200 at most; Find loops for every slot and a copied loop
    are one step (`batch`); undoing writes the snapshot back into the same objects, so the selection, marks and results
    keep their slots), **Check tuning and levels** (`measure_tuning(path, trims, key_center)` and `measure_level(path, trims)`, `tuning.rs`: each key zone's loudest
@@ -804,7 +808,7 @@ src/
   api.ts         invoke/listen wrappers
   types.ts       TS mirrors
   nav.ts         current screen (Home or a tool), openTool / goHome
-  stores/        card.ts (the app's SD card), normalize.ts, midi.ts (MIDI input), recordTest.ts, cleanup.ts, convert.ts, relink.ts, share.ts, samples.ts, kits.ts, multisample.ts, generate.ts, slice.ts, edit.ts, backup.ts, storage.ts, project.ts, health.ts, preview.ts, thin.ts (Pinia)
+  stores/        card.ts (the app's SD card), editLibrary.ts (Edit's list of multi-samples), normalize.ts, midi.ts (MIDI input), recordTest.ts, cleanup.ts, convert.ts, relink.ts, share.ts, samples.ts, kits.ts, multisample.ts, generate.ts, slice.ts, edit.ts, backup.ts, storage.ts, project.ts, health.ts, preview.ts, thin.ts (Pinia)
   tools.ts       tool registry (Home cards + tabs)
   views/         HomeView, MultisampleView, EditView, BackupView, StorageView, ProjectView, HealthView, SamplesView, KitView, RecordTestView, CleanUpView, ConvertView, RelinkView, ShareView, PreviewView
   components/    IndexWalkBar (the shared index's walk, under the top bar), KeyMap (each key's key zone and transposition, Edit), AmpEnvelope (an AMP-page envelope drawn and dragged, Edit), LiveKeyboard (piano on the computer keyboard, Edit), LoopWaveform (a slot's loop on its waveform), LoopSearchOptions (Match the timbre + Shortest loop, Edit), MidiPicker, DragFile (a file dragged out of the window into another app), DropZone, SlotGrid, VelocityBar, SampleEditor, ExportFolder, SaveElmultiDialog (Edit's Save: new .elmulti or overwrite), NormalizeDialog / ThinDialog / FindLoopsDialog (Edit's Normalize…, Save a lighter copy… and Find loops…), AboutDialog, Treemap, StorageTree, CardPicker, NoCard, SdCardIcon, NoteInput, KeyRangePiano, VelocityChart, TimingChart, SearchField (magnifier + clear button, Esc clears with `clear-on-esc`), InfoHint (ⓘ with a hover bubble: the webview does not reliably show native `title` tooltips; `align="end"` near the right edge)

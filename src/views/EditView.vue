@@ -1,7 +1,12 @@
 <script setup lang="ts">
-import { Feather, Gauge, LoaderCircle, Music, Pencil, Redo2, Repeat, Save, Undo2, X } from "lucide-vue-next";
+import { ask, open } from "@tauri-apps/plugin-dialog";
+import { Feather, FolderOpen, Gauge, LoaderCircle, Music, Pencil, Redo2, Repeat, Save, Undo2, X } from "lucide-vue-next";
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { useEditStore } from "../stores/edit";
+import { useEditLibraryStore } from "../stores/editLibrary";
+import { useCardStore } from "../stores/card";
+import SdCardIcon from "../components/SdCardIcon.vue";
+import SearchField from "../components/SearchField.vue";
 import { shortName, useMidiStore } from "../stores/midi";
 import DropZone from "../components/DropZone.vue";
 import VelocityBar from "../components/VelocityBar.vue";
@@ -18,6 +23,31 @@ import { noteName } from "../format";
 import type { KeyZone, SampleSlot } from "../types";
 
 const store = useEditStore();
+const library = useEditLibraryStore();
+const card = useCardStore();
+
+/** Same file whatever the separators (the list and the store may write them differently on Windows). */
+function sameFile(a: string | null, b: string | null): boolean {
+  return !!a && !!b && a.replace(/\\/g, "/").toLowerCase() === b.replace(/\\/g, "/").toLowerCase();
+}
+/** Another multi-sample opens: changes not saved are lost, so the user says so first. */
+async function openFile(path: string) {
+  if (sameFile(path, store.path) && !store.dirty) return;
+  if (store.dirty) {
+    const ok = await ask("The changes made to this multi-sample are not saved yet. Open another one and lose them?", {
+      title: "Changes not saved",
+      kind: "warning",
+      okLabel: "Open without saving",
+      cancelLabel: "Cancel",
+    });
+    if (!ok) return;
+  }
+  await store.load(path);
+}
+async function pickFolder() {
+  const dir = await open({ directory: true, multiple: false, defaultPath: library.folder ?? undefined });
+  if (typeof dir === "string") library.setFolder(dir);
+}
 /** The Save dialog: a new .elmulti, or the one opened overwritten. */
 const saving = ref(false);
 /** The Normalize and "Save a lighter copy" dialogs (they write files, then Edit opens the result). */
@@ -74,6 +104,7 @@ function onKey(e: KeyboardEvent) {
 }
 onMounted(() => {
   store.activate();
+  void library.init();
   window.addEventListener("keydown", onKey);
 });
 onUnmounted(() => {
@@ -283,8 +314,39 @@ function rowTitle(r: number): string {
     <div class="flex gap-5 items-start">
       <div class="flex flex-col gap-2.5 min-w-0 w-80 shrink-0">
         <div class="panel flex flex-col gap-2.5">
-          <h3>File</h3>
-          <DropZone label=".elmulti" :extensions="['elmulti']" :compact="store.path ? 'Open another…' : undefined" @file="store.load" />
+          <h3>Multi-samples</h3>
+          <div class="flex gap-1.5 items-center flex-wrap">
+            <button v-if="library.cardFolder" class="min-w-0" :class="{ primary: library.followsCard }" :title="library.cardFolder" @click="library.setFolder(null)">
+              <SdCardIcon class="icon" /><span class="truncate">{{ card.label }}</span>
+            </button>
+            <button :class="{ primary: !library.followsCard }" @click="pickFolder"><FolderOpen class="icon" />Choose folder…</button>
+          </div>
+          <div class="text-fg-dim text-[12px] break-all" v-if="!library.followsCard && library.folder">{{ library.folder }}</div>
+          <SearchField v-model="library.filter" clear-on-esc placeholder="Filter" v-if="library.multis.length > 8" />
+          <div class="text-fg-dim flex items-center gap-2" v-if="library.listing"><LoaderCircle class="icon animate-spin" />Looking for multi-samples…</div>
+          <div class="list-box flex flex-col gap-0.5 overflow-auto" :class="store.multi ? 'max-h-[30vh]' : 'max-h-[60vh]'" v-else-if="library.visible.length">
+            <button
+              v-for="m in library.visible"
+              :key="m.path"
+              class="justify-start text-left gap-2 border-transparent"
+              :class="{ primary: sameFile(m.path, store.path) }"
+              :title="m.path"
+              :disabled="store.opening"
+              @click="openFile(m.path)"
+            >
+              <span class="flex flex-col min-w-0 flex-1">
+                <span class="truncate">{{ m.name }}</span>
+                <span class="truncate text-fg-dim text-[11px]" v-if="library.relDir(m.path)">{{ library.relDir(m.path) }}</span>
+              </span>
+              <span class="text-fg-dim tabular-nums text-[12px] shrink-0" v-if="m.key_zones">{{ m.key_zones }} zones</span>
+            </button>
+          </div>
+          <div class="text-fg-dim" v-else-if="library.error">{{ library.error }}</div>
+          <div class="text-fg-dim" v-else-if="library.multis.length">Nothing matches the filter.</div>
+          <div class="text-fg-dim" v-else-if="library.folder && library.listedFor">No .elmulti in this folder.</div>
+          <div class="text-fg-dim" v-else-if="!library.folder">No card: choose a folder, or open a .elmulti file.</div>
+          <DropZone label=".elmulti" :extensions="['elmulti']" compact="Open a .elmulti file…" @file="openFile" />
+          <div class="text-fg-dim text-[12px]" v-if="!store.multi">Or drop one anywhere on the window.</div>
           <div class="text-fg-dim flex items-center gap-2" v-if="store.opening"><LoaderCircle class="icon animate-spin" />Opening the file…</div>
           <div class="tabular-nums text-fg-dim text-[12px] break-all" v-if="store.path">{{ store.path }}</div>
           <div class="msg msg-err" v-if="store.error">{{ store.error }}</div>
@@ -501,7 +563,7 @@ function rowTitle(r: number): string {
           <KeyMap :zones="store.zones" :selected="store.zoneIdx" @select="(zi) => store.select(zi, store.atRank(store.zones[zi], Math.min(store.layerRank, store.zones[zi]['velocity-layers'].length - 1)) ?? 0)" />
         </div>
       </div>
-      <div class="panel text-fg-dim flex-1" v-else>Open a .elmulti file to edit it.</div>
+      <div class="panel text-fg-dim flex-1" v-else>Pick a multi-sample on the left, or open a .elmulti file, to edit it.</div>
     </div>
     <SaveElmultiDialog v-if="saving" @close="saving = false" />
     <FindLoopsDialog v-if="findingAll" @close="findingAll = false" @start="findAll" />

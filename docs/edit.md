@@ -5,7 +5,10 @@ Nothing is written until you save. Normalize and a lighter copy are actions of E
 
 ![Edit](images/edit.png)
 
-Open a file by dropping it or clicking the file box (once a file is open, **Open another…**, or drop one anywhere).
+The **Multi-samples** panel on the left lists every multi-sample of your SD card (everything under `User/`), with a
+filter; click one to open it. **Choose folder…** lists the multi-samples of another folder instead (remembered for next
+time), and the card button goes back to the card. To open one file anywhere else, use **Open a .elmulti file…** or drop
+it anywhere on the window. Opening another multi-sample with changes not saved asks first.
 The bar at the top shows the multi-sample's name (click it to rename it), whether it has changes not saved yet, undo /
 redo (Ctrl+Z, Ctrl+Shift+Z) and **Save as…**, then the actions on the whole multi-sample.
 
